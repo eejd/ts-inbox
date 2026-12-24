@@ -20581,9 +20581,16 @@ function askOutcome(event) {
   const answer = formAnswerText(details.answers) ?? text;
   return { kind: details.timedOut === true ? "timed-out" : "answered", answer };
 }
-function isDismissedAsk(message) {
+function isDismissedAsk(message, messages = []) {
   const m = message;
-  return m?.role === "toolResult" && m.toolName === "ask" && Array.isArray(m.content) && askOutcome({ content: m.content, isError: m.isError === true, details: m.details })?.kind === "dismissed";
+  if (m?.role !== "toolResult" || m.toolName !== "ask" || !Array.isArray(m.content))
+    return false;
+  const call = messages.flatMap((other) => {
+    const content = other?.content;
+    return Array.isArray(content) ? content : [];
+  }).find((block) => block.type === "toolCall" && block.id === m.toolCallId);
+  const input = call?.arguments;
+  return askOutcome({ content: m.content, isError: m.isError === true, details: m.details, input })?.kind === "dismissed";
 }
 
 // src/host-context.ts
@@ -23529,7 +23536,7 @@ function turnHandlers(context, sessions) {
     let withdrawn = [];
     const stop = await stopOf(last, deps.isUsageLimit, deps.now());
     const reply = stop === null ? turnReply(texts, last ? textOfBlocks(last.content) : "") : "";
-    const isDialogDismissed = event.messages.some(isDismissedAsk);
+    const isDialogDismissed = event.messages.some((m) => isDismissedAsk(m, event.messages));
     const [inHerdr, git] = await Promise.all([
       readState(dir, id).catch(() => null).then((saved) => delegatesInHerdr(saved?.ledger.overview ?? null, run, deps.herdrTarget)),
       gitPlaceIn(run, ctx.cwd)

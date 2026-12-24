@@ -66,7 +66,8 @@ export function askQuestions(input: Record<string, unknown>): DialogQuestion[] {
   const recommended =
     typeof input.recommended === 'string' && options
       ? options.findIndex(
-          option => typeof option === 'object' && option !== null && (option as { id?: unknown }).id === input.recommended,
+          option =>
+            typeof option === 'object' && option !== null && (option as { id?: unknown }).id === input.recommended,
         )
       : -1
 
@@ -93,10 +94,6 @@ function formAnswerText(answers: unknown): string | null {
   return answered.length > 0 ? answered.join(', ') : null
 }
 
-/**
- * How an `ask` dialog ended, from its tool result. A cancel is an error result, or one with no text. Null when omp
- * showed no form: from omp 18.18.3, a form with no named control comes back at once with no answers.
- */
 const ASK_MODES_STATUS: Record<string, true> = {
   answered: true,
   cancelled: true,
@@ -112,11 +109,7 @@ const ASK_MODES_STATUS: Record<string, true> = {
  * versions or statuses, and failed/unavailable/invalid outcomes are invisible to the ledger, and an answered
  * marker's answer comes only from its structured `details.answers`, never from diagnostic text.
  */
-function markedAskOutcome(
-  details: { answers?: unknown },
-  isError: boolean,
-  marker: unknown,
-): DialogOutcome | null {
+function markedAskOutcome(details: { answers?: unknown }, isError: boolean, marker: unknown): DialogOutcome | null {
   if (typeof marker !== 'object' || marker === null || Array.isArray(marker)) return null
   const m = marker as Record<string, unknown>
   if (m.version !== 1) return null
@@ -135,6 +128,10 @@ function markedAskOutcome(
   return null
 }
 
+/**
+ * How an `ask` dialog ended, from its tool result. A cancel is an error result, or one with no text. Null when omp
+ * showed no form: from omp 18.18.3, a form with no named control comes back at once with no answers.
+ */
 export function askOutcome(event: {
   content: { type: string; text?: string }[]
   isError: boolean
@@ -159,14 +156,29 @@ export function askOutcome(event: {
   return { kind: details.timedOut === true ? 'timed-out' : 'answered', answer }
 }
 
-/** Whether a message is the result of an ask dialog the person dismissed. */
-export function isDismissedAsk(message: unknown): boolean {
-  const m = message as { role?: unknown; toolName?: unknown; content?: unknown; isError?: unknown; details?: unknown }
+/**
+ * Whether a message is the result of an ask dialog the person dismissed. `messages` holds the call that the result
+ * answers, whose arguments tell an enhanced ask from a native form.
+ */
+export function isDismissedAsk(message: unknown, messages: readonly unknown[] = []): boolean {
+  const m = message as {
+    role?: unknown
+    toolName?: unknown
+    toolCallId?: unknown
+    content?: unknown
+    isError?: unknown
+    details?: unknown
+  }
+  if (m?.role !== 'toolResult' || m.toolName !== 'ask' || !Array.isArray(m.content)) return false
+  const call = messages
+    .flatMap(other => {
+      const content = (other as { role?: unknown; content?: unknown } | null)?.content
+      return Array.isArray(content) ? (content as { type?: unknown; id?: unknown; arguments?: unknown }[]) : []
+    })
+    .find(block => block.type === 'toolCall' && block.id === m.toolCallId)
+  const input = call?.arguments as Record<string, unknown> | undefined
 
   return (
-    m?.role === 'toolResult' &&
-    m.toolName === 'ask' &&
-    Array.isArray(m.content) &&
-    askOutcome({ content: m.content, isError: m.isError === true, details: m.details })?.kind === 'dismissed'
+    askOutcome({ content: m.content, isError: m.isError === true, details: m.details, input })?.kind === 'dismissed'
   )
 }

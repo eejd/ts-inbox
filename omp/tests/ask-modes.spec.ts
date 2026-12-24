@@ -85,7 +85,9 @@ test('marked outcomes map statuses strictly and never treat diagnostic text as a
     answer: `"${QUESTION}"="SQLite"`,
   })
   expect(outcome(answeredDetails(), { isError: true })).toBeNull()
-  expect(outcome({ answers: [{ name: 'decision', question: QUESTION, answer: '  ' }], askModes: marker('answered') })).toBeNull()
+  expect(
+    outcome({ answers: [{ name: 'decision', question: QUESTION, answer: '  ' }], askModes: marker('answered') }),
+  ).toBeNull()
   expect(outcome({ answers: [], askModes: marker('answered') })).toBeNull()
   // Answered marker with only diagnostic text and no structured answers is not a decision.
   expect(outcome({ askModes: marker('answered') })).toBeNull()
@@ -96,10 +98,24 @@ test('marked outcomes map statuses strictly and never treat diagnostic text as a
   expect(outcome({ askModes: marker('unavailable') })).toBeNull()
   expect(outcome({ askModes: marker('invalid') })).toBeNull()
   expect(outcome({ askModes: marker('unknown-status') })).toBeNull()
-  expect(outcome({ askModes: { ...marker('answered'), version: 2 }, answers: [{ question: QUESTION, answer: 'SQLite' }] })).toBeNull()
-  expect(outcome({ askModes: { ...marker('answered'), version: '1' }, answers: [{ question: QUESTION, answer: 'SQLite' }] })).toBeNull()
-  expect(outcome({ askModes: { ...marker('answered'), mode: 'other' }, answers: [{ question: QUESTION, answer: 'SQLite' }] })).toBeNull()
-  expect(outcome({ askModes: { ...marker('answered'), presentation: 'other' }, answers: [{ question: QUESTION, answer: 'SQLite' }] })).toBeNull()
+  expect(
+    outcome({ askModes: { ...marker('answered'), version: 2 }, answers: [{ question: QUESTION, answer: 'SQLite' }] }),
+  ).toBeNull()
+  expect(
+    outcome({ askModes: { ...marker('answered'), version: '1' }, answers: [{ question: QUESTION, answer: 'SQLite' }] }),
+  ).toBeNull()
+  expect(
+    outcome({
+      askModes: { ...marker('answered'), mode: 'other' },
+      answers: [{ question: QUESTION, answer: 'SQLite' }],
+    }),
+  ).toBeNull()
+  expect(
+    outcome({
+      askModes: { ...marker('answered'), presentation: 'other' },
+      answers: [{ question: QUESTION, answer: 'SQLite' }],
+    }),
+  ).toBeNull()
   expect(outcome({ askModes: null })).toBeNull()
   expect(outcome({ askModes: 'answered' })).toBeNull()
   // Unmarked enhanced result is ignored even if it carries legacy-looking details or text.
@@ -110,7 +126,9 @@ test('marked outcomes map statuses strictly and never treat diagnostic text as a
 test('legacy outcomes keep their old paths', () => {
   const content = [{ type: 'text', text: 'Form answers:\n{"license":"mit"}' }]
   const details = { answers: [{ name: 'license', question: 'License', answer: 'MIT' }] }
-  expect(askOutcome({ content, isError: false, details, input: { html: '<form><input name="license"></form>' } })).toEqual({
+  expect(
+    askOutcome({ content, isError: false, details, input: { html: '<form><input name="license"></form>' } }),
+  ).toEqual({
     kind: 'answered',
     answer: '"License"="MIT"',
   })
@@ -154,6 +172,15 @@ test('isDismissedAsk uses marked results and ignores failed or answered markers'
   expect(isDismissedAsk(message(answeredDetails()))).toBe(false)
 })
 
+test('an unmarked error from an enhanced ask is not a dismissal', () => {
+  const result = { role: 'toolResult', toolName: 'ask', toolCallId: 'a1', content: [], isError: true }
+  const asked = {
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'a1', name: 'ask', arguments: enhanced({ mode: 'discuss' }) }],
+  }
+  expect(isDismissedAsk(result, [asked, result])).toBe(false)
+})
+
 test('an answered enhanced discussion or A2UI dialog shows exactly one confirmed decision in live activity', async () => {
   for (const [mode, presentation] of [
     ['answer', 'native'],
@@ -176,7 +203,11 @@ test('an answered enhanced discussion or A2UI dialog shows exactly one confirmed
     })
     expect(state().turn.activity).toEqual([ANSWER_LINE])
     expect(state().dialogQuestions).toHaveLength(1)
-    expect(state().dialogQuestions[0]).toMatchObject({ question: QUESTION, options: ['SQLite (Recommended)', 'Postgres'], answer: 'SQLite' })
+    expect(state().dialogQuestions[0]).toMatchObject({
+      question: QUESTION,
+      options: ['SQLite (Recommended)', 'Postgres'],
+      answer: 'SQLite',
+    })
     expect(JSON.stringify(state().turn.activity)).not.toContain('ADR 12')
     expect(JSON.stringify(state().turn.activity)).not.toContain('Side explanation')
     endWorld()
@@ -248,12 +279,19 @@ test('failed, unavailable, invalid, malformed, unknown-version and unmarked enha
       input: enhanced(),
     },
     {
-      details: { answers: [{ name: 'decision', question: QUESTION, answer: 'SQLite' }], askModes: { ...marker('answered'), version: 2 } },
+      details: {
+        answers: [{ name: 'decision', question: QUESTION, answer: 'SQLite' }],
+        askModes: { ...marker('answered'), version: 2 },
+      },
       isError: false,
       input: enhanced(),
     },
     { details: { answers: [], askModes: 'broken' }, isError: false, input: enhanced() },
-    { details: { answers: [], askModes: { ...marker('answered'), unknown: true, status: 'mystery' } }, isError: false, input: enhanced() },
+    {
+      details: { answers: [], askModes: { ...marker('answered'), unknown: true, status: 'mystery' } },
+      isError: false,
+      input: enhanced(),
+    },
     {
       details: { answers: [{ name: 'decision', question: QUESTION, answer: 'SQLite' }] },
       isError: false,
@@ -321,7 +359,10 @@ test('conversationOf replays enhanced answered and dismissed branches without si
     {
       type: 'message',
       id: 'a1',
-      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'ask', arguments: enhanced({ mode: 'discuss' }) }] },
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'ask', arguments: enhanced({ mode: 'discuss' }) }],
+      },
     },
     {
       type: 'message',
@@ -361,13 +402,17 @@ test('conversationOf replays enhanced answered and dismissed branches without si
   ])
   expect(failed.find(turn => turn.role === 'agent')!.activity).toEqual([])
 
-  const legacyHtml = '<form><p>License</p><label><input type="radio" name="license" value="mit"> MIT</label><label><input type="radio" name="license" value="apache" checked> Apache</label></form>'
+  const legacyHtml =
+    '<form><p>License</p><label><input type="radio" name="license" value="mit"> MIT</label><label><input type="radio" name="license" value="apache" checked> Apache</label></form>'
   const legacy = conversationOf([
     { type: 'message', id: 'u1', message: { role: 'user', content: 'Pick a license' } },
     {
       type: 'message',
       id: 'a1',
-      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'ask', arguments: { html: legacyHtml } }] },
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'ask', arguments: { html: legacyHtml } }],
+      },
     },
     {
       type: 'message',
@@ -393,7 +438,14 @@ test('conversationOf replays enhanced answered and dismissed branches without si
       id: 'a1',
       message: {
         role: 'assistant',
-        content: [{ type: 'toolCall', id: 'c1', name: 'ask', arguments: { questions: [{ question: 'MIT or Apache?', options: [{ label: 'MIT' }] }] } }],
+        content: [
+          {
+            type: 'toolCall',
+            id: 'c1',
+            name: 'ask',
+            arguments: { questions: [{ question: 'MIT or Apache?', options: [{ label: 'MIT' }] }] },
+          },
+        ],
       },
     },
     {
