@@ -98,7 +98,7 @@ export function conversationOf(entries: readonly unknown[]): Turn[] {
         const result = typeof block.id === 'string' ? results.get(block.id) : undefined
         const outcome =
           block.name === 'ask' && result
-            ? askOutcome({ ...result, content: result.content as never, isError: result.isError === true })
+            ? askOutcome({ ...result, input, content: result.content as never, isError: result.isError === true })
             : { kind: 'open' as const }
         const line =
           block.name !== 'ask'

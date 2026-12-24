@@ -20506,17 +20506,72 @@ function permissionOf(tool, input) {
   }
   return permissionText(tool, input);
 }
+function isEnhancedAsk(input) {
+  if (input.mode !== "answer" && input.mode !== "discuss")
+    return false;
+  if (typeof input.question !== "string" || input.question.trim() === "")
+    return false;
+  return !Object.hasOwn(input, "html") && !Object.hasOwn(input, "questions");
+}
 function askQuestions(input) {
   if (Array.isArray(input.questions))
     return dialogQuestions(input.questions);
-  return typeof input.html === "string" ? dialogQuestions(formQuestions(input.html)) : [];
+  if (typeof input.html === "string")
+    return dialogQuestions(formQuestions(input.html));
+  if (!isEnhancedAsk(input))
+    return [];
+  const options = Array.isArray(input.options) ? input.options : undefined;
+  const recommended = typeof input.recommended === "string" && options ? options.findIndex((option) => typeof option === "object" && option !== null && option.id === input.recommended) : -1;
+  return dialogQuestions([
+    {
+      question: input.question,
+      ...options ? { options } : {},
+      ...recommended >= 0 ? { recommended } : {}
+    }
+  ]);
 }
 function formAnswerText(answers) {
   const answered = (Array.isArray(answers) ? answers : []).flatMap((a) => typeof a?.question === "string" && typeof a.answer === "string" && a.answer.trim() !== "" ? [`"${a.question}"="${a.answer.trim()}"`] : []);
   return answered.length > 0 ? answered.join(", ") : null;
 }
+var ASK_MODES_STATUS = {
+  answered: true,
+  cancelled: true,
+  interrupted: true,
+  "timed-out": true,
+  unavailable: true,
+  invalid: true,
+  failed: true
+};
+function markedAskOutcome(details, isError, marker) {
+  if (typeof marker !== "object" || marker === null || Array.isArray(marker))
+    return null;
+  const m = marker;
+  if (m.version !== 1)
+    return null;
+  if (m.mode !== "answer" && m.mode !== "discuss")
+    return null;
+  if (m.presentation !== "native" && m.presentation !== "a2ui")
+    return null;
+  if (typeof m.status !== "string" || !Object.hasOwn(ASK_MODES_STATUS, m.status))
+    return null;
+  if (m.status === "answered") {
+    if (isError)
+      return null;
+    const answer = formAnswerText(details.answers);
+    return answer === null ? null : { kind: "answered", answer };
+  }
+  if (m.status === "cancelled" || m.status === "interrupted" || m.status === "timed-out") {
+    return { kind: "dismissed" };
+  }
+  return null;
+}
 function askOutcome(event) {
   const details = event.details ?? {};
+  if (Object.hasOwn(details, "askModes"))
+    return markedAskOutcome(details, event.isError, details.askModes);
+  if (event.input && isEnhancedAsk(event.input))
+    return null;
   const text = event.content.flatMap((b) => b.type === "text" && b.text ? [b.text] : []).join(`
 `);
   if (event.isError || text === "" || details.chatRedirect === true)
@@ -20526,9 +20581,16 @@ function askOutcome(event) {
   const answer = formAnswerText(details.answers) ?? text;
   return { kind: details.timedOut === true ? "timed-out" : "answered", answer };
 }
-function isDismissedAsk(message) {
+function isDismissedAsk(message, messages = []) {
   const m = message;
-  return m?.role === "toolResult" && m.toolName === "ask" && Array.isArray(m.content) && askOutcome({ content: m.content, isError: m.isError === true, details: m.details })?.kind === "dismissed";
+  if (m?.role !== "toolResult" || m.toolName !== "ask" || !Array.isArray(m.content))
+    return false;
+  const call = messages.flatMap((other) => {
+    const content = other?.content;
+    return Array.isArray(content) ? content : [];
+  }).find((block) => block.type === "toolCall" && block.id === m.toolCallId);
+  const input = call?.arguments;
+  return askOutcome({ content: m.content, isError: m.isError === true, details: m.details, input })?.kind === "dismissed";
 }
 
 // src/host-context.ts
@@ -20595,7 +20657,7 @@ function conversationOf(entries) {
         return [];
       const input = block.arguments ?? {};
       const result = typeof block.id === "string" ? results.get(block.id) : undefined;
-      const outcome = block.name === "ask" && result ? askOutcome({ ...result, content: result.content, isError: result.isError === true }) : { kind: "open" };
+      const outcome = block.name === "ask" && result ? askOutcome({ ...result, input, content: result.content, isError: result.isError === true }) : { kind: "open" };
       const line = block.name !== "ask" ? activityOf(block.name, input) : outcome ? dialogActivity(askQuestions(input), outcome) : null;
       return line ? [line] : [];
     });
@@ -20677,10 +20739,12 @@ function activityHandlers(context, sessions) {
       return;
     runningCalls.set(event.toolCallId, { tool: event.toolName, input: event.args ?? {} });
     if (event.toolName === "ask") {
-      const question = askQuestions(event.args ?? {})[0]?.question ?? "A question";
+      const input = event.args ?? {};
+      const question = askQuestions(input)[0]?.question ?? "A question";
+      const text = isEnhancedAsk(input) && input.mode === "discuss" ? `Discussion: ${question}` : question;
       const id = sessionIdOf2(ctx);
       const open = context.openDialogs.get(id) ?? [];
-      context.openDialogs.set(id, [...open, { kind: "question", text: question, key: event.toolCallId }]);
+      context.openDialogs.set(id, [...open, { kind: "question", text, key: event.toolCallId }]);
       if (open.length === 0)
         notifyChanged(id);
       return;
@@ -23472,7 +23536,7 @@ function turnHandlers(context, sessions) {
     let withdrawn = [];
     const stop = await stopOf(last, deps.isUsageLimit, deps.now());
     const reply = stop === null ? turnReply(texts, last ? textOfBlocks(last.content) : "") : "";
-    const isDialogDismissed = event.messages.some(isDismissedAsk);
+    const isDialogDismissed = event.messages.some((m) => isDismissedAsk(m, event.messages));
     const [inHerdr, git] = await Promise.all([
       readState(dir, id).catch(() => null).then((saved) => delegatesInHerdr(saved?.ledger.overview ?? null, run, deps.herdrTarget)),
       gitPlaceIn(run, ctx.cwd)

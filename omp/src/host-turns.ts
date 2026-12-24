@@ -329,7 +329,7 @@ export function turnHandlers(context: HostContext, sessions: SessionCalls) {
     const stop = await stopOf(last, deps.isUsageLimit, deps.now())
     const reply = stop === null ? turnReply(texts, last ? textOfBlocks(last.content) : '') : ''
     // Escape on the ask dialog aborts the turn, so it ends with no reply text.
-    const isDialogDismissed = event.messages.some(isDismissedAsk)
+    const isDialogDismissed = event.messages.some(m => isDismissedAsk(m, event.messages))
     // Herdr and git are asked outside the change: each run can last its whole timeout, and the session's changes run
     // one at a time.
     const [inHerdr, git] = await Promise.all([
