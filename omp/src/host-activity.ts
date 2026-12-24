@@ -15,7 +15,7 @@ import {
 } from '../../core/domain/children'
 import { childEnded } from '../../core/domain/status-children'
 import { refreshStatus } from '../../core/runtime/status-records'
-import { activityOf, askOutcome, askQuestions, permissionOf } from './tool-calls'
+import { activityOf, askOutcome, askQuestions, isEnhancedAsk, permissionOf } from './tool-calls'
 import type { Dialog, SessionStatus } from '../../types'
 import { isRunContinuing, isUnattended, sessionIdOf } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
@@ -124,10 +124,12 @@ export function activityHandlers(context: HostContext, sessions: SessionCalls) {
     if (isUnattended(ctx)) return
     runningCalls.set(event.toolCallId, { tool: event.toolName, input: (event.args ?? {}) as Record<string, unknown> })
     if (event.toolName === 'ask') {
-      const question = askQuestions((event.args ?? {}) as Record<string, unknown>)[0]?.question ?? 'A question'
+      const input = (event.args ?? {}) as Record<string, unknown>
+      const question = askQuestions(input)[0]?.question ?? 'A question'
+      const text = isEnhancedAsk(input) && input.mode === 'discuss' ? `Discussion: ${question}` : question
       const id = sessionIdOf(ctx)
       const open = context.openDialogs.get(id) ?? []
-      context.openDialogs.set(id, [...open, { kind: 'question', text: question, key: event.toolCallId }])
+      context.openDialogs.set(id, [...open, { kind: 'question', text, key: event.toolCallId }])
       if (open.length === 0) notifyChanged(id)
       return
     }
