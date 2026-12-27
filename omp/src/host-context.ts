@@ -12,7 +12,7 @@ import type { HostDeps } from './host'
 import type { OmpPresses } from './host-presses'
 import type { PressOutcomes } from '../../core/remote/session-summary'
 import type { InboxModel } from './panel'
-import type { AskChanges } from './ask-changes'
+import type { AskAnswer, AskChanges } from './ask-changes'
 import type { Dialog } from '../../types'
 
 /** The slice of omp's extension context the handlers read. */
@@ -71,8 +71,10 @@ export type HostContext = {
   inboxModelOf(ctx: OmpContext): InboxModel
   /** Tells the agent `notes` at its next turn, out of the person's view. */
   sendNotes(notes: string[]): void
-  /** Tells omp's other extensions which questions opened or closed. */
+  /** Tells omp's other extensions how the questions changed. */
   announceAsks(changes: AskChanges): void
+  /** Offers omp's other extensions an answer that is about to go to the agent. */
+  announceAnswer(answer: AskAnswer): void
 }
 
 /**

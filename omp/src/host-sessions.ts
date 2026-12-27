@@ -45,7 +45,7 @@ import { OMP } from './texts'
 import { sessionIdOf } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
 import { conversationOf } from './omp-messages'
-import { askChanges } from './ask-changes'
+import { askChanges, awaitingVerdict, offerAnswers } from './ask-changes'
 
 /** Added to the settle window so the timer fires after the window has fully passed. */
 const WAKE_MARGIN_MS = 250
@@ -103,7 +103,7 @@ export function sessionCalls(context: HostContext) {
     reportCounts(id)
   }
 
-  const change = async (id: string, fn: Parameters<typeof updateState>[2]) => {
+  const change = async (id: string, fn: Parameters<typeof updateState>[2], isAnnounced = true) => {
     let isChanged = false
     let asks: ReturnType<typeof askChanges> = null
     const saved = await updateState(
@@ -112,7 +112,7 @@ export function sessionCalls(context: HostContext) {
       async current => {
         const changed = await fn(current)
         isChanged = changed !== current
-        asks = askChanges(id, current.ledger, changed.ledger)
+        asks = isAnnounced ? askChanges(id, current, changed) : null
 
         return changed
       },
@@ -267,6 +267,17 @@ export function sessionCalls(context: HostContext) {
   /** The sessions whose results calls run one after another. They hold no lock, so a ledger call never waits for one. */
   const resultsOrder = orderedKeys()
 
+  /** Waits for the verdicts on a message's answers. Returns why it must not go, or null. */
+  async function refusal(ctx: OmpContext, id: string, deliveryId: string, verdicts: Promise<string | null>[]) {
+    await change(id, s => awaitingVerdict(s, deliveryId))
+    const why = (await Promise.all(verdicts)).find(v => v !== null)
+    if (why) return why
+    // The conversation may have been left or cleared meanwhile, and the answer is not for the one there now.
+    const isWaiting = (await readState(dir, id)).sent.some(x => x.deliveryId === deliveryId)
+
+    return isWaiting && sessionIdOf(ctx) === id ? null : 'the conversation that asked has ended'
+  }
+
   function hostFor(ctx: OmpContext): SessionHost<OmpState> & { viewers: ViewerStore } {
     const id = sessionIdOf(ctx)
 
@@ -279,8 +290,10 @@ export function sessionCalls(context: HostContext) {
       update: fn => change(id, fn),
       exclusive: fn => exclusiveRun(dir, id, fn),
       ask: askFor(ctx, id),
-      deliver: async (_s, text) => {
-        const why = await sendToAgent(ctx, text)
+      deliver: async (s, text, deliveryId) => {
+        const verdicts = offerAnswers(id, s, deliveryId, context.announceAnswer)
+        const why =
+          (verdicts.length > 0 ? await refusal(ctx, id, deliveryId, verdicts) : null) ?? (await sendToAgent(ctx, text))
 
         return why === null ? { state: 'accepted', queuedId: null } : { state: 'rejected', reason: why }
       },
@@ -377,7 +390,8 @@ export function sessionCalls(context: HostContext) {
     if (parentId === null || parentId === sessionIdOf(ctx)) return
     const parent = await readState(dir, parentId).catch(() => null)
     if (parent === null || !hasLedger(parent)) return
-    await change(sessionIdOf(ctx), s => forkedFrom(s, parent))
+    // The parent's questions are already known by the parent's session, and stay its own.
+    await change(sessionIdOf(ctx), s => forkedFrom(s, parent), false)
   }
 
   /** Runs once for each session in this process: clears an update flag a crashed process left, and prunes old sessions. */
