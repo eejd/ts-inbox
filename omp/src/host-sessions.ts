@@ -45,6 +45,7 @@ import { OMP } from './texts'
 import { sessionIdOf } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
 import { conversationOf } from './omp-messages'
+import { askChanges } from './ask-changes'
 
 /** Added to the settle window so the timer fires after the window has fully passed. */
 const WAKE_MARGIN_MS = 250
@@ -104,18 +105,21 @@ export function sessionCalls(context: HostContext) {
 
   const change = async (id: string, fn: Parameters<typeof updateState>[2]) => {
     let isChanged = false
+    let asks: ReturnType<typeof askChanges> = null
     const saved = await updateState(
       dir,
       id,
       async current => {
         const changed = await fn(current)
         isChanged = changed !== current
+        asks = askChanges(id, current.ledger, changed.ledger)
 
         return changed
       },
       deps.now,
     )
     if (isChanged) notifyChanged(id)
+    if (asks) context.announceAsks(asks)
 
     return saved
   }
