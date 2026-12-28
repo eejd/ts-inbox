@@ -90,6 +90,7 @@ export function sessionCalls(context: HostContext) {
     const ended = endTurn(OMP, { ...s, hostTasks }, reply, openPanels.has(id), {
       tab: panelScreenTab(id),
       queuesEmptyReply,
+      at,
     })
 
     return turnEnded(ended, at)

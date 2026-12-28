@@ -371,7 +371,7 @@ export function applyTurnEvent(
       const isRunning = stepped.presence.isTurnRunning
       const isLateForCutOff = stepped.turn.cutOff !== undefined
       if (isRunning || isLateForCutOff) {
-        const ended = endTurn(host, turnEnded(stepped, now, now), reply, isOpen, { tab })
+        const ended = endTurn(host, turnEnded(stepped, now, now), reply, isOpen, { tab, at: now })
         const { ledgerState } = ended.presence
         const presence = isRunning
           ? ended.presence

@@ -147,7 +147,7 @@ export type SessionState = Session & {
 }
 
 /** A prompt whose sender its hook does not name: the id of its Codex turn, and the ledger turn it started. */
-type UntaggedPrompt = { turnId: string; ledgerTurn: number }
+type UntaggedPrompt = { turnId: string; ledgerTurn: number; text?: string }
 
 type DelegateCall = { command: string; at: number; before: Child[] }
 

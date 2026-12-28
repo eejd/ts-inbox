@@ -259,7 +259,10 @@ export async function handleHook(input: HookInput, deps: HookDeps): Promise<Reco
 
         if (!isTyped) return started
         const isUntagged = !isAgentMessage(input.prompt ?? '')
-        const noted = isUntagged && input.turn_id !== undefined ? withUntaggedPrompt(started, input.turn_id) : started
+        const noted =
+          isUntagged && input.turn_id !== undefined
+            ? withUntaggedPrompt(started, input.turn_id, input.prompt ?? '')
+            : started
 
         return messageTyped(noted, now())
       })
