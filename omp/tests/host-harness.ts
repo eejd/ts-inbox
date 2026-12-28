@@ -103,7 +103,7 @@ export function startWorld() {
     agentKind: 'main',
     hasUI: true,
     branch: [],
-    activeTools: ['read', 'bash', 'record', 'close'],
+    activeTools: ['read', 'bash', 'record', 'close', 'order_prs'],
     sendAnswer: null,
     editorText: '',
     asks: [],
@@ -127,7 +127,10 @@ export const pi = () =>
   ({
     on: (name: string, handler: Handler) => w.handlers.set(name, handler),
     events: {
-      on: (channel: string, handler: Handler) => w.handlers.set(channel, handler),
+      on: (channel: string, handler: Handler) => {
+        w.handlers.set(channel, handler)
+        return () => w.handlers.delete(channel)
+      },
       emit: (channel: string, data: AskChanges | AskAnswer) => {
         if (channel === ASKS_CHANNEL) return w.asks.push(data as AskChanges)
         w.answers.push(data as AskAnswer)
@@ -246,3 +249,35 @@ export const endAgent = (text: string, extra: Record<string, unknown> = {}, ctx:
     { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text }] }], ...extra },
     ctx,
   )
+
+export const theme = {
+  isLight: false,
+  bold: (s: string) => s,
+  inverse: (s: string) => s,
+  underline: (s: string) => s,
+  fg: (_color: string, s: string) => s,
+}
+
+export function tuiCtx() {
+  const widgets: { key: string; content: unknown; options: unknown }[] = []
+  const components: any[] = []
+  const renders = { count: 0 }
+  const base = makeCtx() as any
+  const ctx = {
+    ...base,
+    mode: 'tui',
+    setInterval: () => 0,
+    clearTimer: () => {},
+    ui: {
+      ...base.ui,
+      setWidget: (key: string, content: unknown, options: unknown) => widgets.push({ key, content, options }),
+      custom: (factory: any) =>
+        new Promise(resolve => {
+          const tui = { requestRender: () => renders.count++, terminal: { rows: 40 } }
+          Promise.resolve(factory(tui, theme, {}, resolve)).then(component => components.push(component))
+        }),
+    },
+  }
+
+  return { ctx, widgets, components, renders }
+}

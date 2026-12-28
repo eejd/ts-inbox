@@ -1,7 +1,7 @@
 // The drawn thread in beats 1 to 6: the lines an agent writes while it works, and when each one appears.
 //
 // The text is written for the video. Its questions, idea and unmentioned insight are the ones the real session in
-// beats 7 to 10 brings to the inbox.
+// beats 7 to 11 brings to the inbox.
 
 type LineKind = 'user' | 'say' | 'tool' | 'out' | 'add' | 'del' | 'think' | 'blank'
 
@@ -16,10 +16,8 @@ type Line = { kind: LineKind; text: string; mark?: Mark }
 const line = (kind: LineKind, text = '', mark?: Mark): Line => ({ kind, text, ...(mark ? { mark } : {}) })
 const blank = line('blank')
 
-const FIRST_PROMPT = 'Add pinch-to-dismiss to glances.'
-
 const OPENING: Line[] = [
-  line('user', FIRST_PROMPT),
+  line('user', 'Add pinch-to-dismiss to glances.'),
   blank,
   line('say', "I'll make a pinch dismiss the glance you're looking at, and fade it out."),
   blank,
@@ -35,7 +33,7 @@ const FLOOD: Line[] = [
   line('say', 'turns hand tracking into taps. I will add pinchToDismiss() beside createView().'),
   blank,
   line('tool', 'Update(src/glances.js)'),
-  line('out', 'Added 7 lines'),
+  line('out', 'Added 6 lines'),
   line('add', '38 + export function pinchToDismiss(view, lookedAt) {'),
   line('add', '39 +   return onTap(() => {'),
   line('add', '40 +     const glance = lookedAt()'),
@@ -94,7 +92,7 @@ const FLOOD: Line[] = [
   line('say', 'a fading glance steps a little instead of fading smoothly.', 'note'),
   blank,
   line('tool', 'Update(src/view/fade.js)'),
-  line('out', 'Added 9 lines'),
+  line('out', 'Added 8 lines'),
   line('add', '14 + export function fadeOut(glance, ms = 180) {'),
   line('add', '15 +   const start = performance.now()'),
   line('add', '16 +   return now => {'),
@@ -138,7 +136,7 @@ const FLOOD: Line[] = [
   line('out', '✔ 4 tests passed'),
   blank,
   line('tool', 'Update(README.md)'),
-  line('out', 'Added 4 lines'),
+  line('out', 'Added 3 lines'),
   line('add', '12 + ## Dismissing a glance'),
   line('add', '13 + Look at a glance and pinch, or say "dismiss".'),
   line('add', '14 + Say "dismiss all" to clear every glance.'),
@@ -169,7 +167,6 @@ const FOLLOW_UP: Line[] = [
 
 /** Where each beat of the thread starts, in seconds of the video, by beat id. */
 export type ThreadStarts = {
-  'starts-simple': number
   'replies-pile-up': number
   buried: number
   'never-said': number
@@ -179,30 +176,34 @@ export type ThreadStarts = {
 
 /** Seconds per character as you type at the prompt. */
 const TYPE_RATE = 1 / 30
-/**
- * The first prompt is typed slower, after the caption has been read, all in seconds into beat 1. It is sent so the
- * agent's reply, 0.5 s later, lands on the music's second strong hit.
- */
-const FIRST_PROMPT_TYPING = { from: 1.6, rate: 1 / 17, sentAt: 3.95 }
 /** How long a line takes to fade in and push the thread up. */
 export const LINE_IN = 0.12
 /** Lines a second at the start of the flood, which then grows so the flood ends 0.2 s before beat 3. */
 const FLOOD_START_RATE = 3
+/**
+ * Beat 1 holds one still picture: the opening and the flood's first `lines` lines, already on screen at frame 0. The
+ * flood is timed as if it began `seconds` before beat 2, so it picks up from that picture without a jump.
+ */
+const FLOOD_ON_SCREEN = { lines: 7, seconds: 1.1 }
+/** When a line on screen at frame 0 appeared. */
+const BEFORE_FRAME_0 = -LINE_IN
 
 export type TimedLine = Line & { appear: number }
 
 /** Every line of the thread, with the second it appears. */
 export function threadLines(s: ThreadStarts): TimedLine[] {
-  const sentAt = s['starts-simple'] + FIRST_PROMPT_TYPING.sentAt
-  const opening = OPENING.map((l, i) => ({ ...l, appear: i < 2 ? sentAt : sentAt + 0.5 + 0.4 * (i - 2) }))
+  const opening = OPENING.map(l => ({ ...l, appear: BEFORE_FRAME_0 }))
 
-  const floodFrom = s['replies-pile-up']
+  const floodFrom = s['replies-pile-up'] - FLOOD_ON_SCREEN.seconds
   const floodLength = s.buried - 0.2 - floodFrom
   const growth = growthFor(FLOOD.length, floodLength)
   // The flood's rate grows as e^(growth·t), so line i appears when the lines streamed so far reach i + 1.
   const flood = FLOOD.map((l, i) => ({
     ...l,
-    appear: floodFrom + Math.log(1 + ((i + 1) * growth) / FLOOD_START_RATE) / growth,
+    appear:
+      i < FLOOD_ON_SCREEN.lines
+        ? BEFORE_FRAME_0
+        : floodFrom + Math.log(1 + ((i + 1) * growth) / FLOOD_START_RATE) / growth,
   }))
 
   const replySent = numberedReplyTyping(s).sentAt
@@ -212,6 +213,23 @@ export function threadLines(s: ThreadStarts): TimedLine[] {
 
   return [...opening, ...flood, ...reply, ...followUp]
 }
+
+/**
+ * Whether the agent is still writing at second `t`: from each message you send to the last line of its answer. The
+ * first message is sent before frame 0.
+ */
+export function isWorking(s: ThreadStarts, t: number): boolean {
+  const lines = threadLines(s)
+  const replySent = numberedReplyTyping(s).sentAt
+  const turns = [
+    { from: 0, lines: lines.filter(l => l.appear < replySent) },
+    { from: replySent, lines },
+  ]
+  return turns.some(turn => t >= turn.from && t < Math.max(...turn.lines.map(l => l.appear)) + LINE_IN)
+}
+
+/** The session's name in its tab. */
+export const SESSION_TITLE = 'Pinch to dismiss glances'
 
 /** The growth rate at which a flood starting at FLOOD_START_RATE lines a second streams `count` lines in `seconds`. */
 function growthFor(count: number, seconds: number): number {
@@ -238,10 +256,7 @@ function numberedReplyTyping(s: ThreadStarts) {
 
 /** What the prompt holds at second `t`: typed text, cleared when it is sent. */
 export function promptText(s: ThreadStarts, t: number): string {
-  const typed = (text: string, from: number, rate = TYPE_RATE) =>
-    text.slice(0, Math.max(0, Math.floor((t - from) / rate)))
-  const first = FIRST_PROMPT_TYPING
-  if (t < s['starts-simple'] + first.sentAt) return typed(FIRST_PROMPT, s['starts-simple'] + first.from, first.rate)
+  const typed = (text: string, from: number) => text.slice(0, Math.max(0, Math.floor((t - from) / TYPE_RATE)))
   const reply = numberedReplyTyping(s)
   if (t >= reply.from && t < reply.sentAt) return typed(reply.text, reply.from)
   const againFrom = s.again + 2.6

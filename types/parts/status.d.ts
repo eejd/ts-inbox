@@ -127,13 +127,15 @@ export type GoalRefusal = {
     | 'moved'
     /** No open subject is outside the goal, so there is no work for a new one. */
     | 'no-work'
+    /** The only open work the GOAL line gives the new goal is idle, as a leftover from before the last goal was met. */
+    | 'idle-work'
     /** The GOAL line restates the goal, the goal before it or a removed goal. */
     | 'restates'
     /** The GOAL line names under `MILESTONES_MIN` milestones. */
     | 'few-milestones'
   /**
    * For a GOAL line that cut part of the goal, the ids of the open subjects it held that the line neither kept under a
-   * milestone it named again nor sent to Other work.
+   * milestone it named again nor marked as work the goal does not need.
    */
   unplaced?: string[]
 }
@@ -146,6 +148,7 @@ export type GoalRemoved = {
   milestones: Milestone[]
   serves: Record<string, Serves>
   askSubjects: Record<string, string[]>
+  prSubjects: Record<string, string[]>
 }
 
 /** The Status tab's list. The Status call changes it by id; code keeps the order and every time. */
@@ -156,6 +159,8 @@ export type SessionStatus = {
   children: Child[]
   /** The subjects and milestones each ask holds up, by the ask's item id, in the order the Status call linked them. */
   askSubjects: Record<string, string[]>
+  /** The subjects and milestones whose work waits on each open PR, by the PR's ref, in the order the Status call linked them. */
+  prSubjects: Record<string, string[]>
   nextId: number
   nextChildId: number
   goal: StatusGoal | null
@@ -182,8 +187,9 @@ export type SessionStatus = {
   /** When the person last looked: the last time a look ended. Null before the first look. */
   lastLookAt: number | null
   /**
-   * The subjects the last look did not show since they last changed, each with when the person last saw it, or null
-   * for never. Every other subject that changed by `lastLookAt` counts as seen.
+   * The subjects and finished milestones the last look did not show since they last changed, and the finished delegates
+   * it did not show since they finished, each with when the person last saw it, or null for never. All other work that
+   * changed by `lastLookAt` counts as seen.
    */
   missedInLastLook: Record<string, number | null>
   /** The look in progress, while the Status tab is shown. Null otherwise. */

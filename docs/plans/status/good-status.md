@@ -29,7 +29,6 @@ Adding offline sync to the notes app
   in store review
 ✓ Sync engine
   syncs on reconnect
-▸ 2 more done
 ```
 
 The question "Which conflict rule ships?" waits in Asks, and its row there reads "Holds up Sync conflicts".
@@ -48,7 +47,7 @@ A judge or a rule judges a page against the facts up to that point in the sessio
 | 5. Marks and closing | Each piece's real state: being done, set aside, waiting on something outside, delivered, dropped or filed for later |
 | 6. Where it stands | The same states, part by part where the parts differ |
 | 7. Running work | The host's events for each child, what each child was started to do, and the piece it serves |
-| 8. Held work | The open asks, and the pieces each one holds up |
+| 8. Held work | The open asks and PRs, and the pieces each one holds up |
 | 9. No repeats of Asks | The text of the open asks and findings |
 | 10. Changes shown | What was on screen at the last look, and which pieces changed since |
 | 11. Nothing moves | The page before the exchange, and whether the exchange changed any piece |
@@ -110,7 +109,7 @@ The person can trust a mark at a glance. A piece that is delivered, dropped or f
 - **Bad:** `○ Dark mode toggle: filed for later`. Filed work is closed.
 - **Bad:** nine pieces are open, and the page shows six, with no fold and no ✓ or ✗ for the other three.
 
-A milestone's mark follows the work that serves it. It reads as being worked on while any of that work is, and it closes once that work is closed and some of it was delivered. The person reads the goal block first, so a `○` milestone over a `●` row tells them nothing has started on it when it has.
+A milestone's mark follows the work that serves it. It reads as being worked on while any of that work is or a delegate works under it, `◐` while nothing runs for it right now, and as waiting while all of its open work waits. It closes once that work is closed and some of it was delivered. The person reads the goal block first, so a `○` milestone over a `●` row tells them nothing has started on it when it has.
 
 - **Good:** `● Under 100 ms`, over `● Search index: 0.3 s, the target is 100 ms`.
 - **Bad:** `○ Under 100 ms`, over `● Search index: 0.3 s, the target is 100 ms`.
@@ -151,11 +150,13 @@ A delegate whose session publishes no focus, such as one that does not run the i
 
 #### 8. Every piece an open ask holds up shows it, and only those
 
-From the page alone, the person sees which pieces cannot move until they act. A piece an open ask holds up keeps its own mark, drawn in the needs-you color while any open question holds it up, else the tasks color. The ask hangs under it on its own line: ? and the question, or □ and the task. Both go when they answer or do the task.
+From the page alone, the person sees which pieces cannot move until they act. A piece an open ask holds up keeps its own mark, drawn in the needs-you color while any open question holds it up, else the tasks color. The ask hangs under it on its own line: ? and the question, or □ and the task. Both go when they answer or do the task. A PR whose review or merge a piece waits on hangs under it too, with where the PR stands, until it merges or closes.
 
 - **Good:** the open question "Which conflict rule ships?" hangs as `└ ? Which conflict rule ships?` under `Sync conflicts`.
 - **Good:** one open task, "Sign in to the app store", hangs as `└ □ Sign in to the app store` under both `2.4 release` and `Hotfix release`.
+- **Good:** `└ #31 Pinch to dismiss · Waiting: needs approval` under `Pinch to dismiss`, whose own work is done.
 - **Bad:** the conflict question under `Export button`.
+- **Bad:** a draft PR under work that goes on without it.
 - **Bad:** `● Sync conflicts` with no ask under it while the work cannot move until the answer.
 
 #### 9. The page points to Asks and never repeats them
@@ -174,7 +175,7 @@ Back after a break, the person learns from the page what finished, started, stal
 
 - **Good:** the sample page above. The conflicts work and the sync engine changed since the look, and the export did not.
 - **Bad:** 2.4 shipped, but `2.4 release` still reads `in store review`.
-- **Bad:** six pieces finished while the person was away. The page names two and folds the release into "▸ 4 more done".
+- **Bad:** six pieces finished while the person was away. The page names two and leaves the release out.
 - **Bad:** forty pieces finished. The person saw the first six rows and left, and the page now treats all forty as seen.
 
 #### 11. Nothing moves that did not change

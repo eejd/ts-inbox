@@ -1,60 +1,62 @@
-import type { Element } from 'gpui-kit'
+import type { Color, Element } from 'gpui-kit'
 import { h_flex } from 'gpui-base'
 import type { RowPart } from '../../core/view/row-parts'
 import type { BodyLine, Button } from './blocks'
-import { BUTTON_LABEL_X, EDGE, LINE_HEIGHT, MARK_W, bodyTextColor } from './paint-theme'
-import type { Paint, Theme } from './paint-theme'
-import { PATH_X, lineColor } from './paint-strokes'
-import { partedTextEl, spanWordEls, wordEls } from './paint-text'
-import { ARM_END, answersEl, armEl, trunkEl } from './paint-tree'
+import { BUTTON_LABEL_X, bodyTextColor } from './paint-theme'
+import type { Paint } from './paint-theme'
+import { partedTextEl, resultEl, styledTextEl, wordEls } from './paint-text'
+import { answersEl, trunkEl } from './paint-tree'
+import { partX } from './row-columns'
+import type { RowColumns } from './row-columns'
 
-/** A line under a row's title, `above` under the part above it, with its part of the tree that hangs from the row's mark. */
-export const bodyLineEl = (
-  l: Omit<BodyLine, 'part'> & { part?: RowPart },
+type DrawnLine = Omit<BodyLine, 'part'> & { part: RowPart; color?: Color | null; isOneLine?: boolean }
+
+/**
+ * A line under a row's title, `above` under the part above it, in the column its part takes. `color` draws its text in
+ * place of its tone's color, and `isOneLine` cuts it to one line.
+ */
+export const bodyLineEl = (l: DrawnLine, above: number, p: Paint, x: RowColumns, isSelected: boolean): Element => {
+  const { t } = p
+  const textColor = l.color ?? bodyTextColor(t, l, isSelected ? t.selected : t.background)
+  const textX = partX(l.part, x) + (l.isOptionNote ? BUTTON_LABEL_X : 0)
+  const isResult = l.part === 'result' || l.part === 'titleStatus'
+  const line = l.isOneLine
+    ? resultEl(l.text, textColor, textX, t, true).pt(above)
+    : l.words
+      ? styledTextEl(l.words, textColor, p.mono, t).pl(textX).pt(above)
+      : l.lead
+        ? h_flex()
+            .flex_wrap()
+            .pl(textX)
+            .pt(above)
+            .children([...wordEls(l.lead, t.foreground), ...wordEls(l.text, textColor)])
+        : isResult
+          ? resultEl(l.text, textColor, textX, t).pt(above)
+          : partedTextEl(l.text, textColor, textX, t).pt(above)
+
+  return line.relative().children(l.tree === 'trunk' ? [trunkEl(x, 0, null, t, isSelected)] : [])
+}
+
+/**
+ * The line of an open row that draws `answers`, `above` under the part above it, with the trunk from `trunkTop` down to
+ * their arm, or past it unless they are the row's last.
+ */
+export const answerLineEl = (
+  l: BodyLine,
+  answers: Button[],
   above: number,
-  t: Theme,
+  p: Paint,
+  x: RowColumns,
   isSelected: boolean,
-  answers: Button[] = [],
-  p: Paint | null = null,
-  isInert = false,
+  isInert: boolean,
+  trunkTop: number,
 ): Element => {
-  const under = isSelected ? t.selected : t.background
-  const color = lineColor(t, under)
-  const textColor = bodyTextColor(t, l, under)
-  if (answers.length > 0 && p) {
-    const trunk =
-      l.tree === 'tee' ? [trunkEl(0, null, t, isSelected)] : l.tree === 'last' ? [trunkEl(0, above, t, isSelected)] : []
+  const isLast = l.tree === 'last'
 
-    return h_flex()
-      .relative()
-      .min_w(0)
-      .pt(above)
-      .child(answersEl(answers, p, isInert, l.tree === 'last', t, isSelected))
-      .children(trunk)
-  }
-  const armAt = above + LINE_HEIGHT / 2
-  const arm = armEl(PATH_X - EDGE + 1, ARM_END, armAt, color)
-  const strokes =
-    l.tree === 'trunk'
-      ? [trunkEl(0, null, t, isSelected)]
-      : l.tree === 'tee'
-        ? [trunkEl(0, null, t, isSelected), arm]
-        : l.tree === 'last'
-          ? [trunkEl(0, armAt + 1, t, isSelected), arm]
-          : []
-  const line = l.spans
-    ? h_flex()
-        .flex_wrap()
-        .pl(MARK_W)
-        .pt(above)
-        .children(spanWordEls(l.spans, textColor, p?.mono ?? null, t))
-    : l.lead
-      ? h_flex()
-          .flex_wrap()
-          .pl(MARK_W)
-          .pt(above)
-          .children([...wordEls(l.lead, t.foreground), ...wordEls(l.text, textColor)])
-      : partedTextEl(l.text, textColor, l.isOptionNote ? MARK_W + BUTTON_LABEL_X : l.isAtEdge ? 0 : MARK_W, t).pt(above)
-
-  return line.relative().children(strokes)
+  return h_flex()
+    .relative()
+    .min_w(0)
+    .pt(above)
+    .child(answersEl(answers, p, x, isInert, isLast, isSelected))
+    .child(trunkEl(x, trunkTop, isLast ? above - trunkTop : null, p.t, isSelected))
 }

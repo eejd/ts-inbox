@@ -1,5 +1,5 @@
 import { cellWidth, cutForEllipsis } from '../../core/domain/text'
-import { cellNesting } from '../../core/view/layout'
+import { cellStep } from '../../core/view/layout'
 import { statusKeyPlan } from '../../core/view/status-keys'
 import type { StatusKeyTarget } from '../../core/view/status-keys'
 import { STATUS_TEXT_LINES, WAS_PREFIX } from '../../core/view/status-page'
@@ -13,7 +13,7 @@ import { pageFocus } from './panel-lines'
 import type { ButtonFace } from './panel-lines'
 import { collapsedIn, indented, wrapText } from './panel-text'
 import { foldGlyph } from '../../core/view/fold-chevron'
-import { COUNTS_LABEL, hasTreeDown, isParentCollapsed, parentChevron } from '../../core/view/status-folds'
+import { hasTreeDown, isParentCollapsed, parentChevron } from '../../core/view/status-folds'
 import type { Style } from './panel'
 
 /** Where a Status row's mark sits: in the head's column, so the list lines up with it. A subject's text starts at `PAGE_TEXT_AT`. */
@@ -23,16 +23,12 @@ export const PAGE_TEXT_AT = PAGE_MARK_AT + 2
 const PAGE_MARK_STEP = PAGE_TEXT_AT - PAGE_MARK_AT
 
 /**
- * How the Status rows step in on a panel `width` cells wide, with the rows' text ending a cell short of its edge. The
- * deepest row is a child of a done subject in a milestone's open done fold: the fold steps in, its subjects a mark's
- * width more with no arm, and their children a step more. A met goal's milestones start at its text, a mark's width in.
+ * How far the Status rows step in on a panel `width` cells wide, with the rows' text ending a cell short of its edge.
+ * The deepest row is a child of a subject under a milestone, two steps in. A met goal's milestones start at its text, a
+ * mark's width in.
  */
-export const pageNesting = (width: number, isGoalMet = false) =>
-  cellNesting(
-    width - 1 - PAGE_MARK_AT,
-    PAGE_MARK_STEP,
-    step => 2 * step + PAGE_MARK_STEP + (isGoalMet ? PAGE_MARK_STEP : 0),
-  )
+export const pageStep = (width: number, isGoalMet = false) =>
+  cellStep(width - 1 - PAGE_MARK_AT, PAGE_MARK_STEP, step => 2 * step + (isGoalMet ? PAGE_MARK_STEP : 0))
 
 const TREE_ARMS: Record<StatusBranch, { first: string; rest: string }> = {
   mid: { first: '├─', rest: '│' },
@@ -137,7 +133,7 @@ const markAt = (depth: number) => PAGE_MARK_AT + (PAGE_TEXT_AT - PAGE_MARK_AT) *
  * Where a child under a subject at `depth` draws its mark: one step past the subject's mark, after the tree's arm, which
  * starts under the subject's mark.
  */
-const childAt = (subjectDepth: number, d: Draw) => markAt(subjectDepth) + d.nesting.step
+const childAt = (subjectDepth: number, d: Draw) => markAt(subjectDepth) + d.step
 
 /**
  * A row's lines with the tree line at column `at`: `first` on its first line when given, and `rest` on each line
@@ -156,8 +152,8 @@ export function pageRuleCells(width: number, textAt = PAGE_TEXT_AT): number {
 }
 
 /**
- * A section's heading, such as Goal, Later or Other work: its name at `at`, the mark column, then a solid rule. With no
- * text, the rule alone.
+ * A section's heading, such as Goal, Later or the head's title: its name at `at`, the mark column, then a solid rule.
+ * With no text, the rule alone.
  */
 export function partHeading(text: string | null, width: number, s: Style, at = PAGE_MARK_AT, isTitle = false): string {
   const label = text === null ? '' : `${text} `
@@ -234,11 +230,12 @@ export function drawPageRow(row: StatusRow, d: Draw, isSelected = false): string
 
     return hasTreeDown(row, collapsedIn(d.screen.view)) ? withTree(out, at, null, '│', s) : out
   }
-  if (row.kind === 'ask') {
-    const mark = paintMark({ ...row, isRunning: false }, now, s)
+  if (row.kind === 'ask' || row.kind === 'link') {
+    const mark = paintMark({ mark: row.mark || ' ', tone: row.tone, isRunning: false }, now, s)
+    const textPaint = row.kind === 'ask' ? (t: string) => s.tone(row.tone, t) : s.dim
     const askAt = row.branch ? childAt(row.depth - 1, d) : at
     const out = [
-      ...pageLine(d, askAt, mark, row.text, t => s.tone(row.tone, t)),
+      ...pageLine(d, askAt, mark, row.text, textPaint, { stall: row.kind === 'link' ? row.state : null }),
       ...pageButtonLines({ id: row.id, keys: statusKeyPlan(row) }, d, isSelected, askAt + PAGE_TEXT_AT - PAGE_MARK_AT),
     ]
     if (!row.branch) return out
@@ -260,70 +257,18 @@ export function drawPageRow(row: StatusRow, d: Draw, isSelected = false): string
 
     return withTree([line], markAt(row.depth - 1), arm.first, arm.rest, s)
   }
-  if (row.kind === 'counts')
-    return countsFoldLines(row.counts, d.ui.statusUnfolded.includes(row.id), isSelected, textAt, width, s)
-  if (row.kind === 'earlier') return pageLine(d, at, ' ', row.text, isSelected ? s.bold : s.dim)
-  if (row.kind === 'done-fold') {
-    const chevron = foldGlyph(d.ui.statusUnfolded.includes(row.id))
-
-    return pageLine(d, at, ' ', row.text, isSelected ? s.bold : s.dim, {
-      chevron: { text: chevron, paint: isSelected ? t => s.tone('accent', t) : s.dim },
-    })
+  if (row.kind === 'work-fold') {
+    const chevron = {
+      text: foldGlyph(d.ui.statusUnfolded.includes(row.id)),
+      paint: isSelected ? (t: string) => s.tone('accent', t) : s.dim,
+    }
+    return pageLine(d, at, ' ', row.text, isSelected ? s.bold : s.dim, { chevron })
   }
   if (row.kind === 'part')
     return [
       '',
-      partHeading(row.text, width, s, PAGE_MARK_AT, row.isTitle),
+      partHeading(row.text, width, s, PAGE_MARK_AT, row.text !== null),
       ...(row.description ? indented(row.description, PAGE_MARK_AT, width, STATUS_TEXT_LINES, s.dim) : []),
     ]
   return pageLine(d, at, feedbackPaint(row.tone, s)(row.mark), row.text, s.dim)
-}
-
-/**
- * Other work's counts fold: its label, then each mark in its tone with its count, joined by `STALL_GAP`, then the
- * chevron. A count that does not fit starts the next line without the gap, so a count stays with its mark, and the
- * chevron stays with the last count. The label, or a count, wider than the room wraps at its spaces.
- */
-function countsFoldLines(
-  counts: (StatusRow & { kind: 'counts' })['counts'],
-  isUnfolded: boolean,
-  isSelected: boolean,
-  textAt: number,
-  width: number,
-  s: Style,
-): string[] {
-  const room = Math.max(1, width - textAt - 1)
-  const gap = { cells: cellWidth(STALL_GAP), text: s.dim(STALL_GAP) }
-  const chevron = foldGlyph(isUnfolded)
-  const plain = (l: string) => l.replaceAll(GLUE, ' ')
-  type Line = { cells: number; text: string }
-  const linesOf = (text: string, paint: (line: string, n: number, isLast: boolean) => string): Line[] => {
-    const wrapped = cellWidth(plain(text)) <= room ? [text] : wrapText(text, room)
-
-    return wrapped.map((l, n) => ({ cells: cellWidth(plain(l)), text: paint(plain(l), n, n === wrapped.length - 1) }))
-  }
-  const parts = counts.map((c, n) => {
-    const tail = n === counts.length - 1 ? ` ${chevron}` : ''
-    const chevronPaint = isSelected ? s.tone('accent', tail) : s.dim(tail)
-
-    return linesOf(`${c.mark}${GLUE}${c.text}${tail.replace(' ', GLUE)}`, (line, at, isLast) => {
-      const body = isLast && tail ? line.slice(0, -tail.length) : line
-      const head = at === 0 ? feedbackPaint(c.tone, s)(c.mark) + s.dim(body.slice(c.mark.length)) : s.dim(body)
-
-      return head + (isLast ? chevronPaint : '')
-    })
-  })
-  const lines = linesOf(COUNTS_LABEL.trimEnd(), line => (isSelected ? s.bold(line) : s.dim(line)))
-  for (const [n, [first, ...rest]] of parts.entries()) {
-    const line = lines.at(-1)
-    const joiner = n === 0 ? { cells: 1, text: ' ' } : gap
-    if (!first || !line) continue
-    if (line.cells + joiner.cells + first.cells <= room) {
-      line.cells += joiner.cells + first.cells
-      line.text += joiner.text + first.text
-    } else lines.push(first)
-    lines.push(...rest)
-  }
-
-  return lines.map(l => ' '.repeat(textAt) + l.text)
 }

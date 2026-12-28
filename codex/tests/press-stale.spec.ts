@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { applyPress, markSentToAgent, refuseDoneNotification } from '../../core/view/press-reducer'
+import { applyPress, markSentToAgent, reopenRefusedDone } from '../../core/view/press-reducer'
 import { runLocalEffects, runSends } from '../../core/runtime/press-effects'
 import type { EffectHost } from '../../core/runtime/press-effects'
 import { pendingResult, withLasts } from '../../core/view/pressed'
@@ -28,7 +28,7 @@ test('an older same-time send failure does not claim a newer failed action', asy
     perform: async () => null,
     send: async () => ({ state: 'rejected', reason: 'old send failed' }),
     saveLasts: async change => (lasts = change(lasts)),
-    saveLedger: async () => {},
+    reopenRefused: async () => {},
   }
   const result = await runSends(host, [{ kind: 'send', text: 'same text', by: null }], 'i1', ['i1'], 50)
   assert.deepEqual(result, { state: 'rejected', reason: 'old send failed', isRowFailed: false })
@@ -50,7 +50,7 @@ test('an older same-time local completion cannot replace the newer press of the 
     perform: async () => 'older failed',
     send: async () => ({ state: 'accepted' }),
     saveLasts: async change => (lasts = change(lasts)),
-    saveLedger: async () => {},
+    reopenRefused: async () => {},
   }
 
   await runLocalEffects(host, [effect], ['i1'], older)
@@ -80,7 +80,7 @@ test('a rejected local effect records failure on the pressed row', async () => {
     },
     send: async () => ({ state: 'accepted' }),
     saveLasts: async change => (lasts = change(lasts)),
-    saveLedger: async () => {},
+    reopenRefused: async () => {},
   }
 
   await runLocalEffects(host, [effect], ['i1'], pending)
@@ -156,23 +156,10 @@ test('a refused Done attempt cannot change a later close of the same task', () =
   )
   assert.ok(!('stale' in first))
   const sent = markSentToAgent(first.ledger, ['i2'], 'old-attempt')
-  const refused = refuseDoneNotification(sent, 'old-attempt', 'Refused')
-  const undo = applyPress(
-    refused,
-    undefined,
-    { id: 'i2', action: 'undo' },
-    {
-      now: 20,
-      turnsStarted: 1,
-      sessionPrs: NO_SESSION_PRS,
-      comparePage: '/plugin/dist/compare-page.html',
-      compareInBackground: false,
-      holdMs: 1000,
-    },
-  )
-  assert.ok(!('stale' in undo))
+  const refused = reopenRefusedDone(sent, 'old-attempt')
+  assert.ok(refused.items.some(item => item.id === 'i2'))
   const second = applyPress(
-    undo.ledger,
+    refused,
     undefined,
     { id: 'i2', action: 'done' },
     {
@@ -186,7 +173,7 @@ test('a refused Done attempt cannot change a later close of the same task', () =
   )
   assert.ok(!('stale' in second))
   const newer = markSentToAgent(second.ledger, ['i2'], 'new-attempt')
-  const result = refuseDoneNotification(newer, 'old-attempt', 'Late refusal')
+  const result = reopenRefusedDone(newer, 'old-attempt')
   assert.deepEqual(result, newer)
   assert.equal(result.closed[0]?.isSentToAgent, true)
 })

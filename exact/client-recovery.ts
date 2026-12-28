@@ -1,12 +1,15 @@
 import { isScopeId } from './view-limits'
-import { record, strings } from './client-view'
+import { isFinalState, record, strings } from './client-view'
 import { submissionId, legacySubmissionId, MAX_REPLY_LENGTH } from './submission-id'
 import type { Storage, Result } from './app.contract.d.ts'
+
+type Drafts = Result<'loadReplies'>['drafts']
 
 const DRAFTS = 'app:/data/drafts.json'
 const PENDING = 'app:/data/pending'
 type Pending = {
   protocol?: 2
+  revision?: number
   undo?: boolean
   keepDraft?: boolean
   settled?: 'confirmed' | 'failed'
@@ -25,6 +28,7 @@ async function readAll(storage: Storage): Promise<Pending[]> {
     if (error.code === 'ENOENT') return []
     throw error
   })
+  const files = new Set(names)
   const pending: Pending[] = []
   for (const name of names) {
     if (!/^[a-f0-9]{32}\.json$/.test(name)) continue
@@ -49,7 +53,7 @@ async function readAll(storage: Storage): Promise<Pending[]> {
       ? submissionId(value.session, value.journal)
       : legacySubmissionId(value.key, value.text))
     if (value.id && value.id !== id) throw new Error('A saved action’s identity could not be verified.')
-    pending.push({ ...value, id, ...(names.includes(`${value.journal}.discarded`) ? { keepDraft: false } : {}) })
+    pending.push({ ...value, id, ...(files.has(`${value.journal}.discarded`) ? { keepDraft: false } : {}) })
   }
   return pending
 }
@@ -69,48 +73,153 @@ async function keepPending(storage: Storage, value: Omit<Pending, 'journal'> & {
   return pending
 }
 
-const seenSettled = new Set<string>()
+const seenSettled = new WeakMap<Storage, Set<string>>()
+
+function settledFor(storage: Storage) {
+  let known = seenSettled.get(storage)
+  if (!known) {
+    known = new Set()
+    seenSettled.set(storage, known)
+  }
+  return known
+}
+
+async function removeJournal(storage: Storage, journal: string) {
+  for (const suffix of ['json', 'discarded'])
+    await storage.fs.rm(`${PENDING}/${journal}.${suffix}`).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  seenSettled.get(storage)?.delete(journal)
+}
 
 export async function readPending(storage: Storage): Promise<Pending[]> {
   return (await readAll(storage)).filter(p => !p.settled)
 }
 
-export async function settlePending(storage: Storage, id: string, confirmed: boolean) {
-  for (const action of (await readAll(storage)).filter(p => p.id === id)) {
-    await keepPending(storage, { ...action, settled: confirmed ? 'confirmed' : 'failed' })
-    seenSettled.add(action.journal)
+const isKeptReply = (action: Pending) => action.draft !== '' && action.keepDraft !== false
+
+const queuedReply = (action: Pending) => ({
+  id: action.id,
+  draft: action.draft,
+  text: action.text,
+  revision: action.revision ?? 0,
+})
+
+/** The drafts and the replies whose delivery is not confirmed. One read, so neither shows without the other. */
+export async function loadSavedReplies(
+  storage: Storage,
+  directory: () => Promise<unknown>,
+  goalOf: (session: string) => Promise<string>,
+): Promise<Result<'loadReplies'>> {
+  const drafts = await loadSavedDrafts(storage, directory, goalOf)
+
+  return { drafts, sent: (await readPending(storage)).filter(isKeptReply).map(queuedReply) }
+}
+
+export async function nextRecovery(
+  storage: Storage,
+  session: string,
+  active: string,
+  inspect: (action: Pending) => Promise<string>,
+): Promise<Result<'loadRecovery'>> {
+  const pending = (await readPending(storage)).filter(p => p.session === session)
+  const selected = pending.find(p => p.id === active) ?? pending[0]
+  const queued: Result<'loadRecovery'>['queued'] = []
+  if (!selected)
+    return {
+      revision: 0,
+      id: '',
+      session,
+      key: '',
+      row: '',
+      draft: '',
+      text: '',
+      ready: false,
+      hasOthers: false,
+      queued,
+    }
+  let finished: Pending | undefined
+  for (const action of pending) {
+    const isReply = isKeptReply(action) && action.row !== 'goal'
+    if (finished && !isReply) continue
+    const state = await inspect(action).catch(() => '')
+    if (isFinalState(state)) finished ??= action
+    if (isReply && state === 'submitted') queued.push(queuedReply(action))
+  }
+  const action = finished ?? selected
+  return {
+    id: action.id,
+    session: action.session,
+    key: action.key,
+    row: action.row,
+    draft: action.keepDraft === false ? '' : action.draft,
+    text: action.text,
+    revision: action.revision ?? 0,
+    ready: finished !== undefined,
+    hasOthers: pending.length > 1,
+    queued,
   }
 }
 
-async function recoverDrafts(storage: Storage, saved: Result<'loadDrafts'>): Promise<Result<'loadDrafts'>> {
+export async function settlePending(storage: Storage, id: string, confirmed: boolean) {
+  for (const action of (await readAll(storage)).filter(p => p.id === id)) {
+    if (!action.draft) {
+      await removeJournal(storage, action.journal)
+      continue
+    }
+    await keepPending(storage, { ...action, settled: confirmed ? 'confirmed' : 'failed' })
+    settledFor(storage).add(action.journal)
+  }
+}
+
+/** Whether `draft` holds the exact words `sent` carries. A draft edited after its send does not. */
+export function isSubmittedDraft(
+  draft: Drafts[number] | undefined,
+  sent: Pick<Pending, 'draft' | 'text' | 'revision'>,
+) {
+  return draft?.id === sent.draft && draft.text === sent.text && draft.revision === (sent.revision ?? 0)
+}
+
+async function recoverDrafts(storage: Storage, saved: Drafts): Promise<Drafts> {
   let drafts = saved
   for (const action of await readAll(storage)) {
-    if (action.settled) seenSettled.add(action.journal)
+    if (action.settled) {
+      if (!action.draft) await removeJournal(storage, action.journal)
+      else settledFor(storage).add(action.journal)
+    }
     if (!action.draft || !action.text || action.keepDraft === false) continue
     if (action.settled === 'confirmed') {
-      drafts = drafts.filter(d => d.id !== action.draft || d.text !== action.text)
-    } else if (!drafts.some(d => d.id === action.draft && d.text !== '')) {
-      drafts = drafts
-        .filter(d => d.id !== action.draft)
-        .concat([
-          {
-            id: action.draft,
-            session: action.session,
-            row: action.row,
-            title: 'Saved reply',
-            key: action.key,
-            version: '',
-            text: action.text,
-          },
-        ])
+      drafts = drafts.filter(d => !isSubmittedDraft(d, action))
+      continue
+    }
+    const current = drafts.find(d => d.id === action.draft)
+    const editedWhileWaiting = !action.settled && current && current.revision > (action.revision ?? 0)
+    if (current?.text.trim() || editedWhileWaiting) continue
+    if (current) {
+      drafts = drafts.map(d => (d === current ? { ...d, text: action.text } : d))
+    } else {
+      drafts = drafts.concat([
+        {
+          id: action.draft,
+          session: action.session,
+          row: action.row,
+          title: 'Saved reply',
+          revision: action.revision ?? 0,
+          key: action.key,
+          version: '',
+          start: '',
+          text: action.text,
+        },
+      ])
     }
   }
   return drafts
 }
 
-export async function storeDrafts(storage: Storage, drafts: Result<'loadDrafts'>) {
-  const eligible = new Set(seenSettled)
+export async function storeDrafts(storage: Storage, drafts: Drafts) {
+  const eligible = new Set(seenSettled.get(storage))
   await storage.fs.atomicWriteFile(DRAFTS, new TextEncoder().encode(JSON.stringify(drafts)))
+  if (eligible.size === 0) return
   for (const action of await readAll(storage)) {
     if (!action.settled || !eligible.has(action.journal)) continue
     const saved = drafts.find(d => d.id === action.draft)
@@ -119,18 +228,14 @@ export async function storeDrafts(storage: Storage, drafts: Result<'loadDrafts'>
       (action.keepDraft === false
         ? !saved
         : action.settled === 'confirmed'
-          ? saved?.text !== action.text
-          : !!saved?.text)
+          ? !isSubmittedDraft(saved, action)
+          : !!saved?.text.trim())
     if (!represented) continue
-    for (const suffix of ['json', 'discarded'])
-      await storage.fs.rm(`${PENDING}/${action.journal}.${suffix}`).catch(error => {
-        if (error.code !== 'ENOENT') throw error
-      })
-    seenSettled.delete(action.journal)
+    await removeJournal(storage, action.journal)
   }
 }
 
-export async function discardSavedDraft(storage: Storage, draft: string, drafts: Result<'loadDrafts'>) {
+export async function discardSavedDraft(storage: Storage, draft: string, drafts: Drafts) {
   for (const action of await readAll(storage)) {
     if (action.draft === draft)
       await storage.fs.atomicWriteFile(`${PENDING}/${action.journal}.discarded`, new Uint8Array())
@@ -142,19 +247,38 @@ export class SubmissionRefusedError extends Error {}
 
 const REPEAT_NOTICE = 'This was already sent and isn’t confirmed yet. Inbox won’t send it twice. Refresh to check it.'
 
-type SubmissionInput = Pick<Pending, 'session' | 'key' | 'text' | 'row' | 'draft' | 'viewer' | 'undo'> & {
+type SubmissionInput = Pick<Pending, 'session' | 'key' | 'text' | 'row' | 'draft' | 'viewer' | 'undo' | 'revision'> & {
   previousId?: string
 }
+
+const preparing = new WeakMap<Storage, Promise<void>>()
 
 /**
  * The action to send for a press, from the pending journal. A press repeating an unsettled action reuses its operation,
  * so the helper and host apply it once. A new press on a row replaces the row's actions whose delivery
  * `isUnconfirmed` reports, and any other unsettled action there refuses it.
  */
-export async function prepareSubmission(
+export function prepareSubmission(
   storage: Storage,
   input: SubmissionInput,
   isUnconfirmed: (id: string) => Promise<boolean> = async () => false,
+) {
+  const run = (preparing.get(storage) ?? Promise.resolve()).then(() => prepare(storage, input, isUnconfirmed))
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  preparing.set(storage, tail)
+  void tail.then(() => {
+    if (preparing.get(storage) === tail) preparing.delete(storage)
+  })
+  return run
+}
+
+async function prepare(
+  storage: Storage,
+  input: SubmissionInput,
+  isUnconfirmed: (id: string) => Promise<boolean>,
 ): Promise<{ kind: 'send'; action: Pending; repeatNotice: string } | { kind: 'receipt'; id: string }> {
   if (input.text.length > MAX_REPLY_LENGTH) throw new SubmissionRefusedError('Reply must be at most 8,000 characters.')
   const all = await readAll(storage)
@@ -198,7 +322,8 @@ export async function prepareSubmission(
 export async function loadSavedDrafts(
   storage: Storage,
   directory: () => Promise<unknown>,
-): Promise<Result<'loadDrafts'>> {
+  goalOf: (session: string) => Promise<string> = async () => '',
+): Promise<Drafts> {
   let value: unknown = []
   try {
     const bytes = await storage.fs.readFile(DRAFTS)
@@ -211,8 +336,21 @@ export async function loadSavedDrafts(
     !value.every(d => record(d) && strings(d, ['id', 'row', 'session', 'title', 'key', 'text']))
   )
     throw new Error('Saved replies could not be read.')
-  const saved = value.map(d => ({ ...d, version: typeof d.version === 'string' ? d.version : '' }))
-  const drafts = await recoverDrafts(storage, saved as Result<'loadDrafts'>)
+  const startOf = async (d: Record<string, unknown>) => {
+    if (typeof d.start === 'string') return d.start
+    const goal = d.row === 'goal' ? await goalOf(String(d.session)) : ''
+
+    return d.text === goal ? goal : ''
+  }
+  const saved = await Promise.all(
+    value.map(async d => ({
+      ...d,
+      revision: Number.isSafeInteger(d.revision) && d.revision >= 0 ? d.revision : 0,
+      version: typeof d.version === 'string' ? d.version : '',
+      start: await startOf(d),
+    })),
+  )
+  const drafts = await recoverDrafts(storage, saved as Drafts)
   const validSessionOrScope = (id: string) => /^[a-f0-9]{64}$/.test(id) || isScopeId(id)
   const legacy = drafts.filter(d => !validSessionOrScope(d.session))
   if (!legacy.length) return drafts

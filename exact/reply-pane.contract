@@ -1,5 +1,7 @@
-use rowExit, rowLayout, textPillInset from "./motion.contract"
+use quietLabelInk, rowExit, rowLayout, textPillInset from "./motion.contract"
 use ButtonLabel from "./action-button.contract"
+use PressGuard from "./press-guard.contract"
+use Page, Viewport from "./model.contract"
 
 component ReplyPane
   props
@@ -7,6 +9,7 @@ component ReplyPane
     discardLabel: string
     reduced: bool
     goalReply: bool
+    detached: bool
     submitLabel: string
     title: string
     draft: string
@@ -18,6 +21,10 @@ component ReplyPane
     onDiscard: action
     onCancel: action
     onSend: action
+  resource viewport = exactViewport() as shape Viewport
+  resource page = exactPage() as shape Page
+  // Safari on iPhone zooms the page to a field whose text is under 16px, which leaves Send and Discard off screen.
+  derive fieldSize = page.navigationType != "" and viewport.pointer == "coarse" ? "16px" : "inherit"
   action typedKey(k: string, event: KeyboardEvent)
     if not event.isComposing and k == "Escape"
       onCancel()
@@ -29,18 +36,21 @@ component ReplyPane
       preventDefault()
     stopPropagation()
   view
-    column gap=8 -exact-exit-animation=rowExit(reduced) -exact-layout-transition=rowLayout(reduced)
+    section id=`reply-pane-${detached ? "apart" : "row"}-${tab}` display="flex" flex-direction="column" gap=8 padding=(detached ? "6px 16px 12px 40px" : "0") -exact-exit-animation=rowExit(reduced) -exact-layout-transition=rowLayout(reduced)
       if title != ""
         text title font-weight=600 color="ink.primary"
-      textarea autofocus key=typedKey value=draft input=onEdit placeholder=hint aria-label=(goalReply ? "Goal" : hint) rows=3 width="100%" box-sizing="border-box" border-width=1 border-style="solid" border-color="border.input" border-radius=10 background-color="transparent" color="ink.primary" padding="8px 12px" font-size=12 testId=`reply-${tab}`
+      PressGuard(answer=false)
+        textarea autofocus id=`reply-${detached ? "apart" : "row"}-${tab}` key=typedKey value=draft input=onEdit placeholder=hint aria-label=(goalReply ? "Goal" : hint) rows=3 width="100%" box-sizing="border-box" border-width=1 border-style="solid" border-color="border.input" border-radius=10 background-color="transparent" color="ink.primary" padding="8px 12px" font="inherit" font-size=fieldSize testId=`reply-${tab}`
       row gap=8 align-items="center"
-        button press=onSend disabled=(not canSend) appearance="none" border-width=0 border-radius=14 background-color="ink.primary" padding="3px 14px" min-height=28 box-sizing="border-box" opacity=(not canSend ? 0.4 : 1) testId=`send-${tab}`
-          :active
-            background-color=(canSend ? "surface.primary-pressed" : "ink.primary")
-          ButtonLabel(label=submitLabel, icon="", color="ink.on-primary")
-        button press=onDiscard disabled=(not canDiscard) appearance="none" border-width=0 background-color="transparent" padding=`4px ${textPillInset(1)}px` box-sizing="border-box" opacity=(not canDiscard ? 0.4 : 1) testId=`discard-${tab}`
-          :active
-            background-color=(canDiscard ? "surface.pressed" : "transparent")
-          text discardLabel color="ink.muted"
+        PressGuard(answer=false)
+          button press=onSend disabled=(not canSend) appearance="none" border-width=0 border-radius=14 background-color="ink.primary" padding="3px 14px" min-height=28 box-sizing="border-box" opacity=(not canSend ? 0.4 : 1) testId=`send-${tab}`
+            :active
+              background-color=(canSend ? "surface.primary-pressed" : "ink.primary")
+            ButtonLabel(label=submitLabel, icon="", color="ink.on-primary")
+        PressGuard(answer=false)
+          button press=onDiscard disabled=(not canDiscard) appearance="none" border-width=0 background-color="transparent" padding=`4px ${textPillInset(1)}px` box-sizing="border-box" opacity=(not canDiscard ? 0.4 : 1) testId=`discard-${tab}`
+            :active
+              background-color=(canDiscard ? "surface.pressed" : "transparent")
+            ButtonLabel(label=discardLabel, icon="", color=quietLabelInk())
       if message != ""
         text message color="ink.muted" font-size=12

@@ -7,7 +7,7 @@ import { actionLabel, STOPPED_REASON } from '../../core/view/rows'
 import type { RowView } from '../../core/view/rows'
 import { demoSession } from '../../core/view/demo'
 import { closeItem } from '../../core/domain/ledger-close'
-import type { Closed } from '../../types'
+import { reopenRefusedDone } from '../../core/view/press-reducer'
 import { sessionView } from '../../core/view/session-view'
 import { goalKeyPlan, statusKeyPlan } from '../../core/view/status-keys'
 import { shownTabs } from '../../core/view/tabs'
@@ -18,11 +18,10 @@ import { outsideOf } from '../src/draw-prs'
 import { readSession } from '../../core/remote/herdr-read'
 import { helpBlocks } from '../src/draw-help'
 import { keyMove } from '../src/keys'
-import { screenOf } from '../src/screen'
-import type { Followed } from '../src/follow'
+import { helpVersionOf } from '../src/screen'
 import { freshUi } from '../../core/view/ui-controller-types'
 import { HERDR_LOOK, lookUiOf } from '../src/controller'
-import { AGENT, NOW, demoEnvelopeText, demoScreen, finishedScreen, lookPresses, uiOn } from './fixtures'
+import { AGENT, NOW, demoEnvelopeText, demoScreen, finishedScreen, uiOn } from './fixtures'
 
 const plannedLabels = (row: RowView, isAllShown: boolean) => {
   const { options, keys, more, sessionKey } = rowKeyPlan(row, isAllShown, { isSendHeld: false })
@@ -53,7 +52,7 @@ test('a selected row draws its buttons in the shared key plan order', () => {
     }
 })
 
-test('a row whose message was not sent because the person stopped the session offers Go to session, which focuses its terminal, and Try again only once Claude Code takes messages again', () => {
+test('a row whose message was not sent because the person stopped the session offers Go there, which focuses its terminal, and Try again only once Claude Code takes messages again', () => {
   const s = demoSession(NOW, AGENT)
   const question = demoScreen().view.needsYou.questions.find(r => r.state.is === 'open')
   if (!question) throw new Error('the demo has no open question')
@@ -72,8 +71,8 @@ test('a row whose message was not sent because the person stopped the session of
   expect(stopped.feedback?.text).toBe(
     'Not sent: you stopped this session. It takes inbox messages again after you write to it.',
   )
-  expect(stopped.buttons.find(b => b.label === 'Go to session')?.does).toEqual({ is: 'focusTerminal' })
-  expect(refused('a hook refused it').buttons.map(b => b.label)).not.toContain('Go to session')
+  expect(stopped.buttons.find(b => b.label === 'Go there')?.does).toEqual({ is: 'focusTerminal' })
+  expect(refused('a hook refused it').buttons.map(b => b.label)).not.toContain('Go there')
 
   const retry = { action: 'discuss' as const, id: question.id }
   const hasRetry = (reason: string, isSendHeld: boolean) =>
@@ -87,14 +86,13 @@ test('a row whose message was not sent because the person stopped the session of
   ]).toEqual([true, false, true])
 })
 
-test('a PR block, its thread row, Rank again and a Done row or Closed line whose message was not sent because the person stopped the session offer Go to session first', () => {
+test('a PR block, its thread row, Rank again and a task reopened by an unsent Done whose message was not sent because the person stopped the session offer Go there first', () => {
   const s = demoSession(NOW, AGENT)
   const pr = demoScreen()
     .view.prs.drawn.map(d => d.pr)
     .find(p => p.threads.some(t => t.isWaiting))
   const thread = pr?.threads.find(t => t.isWaiting)
-  const done = s.ledger.closed.find(d => d.how === 'done')
-  if (!pr || !thread || !done) throw new Error('the demo has no waiting thread or Done')
+  if (!pr || !thread) throw new Error('the demo has no waiting thread')
   const refused = (action: string, text: string) => ({
     kind: 'handoff' as const,
     action,
@@ -107,9 +105,7 @@ test('a PR block, its thread row, Rank again and a Done row or Closed line whose
     [prMarkId(pr.ref)]: refused('pr-address-all', 'Address all'),
     [prThreadId(pr, thread)]: refused('thread-address', 'Address'),
   }
-  const refusedDone = { ...done, doneNotification: { id: 'n1', error: STOPPED_REASON } }
-  const closed = s.ledger.closed.map(d => (d === done ? refusedDone : d))
-  const session = { ...s, lastActions, ledger: { ...s.ledger, closed } }
+  const session = { ...s, lastActions }
   const holds = { replies: {}, discarded: {}, shownSince: NOW, listInput: null }
   const screen = { ...demoScreen(), view: sessionView(session, NOW, SETTLED_MS, holds) }
   const firstLabels = (b: Block | undefined) =>
@@ -117,38 +113,24 @@ test('a PR block, its thread row, Rank again and a Done row or Closed line whose
 
   const prs = tabBlocks(screen, uiOn('prs', { selected: prThreadId(pr, thread) }))
   expect(firstLabels(prs.find(b => b.kind === 'pr' && b.id === prMarkId(pr.ref))).slice(0, 2)).toEqual([
-    'Go to session',
+    'Go there',
     'Try again',
   ])
-  expect(firstLabels(prs.find(b => b.id === prThreadId(pr, thread))).slice(0, 2)).toEqual([
-    'Go to session',
-    'Try again',
-  ])
-
-  const folds = tabBlocks(screen, uiOn('needsYou')).flatMap(b =>
-    b.kind === 'fold' && 'closedFold' in b.change ? [b.change.closedFold] : [],
-  )
-  const asks = tabBlocks(screen, uiOn('needsYou', { unfolded: folds, closedAll: folds }))
-  const line = asks.find(b => b.id === `closed ${done.id}`)
-  expect(line?.kind === 'row' && line.buttons.map(b => [b.label, b.does])).toEqual([
-    ['Go to session', { is: 'focusTerminal' }],
-    ['Undo', { is: 'press', press: { id: done.id, action: 'undo' }, effects: [], kind: null }],
-  ])
+  expect(firstLabels(prs.find(b => b.id === prThreadId(pr, thread))).slice(0, 2)).toEqual(['Go there', 'Try again'])
 
   const task = s.ledger.items.find(i => i.kind === 'task')
   if (!task) throw new Error('the demo has no open task')
   const closing = closeItem(s.ledger, task.id, { how: 'done', outcome: 'done' }, NOW - 1000)
-  const refusedTask = (d: Closed) =>
-    d.id === task.id ? { ...d, doneNotification: { id: 'n2', error: STOPPED_REASON } } : d
-  const inPlace = { ...s, ledger: { ...closing, closed: closing.closed.map(refusedTask) } }
-  const placeHolds = { ...holds, shownSince: NOW - 5000 }
-  const placeScreen = {
-    ...demoScreen(),
-    view: sessionView(inPlace, NOW, SETTLED_MS, placeHolds),
-    shownSince: NOW - 5000,
+  const unsent = closing.closed.map(d => (d.id === task.id ? { ...d, doneNotification: { id: 'n1' } } : d))
+  const reopened = {
+    ...session,
+    ledger: reopenRefusedDone({ ...closing, closed: unsent }, 'n1'),
+    lastActions: { ...lastActions, [task.id]: refused('done', 'Done') },
   }
-  const settled = tabBlocks(placeScreen, uiOn('needsYou')).find(b => b.id === task.id)
-  expect(firstLabels(settled)).toEqual(['Go to session', 'Undo'])
+  const taskScreen = { ...demoScreen(), view: sessionView(reopened, NOW, SETTLED_MS, holds) }
+  const open = tabBlocks(taskScreen, uiOn('needsYou', { selected: task.id })).find(b => b.id === task.id)
+  expect(firstLabels(open)[0]).toBe('Go there')
+  expect(open?.kind === 'row' && open.feedback?.text).toStartWith('Not sent')
 
   const rankAgain = { [RANK_AGAIN_ID]: refused('pr-rank-again', 'Rank again') }
   const plan = rankAgainPlan([], { lastActions: rankAgain, turns: screen.view.turns, now: NOW }, outsideOf(screen))
@@ -176,7 +158,7 @@ test('a selected question draws why it came up under its title, and a collapsed 
   expect(collapsed.body.some(l => l.text === question.contextLine)).toBe(false)
 })
 
-test('a selected question with described answers draws its Holds up line, context, earlier answer and answers on one tree, with the last answer ending it', () => {
+test('a selected question with described answers draws its context and earlier answer over its answers, and joins only the answers to the trunk, which the last one ends', () => {
   const screen = demoScreen()
   const question = screen.view.needsYou.questions.find(r => r.id === 'd11')!
   const selected = rowsOf(tabBlocks(screen, uiOn('needsYou', { selected: question.id }))).find(
@@ -193,25 +175,16 @@ test('a selected question with described answers draws its Holds up line, contex
   const note = selected.body[texts.indexOf(pinch.id) + 1]!
   expect(note.tone).toBe('muted')
   expect(note.text).toContain('Recommended: a flick fires by accident while walking')
-  const trees = selected.body.filter(l => l.tree !== undefined).map(l => l.tree)
-  expect(trees.at(-1)).toBe('last')
-  expect(trees.slice(0, -1).every(t => t === 'tee' || t === 'trunk')).toBe(true)
+  const onTrunk = selected.body.filter(l => l.tree !== undefined)
+  expect(new Set(onTrunk.map(l => l.part))).toEqual(new Set(['answer', 'note']))
+  expect(onTrunk.at(-1)?.tree).toBe('last')
+  expect(onTrunk.slice(0, -1).every(l => l.tree === 'tee' || l.tree === 'trunk')).toBe(true)
 })
 
 test('the tabs follow the shared tab plan, with their counts', () => {
-  const cells = tabCells(demoScreen(), 'needsYou')
+  const cells = tabCells(demoScreen().view, null, 'needsYou')
   expect(cells.map(c => c.label)).toEqual(shownTabs().map(t => t.label))
   expect(cells.filter(c => c.isSelected).map(c => c.id)).toEqual(['needsYou'])
-})
-
-test('a group’s Closed fold shows its lines only while open', () => {
-  const screen = demoScreen()
-  const shut = tabBlocks(screen, uiOn('needsYou'))
-  const fold = shut.find(b => b.kind === 'fold')
-  if (fold?.kind !== 'fold' || !('closedFold' in fold.change)) throw new Error('no Closed fold')
-  expect(rowsOf(shut).some(r => r.depth === 1)).toBe(false)
-  const open = tabBlocks(screen, uiOn('needsYou', { unfolded: [fold.change.closedFold] }))
-  expect(rowsOf(open).filter(r => r.depth === 1).length).toBeGreaterThan(0)
 })
 
 test('the Status page draws the goal’s and each row’s buttons in their plans’ order', () => {
@@ -226,55 +199,57 @@ test('the Status page draws the goal’s and each row’s buttons in their plans
   }
 })
 
-test('the Status page draws the goal’s milestones on a path: a seen done one as its fold, the line from each to the next and beside its work, dashed into the next one, and Later above the ones that wait', () => {
+test('the Status page draws the goal’s milestones on a path: the line from each to the next and beside its work, dashed into the next one, and Later above a queued one past it', () => {
   const screen = demoScreen()
   const blocks = tabBlocks(screen, uiOn('overview'))
   const drawn = screen.view.statusPage.goal!.milestones.map(m => blocks.find(b => b.id === m.id)!)
-  expect(drawn.map(b => b.kind)).toEqual(['fold', 'status', 'status', 'status', 'status'])
+  expect(drawn.map(b => b.kind)).toEqual(['status', 'status', 'status'])
   expect(drawn.map(b => ('path' in b ? b.path : null))).toEqual([
     { is: 'milestone', above: null, below: 'continues' },
-    { is: 'milestone', above: 'continues', below: 'continues' },
     { is: 'milestone', above: 'continues', below: 'to-next' },
     { is: 'milestone', above: 'to-next', below: null },
-    { is: 'milestone', above: null, below: null },
   ])
-  expect(blocks.find(b => b.id === 's1')).toMatchObject({ path: { is: 'work', line: 'to-next' } })
-  expect(blocks.findIndex(b => b.id === 'goal later')).toBe(blocks.findIndex(b => b.id === 'm5') - 1)
+  expect(blocks.find(b => b.id === 's5')).toMatchObject({ path: { is: 'work', line: 'to-next' } })
+  const s = demoSession(NOW, AGENT)
+  const o = s.ledger.overview
+  if (!o) throw new Error('the demo has no Status')
+  const subjects = o.subjects.map(x => (x.id === 's5' ? { ...x, status: 'queued' as const } : x))
+  const queued = tabBlocks(
+    demoScreen({ ...s, ledger: { ...s.ledger, overview: { ...o, subjects } } }),
+    uiOn('overview'),
+  )
+  expect(queued.findIndex(b => b.id === 'goal later')).toBe(queued.findIndex(b => b.id === 'm5') - 1)
 })
 
-test('a met goal draws a ✓ in the success tone beside its Goal met label, its lines at the text column, and its milestones folded into a line that names them with the chevron after, which opens to the milestones, and its field at the text column', () => {
+test('a met goal draws a ✓ in the success tone beside its Goal met label, its lines at the text column, and one line that names its milestones in place of them, and its field at the text column', () => {
   const s = demoSession(NOW, AGENT)
   const o = s.ledger.overview!
   const met = {
     ...o,
     goal: { ...o.goal!, metAt: NOW },
     milestones: o.milestones.map(m => ({ ...m, status: 'done' as const })),
-    subjects: o.subjects.map(x => ({ ...x, status: 'done' as const, closedAt: NOW - 1 })),
+    subjects: o.subjects.map(x => (x.id === 's2' ? x : { ...x, status: 'done' as const, closedAt: NOW - 1 })),
+    serves: { ...o.serves, s2: 'none' },
     children: [],
     lastLookAt: NOW,
   }
   const holds = { replies: {}, discarded: {}, shownSince: NOW, listInput: null }
   const view = sessionView({ ...s, ledger: { ...s.ledger, overview: met } }, NOW, SETTLED_MS, holds)
   const screen = { ...demoScreen(), view }
-  const fold = view.statusPage.goal!.milestonesFold!
-  const shut = tabBlocks(screen, uiOn('overview'))
-  const open = tabBlocks(screen, uiOn('overview', { statusUnfolded: [fold.id] }))
+  const names = view.statusPage.goal?.milestonesLine
+  const drawn = tabBlocks(screen, uiOn('overview'))
   const milestoneIds = view.statusPage.goal!.milestones.map(m => m.id)
 
-  expect(shut.find(b => b.id === 'goal heading')).toMatchObject({
+  expect(drawn.find(b => b.id === 'goal heading')).toMatchObject({
     text: 'Goal met',
     mark: { text: '✓', tone: 'success' },
   })
-  expect(shut.find(b => b.id === 'goal text')).toMatchObject({ isAtEdge: false })
-  expect(shut.find(b => b.id === fold.id)).toMatchObject({
-    kind: 'fold',
-    text: fold.text,
-    isOpen: false,
-  })
-  expect(shut.some(b => milestoneIds.includes(b.id))).toBe(false)
-  expect(open.find(b => b.id === fold.id)).toMatchObject({ isOpen: true })
-  expect(open.filter(b => milestoneIds.includes(b.id)).map(b => b.id)).toEqual(milestoneIds)
-  expect(shut.find(b => b.id === 'head')).toMatchObject({ kind: 'rule', isTitle: true })
+  expect(drawn.find(b => b.id === 'goal text')).toMatchObject({ isAtEdge: false })
+  expect(names).toBeTruthy()
+  expect(drawn.filter(b => 'text' in b && b.text === names)).toHaveLength(1)
+  expect(drawn.some(b => b.kind === 'fold')).toBe(false)
+  expect(drawn.some(b => milestoneIds.includes(b.id))).toBe(false)
+  expect(drawn.find(b => b.id === 'head')).toMatchObject({ kind: 'rule', isTitle: true })
   expect(tabBlocks(screen, uiOn('overview', { typing: 'goal' })).find(b => b.id === 'goal field')).toMatchObject({
     isAtEdge: false,
   })
@@ -290,11 +265,9 @@ test('the Status page joins each parent to the rows under it: work beside the pa
   expect(screen.view.statusPage.goal!.milestones.map(m => treeOf(m.id))).toEqual([
     undefined,
     undefined,
-    undefined,
-    [{ depth: 0, is: 'down' }],
     [{ depth: 0, is: 'down' }],
   ])
-  expect(['s1', 'c1', 'c4', 's3', 's3-ask', 's2', 'c5'].map(treeOf)).toEqual([
+  expect(['s1', 'c1', 'c3', 's3', 's3-ask', 's2', 'c5'].map(treeOf)).toEqual([
     [
       { depth: 0, is: 'arm' },
       { depth: 1, is: 'down' },
@@ -317,7 +290,7 @@ test('the Status page joins each parent to the rows under it: work beside the pa
     const b = endedBlocks.find(b => b.id === id)
     return b && 'tree' in b ? b.tree : undefined
   }
-  expect(['s1', 'c1', 'c4'].map(endedTreeOf)).toEqual([
+  expect(['s1', 'c1', 'c3'].map(endedTreeOf)).toEqual([
     [
       { depth: 0, is: 'last' },
       { depth: 1, is: 'down' },
@@ -348,7 +321,7 @@ test('the PRs tab draws Clear merged and closed above the first PR, m presses it
     uiOn('prs', { selected: thread.id }),
   )
   expect(onThread.some(b => b.kind === 'row' && b.id === thread.id && b.isSelected)).toBe(true)
-  expect(keyMove('m', tabs, onThread, null)).toEqual({ is: 'press', button: line.buttons[0]! })
+  expect(keyMove('m', tabs, onThread, null)).toEqual({ is: 'press', button: line.buttons[0]!, rowId: null })
   const branchOnly = tabBlocks(finishedScreen({ 'acme/visor#31': 'MERGED' }), uiOn('prs'))
   expect(branchOnly.some(b => b.id === CLEAR_FINISHED_ID)).toBe(false)
 })
@@ -367,16 +340,34 @@ test('an ask hangs under the work it holds up, on its tree, with its mark, words
 })
 
 test('Help names the build the host published, with the next-build mark, and names none for a file without one', () => {
-  const followed: Followed = { is: 'session', terminal: 't1', sessionId: 's1', machine: null, appHome: null }
-  const helpVersionOf = (overrides: Record<string, unknown>) => {
+  const versionIn = (overrides: Record<string, unknown>) => {
     const read = readSession(demoEnvelopeText(overrides))
-    const screen = screenOf(followed, read, uiOn('needsYou'), lookPresses(read))
-
-    return screen.is === 'inbox' ? screen.helpVersion : 'no inbox'
+    if (read.is !== 'read') throw new Error('the file did not read')
+    return helpVersionOf(read)
   }
-  expect(helpVersionOf({ version: '1.2.3' })).toBe('Inbox v1.2.3')
-  expect(helpVersionOf({ version: '1.2.3', isNextBuild: true })).toBe('Inbox v1.2.3 · next')
-  expect(helpVersionOf({})).toBeNull()
+  expect(versionIn({ version: '1.2.3' })).toBe('Inbox v1.2.3')
+  expect(versionIn({ version: '1.2.3', isNextBuild: true })).toBe('Inbox v1.2.3 · next')
+  expect(versionIn({})).toBeNull()
   expect(helpBlocks('Inbox v1.2.3')[0]).toMatchObject({ kind: 'heading', text: 'Keys', aside: 'Inbox v1.2.3' })
   expect(helpBlocks(null)[0]).not.toHaveProperty('aside')
+})
+
+test('Asks and Finds draw a heading only for a section with rows, and a rule only between two of them', () => {
+  const screen = demoScreen()
+  const { needsYou, findings } = screen.view
+  const headingsOn = (tab: 'needsYou' | 'findings', view: Partial<typeof screen.view>) => {
+    const blocks = tabBlocks({ ...screen, view: { ...screen.view, ...view } }, uiOn(tab))
+    return blocks.flatMap(b =>
+      b.kind === 'heading' || b.kind === 'rule' || b.kind === 'note' ? [b.text ?? 'rule'] : [],
+    )
+  }
+  const isIssue = (r: RowView) => r.finding?.kind === 'issue'
+
+  expect(headingsOn('needsYou', {})).toEqual(['Questions', 'rule', 'Tasks'])
+  expect(headingsOn('needsYou', { needsYou: { ...needsYou, tasks: [] } })).toEqual(['Questions'])
+  expect(headingsOn('needsYou', { needsYou: { ...needsYou, questions: [] } })).toEqual(['Tasks'])
+  expect(headingsOn('findings', { findings: { ...findings, rows: findings.rows.filter(isIssue) } })).toEqual(['Issues'])
+  expect(headingsOn('findings', { findings: { ...findings, rows: findings.rows.filter(r => !isIssue(r)) } })).toEqual([
+    'Opportunities',
+  ])
 })

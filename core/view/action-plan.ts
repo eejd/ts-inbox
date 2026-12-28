@@ -15,12 +15,11 @@ import {
   isWaitingRow,
   optionNote,
   optionReasonLine,
-  refusalOf,
   sessionKeyOf,
   type OutsideSession,
 } from './rows'
-import type { RowState, ActionView, RowView, SettledState, SessionKey } from './rows'
-import { pressOutAction, outAction, isAgain, fixLabel } from './feedback'
+import type { AnswerDescription, RowState, ActionView, RowView, SettledState, SessionKey } from './rows'
+import { pressOutAction, outAction, isAgain, fixLabel, stoppedWarningOf } from './feedback'
 import type { Feedback } from './feedback'
 import type { InboxView } from './view'
 
@@ -108,6 +107,8 @@ export function actionsOf(
     flags: Partial<Pick<ActionView, 'isPrimary' | 'isFolded'>> = {},
   ): ActionView => {
     const pressAction = actionId(press)
+    const icon =
+      press.action === 'done' ? 'done' : press.action === 'step' ? stepIconKind(steps[press.step]) : undefined
 
     return {
       press,
@@ -125,11 +126,7 @@ export function actionsOf(
               press.action === 'discard'
             ? 'quiet'
             : 'normal',
-      ...(press.action === 'done'
-        ? { icon: 'done' as const }
-        : press.action === 'step' && stepIconKind(steps[press.step])
-          ? { icon: stepIconKind(steps[press.step])! }
-          : {}),
+      ...(icon ? { icon } : {}),
       isPrimary: flags.isPrimary ?? false,
       isFolded: flags.isFolded ?? false,
       isFollowUp: FOLLOW_UPS.has(press.action),
@@ -139,7 +136,7 @@ export function actionsOf(
   }
   if (state.is === 'settled')
     return state.canUndo || (state.offersUndo && isUndoOut)
-      ? [action({ action: 'undo', id }, ROW_COPY.undo, 'view')]
+      ? [action({ action: 'undo', id }, state.undoLabel, 'view')]
       : []
   if (state.is === 'held')
     return [
@@ -162,14 +159,13 @@ export function actionsOf(
       action({ action: 'discuss', id }, 'Discuss', 'talk'),
       action({ action: 'dismiss', id }, 'Dismiss', 'mark'),
     ]
-  const isFolding = item.options.length > OPTIONS_FOLD_AT
   if (item.kind === 'task')
     return [
       ...stepActions,
       ...(item.options.length > 0
         ? item.options.map((option, n) =>
             action({ action: 'answer', id, option }, option, 'mark', {
-              isFolded: isFolding && n >= OPTIONS_FOLD_AT - 1,
+              isFolded: isOptionFolded(n, item.options.length),
             }),
           )
         : [action({ action: 'done', id }, 'Done', 'mark')]),
@@ -184,7 +180,7 @@ export function actionsOf(
     ...options.map((option, n) =>
       action({ action: 'answer', id, option }, option, 'mark', {
         isPrimary: option === item.rec,
-        isFolded: isFolding && n >= OPTIONS_FOLD_AT - 1,
+        isFolded: isOptionFolded(n, item.options.length),
       }),
     ),
     ...(item.previewPage ? [action({ action: 'previews', id }, previewsLabel(row.otherMachine), 'local')] : []),
@@ -266,8 +262,8 @@ export function listWaits(v: InboxView): { needsYou: RowWait[]; findings: RowWai
   return { needsYou: waits([...lists.questions, ...lists.tasks]), findings: waits(lists.findings) }
 }
 
-export function firstWaiting(rows: RowWait[]): string | null {
-  return rows.find(opensFor)?.id ?? null
+export function firstWaiting(rows: RowWait[], among?: ReadonlySet<string>): string | null {
+  return rows.find(row => opensFor(row) && (!among || among.has(row.id)))?.id ?? null
 }
 
 /**
@@ -279,14 +275,10 @@ export function openOnArrival(rows: RowWait[], picked: string | null, added: rea
   if (added.length === 0) return null
   if (picked === null) return keptOpen(rows, added)
 
-  const isPickedHeld = rows.find(r => r.id === picked)?.isHeld === true
+  const current = rows.find(row => row.id === picked)
+  if (!current?.isCollapsed && !current?.isHeld) return null
 
-  return drawsOpen(rows, picked) && !isPickedHeld ? null : firstWaiting(rows.filter(r => added.includes(r.id)))
-}
-
-/** Whether the selected row `id` draws open: a collapsed row stays closed while it is selected. */
-function drawsOpen(rows: RowWait[], id: string | null): boolean {
-  return id !== null && !rows.find(r => r.id === id)?.isCollapsed
+  return firstWaiting(rows, new Set(added))
 }
 
 /**
@@ -301,23 +293,31 @@ export function steppedIndex(at: number, step: number, count: number): number {
 }
 
 export function keptOpen(rows: RowWait[], added: readonly string[]): string | null {
-  return firstWaiting(rows.filter(r => !added.includes(r.id)))
+  const arrivals = new Set(added)
+  return rows.find(row => opensFor(row) && !arrivals.has(row.id))?.id ?? null
 }
 
 export function rowAfterClose(rows: RowWait[], closedId: string): string | null {
   const at = rows.findIndex(r => r.id === closedId)
   if (at < 0) return null
 
-  return (rows.slice(at + 1).find(opensFor) ?? rows.slice(0, at).reverse().find(opensFor))?.id ?? null
+  for (let i = at + 1; i < rows.length; i++) {
+    const row = rows[i]
+    if (row && opensFor(row)) return row.id
+  }
+  for (let i = at - 1; i >= 0; i--) {
+    const row = rows[i]
+    if (row && opensFor(row)) return row.id
+  }
+  return null
 }
 
 export function rowsIn<R>(entries: DrawnEntry<R>[]): R[] {
   return entries.flatMap(x => ('row' in x ? [x.row] : []))
 }
 
-export function settledIn(entries: DrawnEntry<unknown>[]): Set<string> {
-  return new Set(entries.flatMap(x => ('settled' in x ? [x.settled.id] : [])))
-}
+/** Whether option `n` of `count` waits behind "All N options". */
+export const isOptionFolded = (n: number, count: number): boolean => count > OPTIONS_FOLD_AT && n >= OPTIONS_FOLD_AT - 1
 
 type ActionKey = { slot: 'action'; action: ActionView; hotkey: string }
 
@@ -339,6 +339,14 @@ export type PlannedOption = {
   hotkey?: string
 }
 
+export type RowKeyPlan = {
+  options: PlannedOption[]
+  keys: PlannedKey[]
+  more: ActionKey[]
+  answerRow: AnswerRow | null
+  sessionKey: SessionKey | null
+}
+
 /**
  * A row's options, then its keys, then its follow-ups. A look draws each option as its button in the question's tree
  * with its note under it, in this order. Then it draws the keys, and the follow-ups in one group after them. A task's
@@ -346,44 +354,37 @@ export type PlannedOption = {
  * look is, draws `sessionKey` first among the keys on a row whose message did not send because the person stopped the
  * session, and gets no Try again there while Claude Code still holds its messages.
  */
-export function rowKeyPlan(
-  r: RowView,
-  isAllShown: boolean,
-  outside: OutsideSession | null = null,
-): {
-  options: PlannedOption[]
-  keys: PlannedKey[]
-  more: ActionKey[]
-  answerRow: AnswerRow | null
-  sessionKey: SessionKey | null
-} {
-  const shown = r.actions.filter(a => isAllShown || !a.isFolded)
-  const folded = r.actions.length - shown.length
-  const lastOption = shown.map(a => a.press.action).lastIndexOf('answer')
+export function rowKeyPlan(r: RowView, isAllShown: boolean, outside: OutsideSession | null = null): RowKeyPlan {
+  const actions = r.actions
+  const shown = isAllShown ? actions : actions.filter(a => !a.isFolded)
+  const hasFolded = shown.length < actions.length
+  const lastOption = hasFolded ? shown.findLastIndex(a => a.press.action === 'answer') : -1
   const options: PlannedOption[] = []
+  const described: (AnswerDescription | undefined)[] = []
   const keys: PlannedKey[] = []
   const more: ActionKey[] = []
   const retry = r.feedback?.is === 'notSent' && !isRetryRefused(r.feedback.reason, outside) ? r.feedback.retry : null
   if (retry) {
-    const kind = r.actions.find(a => actionId(a.press) === actionId(retry))?.kind ?? 'talk'
+    const retryId = actionId(retry)
+    const kind = actions.find(a => actionId(a.press) === retryId)?.kind ?? 'talk'
     keys.push({ slot: 'retry', press: retry, kind, label: ROW_COPY.retry, emphasis: 'normal', icon: 'retry' })
   }
   let letters = 0
   for (const [n, a] of shown.entries()) {
     const { press } = a
     if (press.action === 'answer' || press.action === 'step') {
-      const hotkey = letters < CHOICE_KEYS.length ? { hotkey: CHOICE_KEYS[letters++]! } : {}
+      const letter = CHOICE_KEYS[letters++]
+      const hotkey = letter === undefined ? {} : { hotkey: letter }
       if (press.action === 'answer' && r.type !== 'task') {
-        const note = optionNote(r.optionDescriptions.find(d => d.option === press.option))
+        const detail = r.optionDescriptions.find(d => d.option === press.option)
+        described.push(detail)
+        const note = optionNote(detail)
         options.push({ action: { ...a, press }, note, ...hotkey })
       } else keys.push({ slot: 'choice', action: { ...a, press }, ...hotkey })
-      if (n === lastOption && folded > 0)
-        keys.push({
-          slot: 'allOptions',
-          count: r.actions.filter(x => x.press.action === 'answer').length,
-          label: ROW_COPY.allOptions(r.actions.filter(x => x.press.action === 'answer').length),
-          emphasis: 'quiet',
-        })
+      if (n === lastOption) {
+        const count = actions.filter(x => x.press.action === 'answer').length
+        keys.push({ slot: 'allOptions', count, label: ROW_COPY.allOptions(count), emphasis: 'quiet' })
+      }
     } else if (a.hotkey)
       (a.isFollowUp ? more : keys).push({
         slot: 'action',
@@ -392,11 +393,24 @@ export function rowKeyPlan(
       })
   }
 
-  const notSent = r.feedback?.is === 'notSent' ? r.feedback.reason : null
-  const refusal = r.state.is === 'settled' ? refusalOf(r.state.delivery) : notSent
+  const refusal = r.feedback?.is === 'notSent' ? r.feedback.reason : null
   const sessionKey = sessionKeyOf(refusal, outside)
 
-  return { options, keys, more, answerRow: answerRowOf(r, options), sessionKey }
+  return { options, keys, more, answerRow: answerRowOf(described), sessionKey }
+}
+
+export function rowPlanWarning(plan: RowKeyPlan, isSendHeld: boolean, shown: string | null): string | null {
+  if (!isSendHeld) return null
+  const buttons = [
+    ...plan.options.map(o => o.action),
+    ...plan.keys.flatMap((k): { kind: PressKind }[] => {
+      if (k.slot === 'allOptions') return []
+      return [k.slot === 'retry' ? k : k.action]
+    }),
+    ...plan.more.map(m => m.action),
+  ]
+
+  return stoppedWarningOf(isSendHeld, buttons, shown)
 }
 
 /** Widths in a look's own unit. `separator` is the extra room a look draws between the buttons and the follow-ups when they share a line. */
@@ -410,12 +424,16 @@ type ActionSpacing = { width: number; gap: number; separator: number }
  */
 export type AnswerRow = { recLine: string | null }
 
-function answerRowOf(r: RowView, options: PlannedOption[]): AnswerRow | null {
-  const described = options.map(o => r.optionDescriptions.find(d => d.option === o.action.press.option))
-  const hasDescription = described.some(d => d !== undefined && d.description !== null)
-  if (options.length < 2 || hasDescription) return null
+export function answerRowOf(described: readonly (AnswerDescription | null | undefined)[]): AnswerRow | null {
+  if (described.length < 2) return null
+  let recLine: string | null = null
+  for (const detail of described) {
+    if (!detail) continue
+    if (detail.description !== null) return null
+    recLine ??= optionReasonLine(detail)
+  }
 
-  return { recLine: described.map(d => (d ? optionReasonLine(d) : null)).find(l => l !== null) ?? null }
+  return { recLine }
 }
 
 /** Whether buttons `widths` wide fit side by side on a line `room` wide, `gap` apart, in one unit a look picks. */

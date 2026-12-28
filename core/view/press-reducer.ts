@@ -1,5 +1,6 @@
-import type { Delivery, LastAction, Ledger, Press, RowNote } from '../../types'
-import { reopenItem } from '../domain/ledger-close'
+import type { Closed, Delivery, LastAction, Ledger, Press, RowNote } from '../../types'
+import { reopenFinding, reopenItem } from '../domain/ledger-close'
+import { isPersonsAnswer } from '../domain/ledger-update-checks'
 import { messages } from '../domain/press-messages'
 import { pressed } from './pressed'
 import type { PressContext } from './pressed'
@@ -48,15 +49,11 @@ export function markSentToAgent(ledger: Ledger, ids: string[], notificationId?: 
   }
 }
 
-export function refuseDoneNotification(ledger: Ledger, notificationId: string, reason: string): Ledger {
-  return {
-    ...ledger,
-    closed: ledger.closed.map(c => {
-      if (c.how !== 'done' || c.doneNotification?.id !== notificationId) return c
-      const { isSentToAgent: _sent, ...closed } = c
-      return { ...closed, doneNotification: { id: notificationId, error: reason } }
-    }),
-  }
+/** Reopens each task whose Done message, `notificationId`, was refused, since the agent does not know it is done. */
+export function reopenRefusedDone(ledger: Ledger, notificationId: string): Ledger {
+  return ledger.closed
+    .filter(c => c.how === 'done' && c.doneNotification?.id === notificationId)
+    .reduce((l, c) => reopenItem(l, c.id), ledger)
 }
 
 const STALE_TEXT = 'This changed before your press. Nothing was sent.'
@@ -124,17 +121,38 @@ export function withArrival(
     a: LastAction,
   ): a is LastAction & { delivery: Extract<Delivery, { state: 'queued' | 'unconfirmed' }> } =>
     (a.delivery?.state === 'queued' || a.delivery?.state === 'unconfirmed') && a.delivery.message === message
-  const waiting = Object.values(lastActions).filter(
-    a => isWaiting(a) && (deliveryId ? a.delivery?.id === deliveryId : a.delivery?.id === undefined),
-  )
-  if (waiting.length === 0) return lastActions
-  const at = pressedAt ?? Math.min(...waiting.map(a => a.at))
+  let at = pressedAt
+  if (!deliveryId && at === undefined) {
+    for (const action of Object.values(lastActions)) {
+      if (isWaiting(action) && action.delivery.id === undefined) at = Math.min(at ?? Infinity, action.at)
+    }
+  }
+  let next = lastActions
+  for (const [id, action] of Object.entries(lastActions)) {
+    const current =
+      isWaiting(action) &&
+      (deliveryId ? action.delivery.id === deliveryId : action.delivery.id === undefined && action.at === at)
+    const prior = action.priorReply
+    const earlier = deliveryId && prior?.id === deliveryId && !prior.arrived ? prior : null
+    if (!current && !earlier) continue
+    if (next === lastActions) next = { ...lastActions }
+    next[id] = earlier
+      ? { ...action, priorReply: { id: earlier.id, arrived: true } }
+      : { ...action, delivery: { state: 'arrived' } }
+  }
+  return next
+}
 
+/** Marks each message still in the agent's queue unconfirmed, or only those `isLost` picks, once it may never run. */
+export function withQueuedUnconfirmed(
+  lastActions: Record<string, LastAction>,
+  isLost: (a: LastAction) => boolean = () => true,
+): Record<string, LastAction> {
   return Object.fromEntries(
     Object.entries(lastActions).map(([id, a]) => [
       id,
-      isWaiting(a) && (deliveryId ? a.delivery?.id === deliveryId : a.delivery?.id === undefined && a.at === at)
-        ? { ...a, delivery: { state: 'arrived' as const } }
+      a.delivery?.state === 'queued' && isLost(a)
+        ? { ...a, delivery: { ...a.delivery, state: 'unconfirmed' as const } }
         : a,
     ]),
   )
@@ -242,9 +260,25 @@ export function withRewrite(
   )
 }
 
-export function reopenOnFailure(ledger: Ledger, id: string, at: number): Ledger {
-  if (ledger.items.some(i => i.id === id)) return ledger
-  const closed = ledger.closed.findLast(c => c.id === id)
+/** How the person closes a row. An `update` close of a question can record their answer too, as its outcome says. */
+const PERSONS_CLOSES: ReadonlySet<Closed['how']> = new Set(['answered', 'done', 'dismissed'])
 
-  return closed?.item && closed.how === 'answered' && closed.at === at ? reopenItem(ledger, id) : ledger
+/**
+ * `ledger` with row `id` open again after the message of its press at `at` was not sent, when that press closed the
+ * row, or anything but the person closed it since. A row the person answered, finished or dismissed since stays closed.
+ */
+export function reopenOnFailure(ledger: Ledger, id: string, at: number): Ledger {
+  const isOpen = ledger.items.some(i => i.id === id) || ledger.findings.some(f => f.id === id)
+  if (isOpen) return ledger
+  const closed = ledger.closed.findLast(c => c.id === id)
+  if (closed) {
+    const isClosedByPress = closed.how === 'answered' && closed.at === at
+    const isAnsweredInChat = closed.how === 'update' && isPersonsAnswer(closed.outcome)
+    const reopens = isClosedByPress || (closed.at >= at && !PERSONS_CLOSES.has(closed.how) && !isAnsweredInChat)
+
+    return closed.item && reopens ? reopenItem(ledger, id) : ledger
+  }
+  const finding = ledger.closedFindings.findLast(f => f.id === id)
+
+  return finding && finding.closedAt >= at && !PERSONS_CLOSES.has(finding.how) ? reopenFinding(ledger, id) : ledger
 }

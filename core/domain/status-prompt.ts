@@ -1,20 +1,33 @@
 import type { Exchange, HostTask, Item, Session, SessionStatus } from '../../types'
 import type { Host } from './model-text'
 import { tasksText } from './host-tasks'
-import { NL, personText } from './ledger-prompt'
+import { exchangeBlocks, NL, personText } from './ledger-prompt'
 import { asksText, idleText, NOT_SEEN, runningText, subjectsText } from './status-children'
 import { DESCRIPTION_WORDS, FILED_FOR_LATER, NAME_WORDS, OPEN_SUBJECTS, TEXT_WORDS } from './status-limits'
 import { GOAL_INPUT, GOAL_LINES, goalBlocks, goalRules, pendingChangeRule } from './status-prompt-goal'
 import type { GoalPartId } from './status-prompt-goal'
 import { clipMiddle, numberBlocks } from './text'
-import { HEAD_FOCUS_RULES, NAMED_PIECES_RULE, OWN_CHILDREN_RULE, PARTS_RULE } from './status-plan-rules'
+import { LINK_RULES } from './status-link-rules'
+import { endedPrsText, prsText } from './status-prs'
+import type { EndedPr, StatusPr } from './status-prs'
+import {
+  HEAD_FOCUS_RULES,
+  HELD_RESULT_RULE,
+  NAMED_PIECES_RULE,
+  OWN_CHILDREN_RULE,
+  PARTS_RULE,
+} from './status-plan-rules'
 
 /** The host flags that choose which rules the Status call's system text holds. */
-type StatusSystemParts = Pick<Host, 'splitsPlanIntoSubjects' | 'keepsFollowUpsOutsideDoneMilestones'>
+type StatusSystemParts = Pick<
+  Host,
+  'splitsPlanIntoSubjects' | 'keepsFollowUpsOutsideDoneMilestones' | 'keepsHeldResultsOpen'
+>
 
 const NO_PARTS: StatusSystemParts = {
   splitsPlanIntoSubjects: false,
   keepsFollowUpsOutsideDoneMilestones: false,
+  keepsHeldResultsOpen: false,
 }
 
 /**
@@ -24,6 +37,7 @@ const NO_PARTS: StatusSystemParts = {
 export function statusSystem(without: readonly GoalPartId[] = [], parts: StatusSystemParts = NO_PARTS): string {
   const planParts = parts.splitsPlanIntoSubjects ? PARTS_RULE : NAMED_PIECES_RULE
   const ownChildren = parts.splitsPlanIntoSubjects ? OWN_CHILDREN_RULE : ''
+  const heldResult = parts.keepsHeldResultsOpen ? HELD_RESULT_RULE : ''
 
   return `You keep the Overview of a coding session: one list of the subjects its work is about, for the person who works with the agent. They read it when they come back, to see what the work is for, where each part stands, and what changed.
 
@@ -35,6 +49,8 @@ Input:
 - <finished>: subjects already done or dropped, one per line: id | done or dropped | name, then | ${NOT_SEEN} when it closed since the person last looked. Do not add them again.
 - <running>: work apart from the turn, such as a subagent, a background task, a workflow or a delegate session, that runs, or that finished since you last read the list, one per line: id | kind | name | the subject it belongs to, or - when it has none yet | running, blocked at a question or an approval, or finished
 - <asks>: the open questions and tasks the inbox shows the person, one per line: id | the ask | the subjects it holds up, or - when it has none yet | why the agent asked it, when it said
+- <prs>: the session's open PRs, one per line: ref | title | the subjects and milestones that wait on it, or - when none does yet
+- <ended-prs>: the PRs linked to open work that merged, or closed without merging, since you last read the list, one per line: ref | title | merged or closed | the subjects and milestones linked to it
 - <idle>: the subjects working or waiting on something that have not changed for a day or more and that no item in <asks> or <running> holds up, one per line: id | status | name | how long since it changed
 - <tasks>: the agent's own task list, when it keeps one. It is evidence, not the list: write each subject at the level of the feature. A pending task for another part of the product, one the person would name on its own, is a queued subject. A completed task's work is done, even while a later task, such as running its tests, is still pending.
 ${GOAL_INPUT}
@@ -51,7 +67,7 @@ DONE: id or name | where it ended
 DROP: id or name | why
 DROP: id or name | why | INTO id or name
 WAS: id or name | the plan it replaces
-LINK: running or ask id | subject id or name
+LINK: running or ask id, or PR ref | subject id or name
 HEAD: title | description
 ${GOAL_LINES}
 
@@ -74,12 +90,12 @@ Rules:
 - When work started and finished in this exchange, or <reply> says the agent finished work that no subject in <subjects> or <finished> covers, such as closing an issue, write NEW for it, then DONE with its name. A test run, a finding or work the reply only retells gets no line.
 - When <reply> says work is finished, merged, pushed to the main branch, published or shipped, even in passing or at the end of a long reply, write DONE for each open subject and milestone that work finishes, by its id, and HEAD when the head's description names that work. When it says nothing waits on the person, no subject waits on them. NO CHANGE is wrong then.
 - Write SET only when where a subject stands changed, or when its text says only what a running item is doing. Never reword a subject otherwise. When <reply> or an ask's reason reports something that happened to a subject's work since its text was written, such as a build that broke, where it stands changed: write SET, even when you also LINK an ask to it. Write the news, never the ask. An explanation or a detail is not news.
-- Write DONE when a subject is finished, and DROP when it is abandoned or no longer true, with the reason. A subject is finished when all the work its name names is done. Work that goes through PRs is done once its last PR merges, not when its delegate finishes, its review comes back clean or its checks pass. A release is done when it is published. Work its name does not cover, such as a release or another change, is a NEW subject with a name that does not repeat the finished one's.
+- Write DONE when a subject is finished, and DROP when it is abandoned or no longer true, with the reason. A subject is finished when all the work its name names is done. Work that goes through PRs is done once its last PR merges, not when its delegate finishes, its review comes back clean or its checks pass. A release is done when it is published. Work its name does not cover, such as a release or another change, is a NEW subject with a name that does not repeat the finished one's.${heldResult}
+- Answer for each subject in <ended-prs> with one line, and for each milestone in it that no open subject serves. Write DONE for one of these when the PR that merged was the last of its work. Write SET with what is left when more of its work is still to come, such as another PR. When the PR closed without merging, write SET with where the work goes now, or DROP with why when it was left behind. An ended PR alone is no reason to close a subject it is not linked to.
 - Answer for each subject in <idle> with one line. Write DONE when its work is finished, as the exchange or where it stands says. Write DROP with why, such as "work moved on", when it was left behind. Write SET to keep it: working with where it stands now when this exchange works on it, queued when it is set aside to come back to in this session, or waits-on-other with what it waits on when it still waits on something outside the session, such as a vendor or a review.
 - When the person files a piece for later, out of this session's plan, as into an issue or a backlog, write DONE with "${FILED_FOR_LATER}". Filed work does not finish a milestone: when filing leaves a milestone with no open work, write DONE for it when the work delivered for it met its outcome, DROP with "${FILED_FOR_LATER}" when the goal no longer needs its outcome, else SET it queued. A piece the person sets aside to come back to in this session stays queued.
 - When the plan for a subject reverses, or another subject takes its work, write WAS with the plan it replaces. Use DROP with INTO when the work moved into another subject.
-- Write LINK for each item in <asks> that has no subject yet, or when another subject's work also waits on it, one line for each subject whose work waits on it. An ask that holds up no subject or milestone gets no LINK. Link an ask only to a subject or milestone it holds up, never to one because it is the only one open or the head names it. When it holds up a piece of work the person asked for in this exchange that has no subject yet, write NEW for that piece, then LINK the ask to it. When the person has the agent record a question and says work depends on its answer, as in "change nothing until I answer", that work is open: write NEW for it, or LINK the question to the subject that already covers it, even when the reply recommends against the work. Its text says where the work stands, such as "not started", since code marks it as held. When the question asks whether to do the work at all, its answer is no goal: set none for that work alone. Work the person chose keeps its goal while a question holds up part of it. A recorded question that no work waits on holds up nothing: never link it to other open work. Never write an open ask or its options into a subject: code marks the subject while the ask is open, and the inbox shows the ask.
-- Write LINK for each item in <running> that has no subject yet, naming the subject whose work it does. Never write NEW for an item in <running>: code draws it under its subject, with its label. That label says what the item is doing, so the subject's text never says it again in other words. It says what the label does not, such as what works or what is left: "Invoices work, receipts next", not "building the receipts" under "Receipt layout". Check each subject that has a running item on every exchange, even one about something else, such as a question or the goal's milestones: when its text in <subjects> says only what that item is doing, in any words, write SET with what the label leaves out, such as what works, what is left or whether its PR merged. When its result comes back in the exchange, change its subject with SET or DONE if the result changed where the subject stands. When an item finished, as <running> or the exchange shows, and no other item in <running> still works for its subject, a subject that stays working says in where it stands what works and what is left, so the person sees why it still works: "Receipts work, refunds next", not "delegate building receipts" or "delegate finished". When neither the exchange nor where it stands says what came of the finished item, say its work is done and not checked yet. Keep where it stands when it already says what came of the item or what is left. When what is left is another subject's work, the subject waits on it: write waits-on-other. Once all of its own work has merged, it is DONE, even when another subject's work follows. Work the exchange says the person is still doing on it, such as testing or tuning it, is its own work: it stays working until that is done. A release still waits until it is published.
+${LINK_RULES}
 - Check the head on every exchange against <subjects> and <finished>, not only against this exchange: work often moves on over many small exchanges with no one saying so. Write HEAD when <head> is empty, when it has no description while a subject is working, when the person asks for work that is not part of what the head names, or when a subject is working that is not part of what the head names, as when the work the head names finished and the session started on other work. Write HEAD too when its description says the session is doing work that <finished> shows done, or work it is no longer doing: when the title still names the focus, keep it word for word and write a new description.
 ${HEAD_FOCUS_RULES}
 
@@ -91,6 +107,7 @@ export const STATUS_SYSTEM = statusSystem()
 export const PARTS_STATUS_SYSTEM = statusSystem([], {
   splitsPlanIntoSubjects: true,
   keepsFollowUpsOutsideDoneMilestones: true,
+  keepsHeldResultsOpen: true,
 })
 
 /** The Status call's system text for the host whose names are `names`. */
@@ -99,10 +116,18 @@ export function hostStatusSystem(names: Host): string {
 }
 
 /**
- * What the Status call reads besides the exchange: the Status before it, the open asks, the agent's task list, and
- * the time the running children are read at.
+ * What the Status call reads besides the exchange: the Status before it, the open asks, the session's open PRs, the
+ * linked PRs that ended, the agent's task list, and the time the running children are read at. A record an earlier build
+ * saved has no `prs` or no `endedPrs`.
  */
-export type StatusCallInput = { last: SessionStatus | null; asks: readonly Item[]; tasks: HostTask[]; now: number }
+export type StatusCallInput = {
+  last: SessionStatus | null
+  asks: readonly Item[]
+  prs?: readonly StatusPr[]
+  endedPrs?: readonly EndedPr[]
+  tasks: HostTask[]
+  now: number
+}
 
 function headText(o: SessionStatus | null): string {
   if (!o?.head) return '(none yet)'
@@ -110,10 +135,12 @@ function headText(o: SessionStatus | null): string {
   return `${o.head.title} | ${o.head.description || '(no description yet)'}`
 }
 
-function statusBlocks({ last, asks, tasks, now }: StatusCallInput): string[] {
+function statusBlocks({ last, asks, prs = [], endedPrs = [], tasks, now }: StatusCallInput): string[] {
   const { open, finished } = subjectsText(last, now)
   const running = runningText(last, now)
   const held = asksText(last, asks)
+  const waitedOn = prsText(last, prs)
+  const ended = endedPrsText(last, endedPrs)
   const list = tasksText(tasks)
   const idle = idleText(last, asks, now)
 
@@ -124,21 +151,15 @@ function statusBlocks({ last, asks, tasks, now }: StatusCallInput): string[] {
     ...(finished === '' ? [] : [`<finished>${NL}${finished}${NL}</finished>`]),
     ...(running === '' ? [] : [`<running>${NL}${running}${NL}</running>`]),
     ...(held === '' ? [] : [`<asks>${NL}${held}${NL}</asks>`]),
+    ...(waitedOn === '' ? [] : [`<prs>${NL}${waitedOn}${NL}</prs>`]),
+    ...(ended === '' ? [] : [`<ended-prs>${NL}${ended}${NL}</ended-prs>`]),
     ...(idle === '' ? [] : [`<idle>${NL}${idle}${NL}</idle>`]),
     ...(list === '' ? [] : [`<tasks>${NL}${list}${NL}</tasks>`]),
   ]
 }
 
 export function statusPrompt(input: StatusCallInput, ex: Exchange): string {
-  const person = personText(ex.person, ex.trigger)
-
-  return [
-    ...statusBlocks(input),
-    `<person>${NL}${clipMiddle(person, 4000, 1500)}${NL}</person>`,
-    `<activity>${NL}${clipMiddle(ex.activity.join(NL), 2500, 500)}${NL}</activity>`,
-    `<reply>${NL}${clipMiddle(numberBlocks(ex.reply), 12000, 4000)}${NL}</reply>`,
-    ...pendingChangeRule(input),
-  ].join(NL)
+  return [...statusBlocks(input), ...exchangeBlocks(ex), ...pendingChangeRule(input)].join(NL)
 }
 
 /** The Status call for a turn that is still running: what the person sent, and the work so far. */

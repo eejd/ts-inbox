@@ -1,0 +1,126 @@
+import { drawnLists, latestUndo, steppedIndex, tabUndos } from '../../core/view/action-plan'
+import type { SessionView } from '../../core/view/session-view'
+import type { UiEvent } from '../../core/view/ui-controller-types'
+import { openRowOf, selectedOf } from '../../core/view/ui-controller-selection'
+import { titleClickEvents } from './controller'
+import { isOwnTabEmpty } from './draw'
+import { stopScreenOf } from './draw-stop'
+import type { LookContext } from './look-presses'
+import type { TabRows } from './row-inputs'
+import type { DrawnRows } from './scope-draw'
+import type { ScopedList } from './scoped-list'
+import type { SessionPage } from './session-page'
+import type { UsedTabs } from './used-tabs'
+
+/** A list with what each of its rows and buttons stood for as they were drawn. */
+type DrawnList = { list: ScopedList; rows: DrawnRows }
+
+/** What one draw showed that a press or a key can act on. */
+export type DrawnOn = {
+  page: SessionPage
+  /** The view the page's own rows were drawn from, or null while All or Help covers the page. */
+  view: SessionView | null
+  /** All's list, which covers the page, or null. */
+  all: DrawnList | null
+  /** The rows of other sessions on the page, with the ids of their blocks and buttons, or null. */
+  runs: (DrawnList & { ids: ReadonlySet<string> }) | null
+}
+
+/**
+ * Whether the page has a row of its own on its tab, which holds the cursor unless it is on another session's row. The
+ * row of an open reply holds it also while the session's file can't be read, so the reply shows again once it can.
+ */
+export const hasOwnRow = ({ ui, view }: Pick<SessionPage, 'ui' | 'view'>): boolean =>
+  ui.typing !== null || (view !== null && selectedOf(ui, view, ui.tab) !== null)
+
+/** Where the page draws rows of other sessions on its tab. `next` is the next session's row last drawn on each tab. */
+export function tabRowsOf(
+  page: Pick<SessionPage, 'ui' | 'readSession'>,
+  view: SessionView | null,
+  hasRuns: boolean,
+  next: DrawnRows['nextByTab'],
+  usedTabs: Pick<UsedTabs, 'has'>,
+  now: number,
+): TabRows {
+  const { ui, readSession } = page
+  const { tab } = ui
+  const at = { tab, hasOwnRow: hasOwnRow({ ui, view }), hasRuns, wasTabUsed: usedTabs.has(tab) }
+  if (tab !== 'needsYou' && tab !== 'findings') return { ...at, nextUse: 'none' }
+  const isEmpty =
+    view !== null && readSession !== null && isOwnTabEmpty(view, tab, ui.shownSince ?? now, stopScreenOf(readSession))
+  if (isEmpty) return { ...at, nextUse: 'any' }
+
+  return { ...at, nextUse: next[tab] === undefined ? 'none' : 'kept' }
+}
+
+/** The list that has block or button `id`, or null for one of the page's own. */
+export const listOf = ({ all, runs }: DrawnOn, id: string): DrawnList | null => all ?? (runs?.ids.has(id) ? runs : null)
+
+/**
+ * A click on the title of the page's own row `id`. While the cursor is on a row of another session, the page draws no
+ * row of its own open, so a click on the one the controller holds open only gives the page its cursor back.
+ */
+export function clickOwnTitle(
+  { page, runs }: DrawnOn,
+  { id, isCollapsed, isAll }: { id: string; isCollapsed: boolean; isAll: boolean },
+  cx: LookContext,
+): void {
+  const isCursorElsewhere = runs !== null && runs.list.selectedKey !== null
+  const view = page.view
+  const isHeldOpen = view !== null && openRowOf(page.ui, view, page.ui.tab) === id
+  if (isCursorElsewhere && isHeldOpen && !isAll) {
+    runs.list.yieldCursor()
+    return cx.notify()
+  }
+  page.apply(titleClickEvents(page.ui, id, isCollapsed, isAll), cx)
+}
+
+/** The list that has the open text field, or null when the page has it or none is open. */
+export const typingListOf = ({ all, runs }: DrawnOn): DrawnList | null =>
+  all ?? (runs !== null && runs.list.typing !== null ? runs : null)
+
+/** Runs what a key does on the rows drawn, on the page or the list that has the row it names. */
+export function applyKeyEvent(on: DrawnOn, event: UiEvent, cx: LookContext): void {
+  if (event.type === 'step') return stepRows(on, event, cx)
+  if (event.type === 'undo-key') return undoLast(on, event, cx)
+  const from =
+    event.type === 'collapse' ? listOf(on, event.id) : event.type === 'close-field' ? typingListOf(on) : on.all
+  if (from) from.list.apply(event, cx)
+  else on.page.apply([event], cx)
+}
+
+/** Presses the Undo or Cancel of the row that closed last, whichever session's it is. */
+function undoLast({ page, view, all, runs }: DrawnOn, event: UiEvent, cx: LookContext): void {
+  const { tab } = page.ui
+  const from = all ?? runs
+  const targets = [...(from?.rows.actions.values() ?? [])]
+  const theirs = latestUndo(targets.flatMap(t => (t.closedAt === undefined ? [] : [{ at: t.closedAt, target: t }])))
+  const isOwnShown = all === null && view !== null && tab !== 'overview'
+  const ownLists = isOwnShown
+    ? drawnLists(
+        view,
+        () => true,
+        r => r,
+      )
+    : null
+  const own = isOwnShown && ownLists ? latestUndo(tabUndos(tab, ownLists, view.prs.drawn)) : null
+  const isTheirsLast = theirs !== null && (!own || theirs.at > own.at)
+  if (from !== null && isTheirsLast) from.list.pressTarget(theirs.target, from.rows, cx)
+  else if (all === null) page.apply([event], cx)
+}
+
+/** Moves the cursor from the row it is on now to the next of `event.ids`, whichever session's it is. */
+function stepRows({ page, all, runs }: DrawnOn, event: Extract<UiEvent, { type: 'step' }>, cx: LookContext): void {
+  if (all) return all.list.apply(event, cx)
+  if (runs === null) return page.apply([event], cx)
+  const { ids, by } = event
+  const view = page.view
+  const from = runs.list.selectedKey ?? (view && selectedOf(page.ui, view, page.ui.tab))
+  const at = from === null ? -1 : ids.indexOf(from)
+  const to = ids[steppedIndex(at, by, ids.length)]
+  if (to === undefined) return
+  if (runs.ids.has(to)) return runs.list.stepRow([to], by, cx)
+  const isFromOwn = from !== null && at >= 0 && !runs.ids.has(from)
+  const own = ids.filter(id => !runs.ids.has(id))
+  page.apply([isFromOwn ? { ...event, ids: own } : { type: 'select', tab: page.ui.tab, id: to, by: 'key' }], cx)
+}

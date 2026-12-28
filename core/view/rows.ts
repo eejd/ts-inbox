@@ -9,14 +9,15 @@ import type { EarlierLine } from '../domain/earlier-answers'
 import type { RowPress } from '../domain/presses'
 import { offersUndo } from './pressed'
 import {
+  CLOSED_MARKS,
+  FINDING_GROUPS,
+  QUESTION_MARK,
   RUNNING_MARK,
   SUBJECT_MARKS,
-  CLOSED_MARKS,
-  QUESTION_MARK,
-  NEEDS_YOU_MARKS,
   TASK_MARK,
   WAITS_ON_YOU_MARK,
 } from './help'
+import { responseLine } from './response'
 import { canUndoClose, isUndoLeft } from './timing'
 import type { Feedback } from './feedback'
 import type { InboxView } from './view'
@@ -32,13 +33,12 @@ export const NEEDS_YOU_GROUPS: {
   kind: Item['kind']
   title: string
   list: 'questions' | 'tasks'
-  mark: { mark: string; tone: 'needsYou' | 'tasks' }
 }[] = [
-  { kind: 'question', title: 'Questions', list: 'questions', mark: NEEDS_YOU_MARKS.question },
-  { kind: 'task', title: 'Tasks', list: 'tasks', mark: NEEDS_YOU_MARKS.task },
+  { kind: 'question', title: 'Questions', list: 'questions' },
+  { kind: 'task', title: 'Tasks', list: 'tasks' },
 ]
 
-export type ClosedDelivery = 'held' | 'sending' | 'queued' | 'unconfirmed' | { error: string; canUndo: boolean } | null
+export type ClosedDelivery = 'held' | 'sending' | 'queued' | 'unconfirmed' | null
 
 export type RowState =
   | { is: 'open' }
@@ -51,15 +51,20 @@ export type RowState =
       canUndo: boolean
       /** Whether this kind of close offers Undo while Undo lasts. `canUndo` is whether Undo is on offer now. */
       offersUndo: boolean
+      /** What the button that takes the press back reads: Cancel for a message still held, else Undo. */
+      undoLabel: UndoLabel
       delivery: ClosedDelivery
       /** When the close's message left, once the host has recorded it. It reads Queued `QUEUED_AFTER_MS` after that. */
       sentAt?: number
       closedAs: ClosedState
-      /** The words of a reply sent after the close, which the label reads with. */
+      /** The words of a reply sent after the close, which the row reads in place of its label. */
       reply?: string
+      /** The label is what the person sent: an answer they picked or gave in words. */
+      isResponse?: true
     }
 
 export type SettledState = Extract<RowState, { is: 'settled' }>
+export type UndoLabel = typeof ROW_COPY.undo | typeof ROW_COPY.cancel
 
 /**
  * The state of a row closed at `at`, drawn in place with its outcome. Its close sets whether it offers Undo. An
@@ -73,6 +78,7 @@ export function closedRowState(
   delivery: ClosedDelivery,
   isPressedAnswer = false,
 ): SettledState {
+  const isResponse = closed.how === 'answered' && closed.askedAs === undefined
   const canUndoAnswer = isPressedAnswer && delivery === 'held' && isUndoLeft(at, now, settleWindowMs)
 
   return {
@@ -81,8 +87,10 @@ export function closedRowState(
     at,
     canUndo: canUndoAnswer || canUndoClose(closed, at, now, settleWindowMs),
     offersUndo: isPressedAnswer || offersUndo(closed),
+    undoLabel: isPressedAnswer ? ROW_COPY.cancel : ROW_COPY.undo,
     closedAs: closedState(closed),
     delivery,
+    ...(isResponse ? { isResponse } : {}),
   }
 }
 
@@ -108,7 +116,6 @@ export const ROW_COPY = {
   relevantFile: 'Relevant file: ',
   allOptions: (count: number) => `All ${count} options`,
   undo: 'Undo',
-  reopen: 'Reopen',
 } as const
 
 /**
@@ -176,6 +183,8 @@ export type RowView = {
   /** The Herdr machine the session runs on, when a look on another computer shows it, else null. */
   otherMachine: OtherMachine | null
   state: RowState
+  /** When the age a settled row showed while it was open counts from, whose room its title keeps. Null on any other row. */
+  openAgeAt: number | null
   feedback: Feedback | null
   actions: ActionView[]
   /** The description of each answer button that has one, in button order. A folded button's is folded with it. */
@@ -197,37 +206,42 @@ export type RowView = {
  * An answer button's line under a question: its label, what it does, and for the recommended answer the agent's
  * reason for it. An answer with neither has no line.
  */
-type OptionDescription = {
+type OptionDescription = AnswerDescription & { isFolded: boolean }
+
+export type AnswerDescription = {
   /** The answer as the agent wrote it, which the answer's press carries. */
   option: string
   description: string | null
   reason: string | null
-  isFolded: boolean
+}
+
+/** What an ask says about its answers: what each does, and why one is recommended. A session's summary carries it too. */
+type AnswerNotes = {
+  optionDescriptions?: Readonly<Record<string, string>>
+  rec: string | null
+  recReason?: string | null
+}
+
+/** What `ask` says about its answer `option`, or null when it says nothing. */
+export function answerDescriptionOf(ask: AnswerNotes, option: string): AnswerDescription | null {
+  const { optionDescriptions: descriptions } = ask
+  const description = descriptions && Object.hasOwn(descriptions, option) ? (descriptions[option] ?? null) : null
+  const reason = ask.rec === option && ask.recReason ? ask.recReason : null
+
+  return description === null && reason === null ? null : { option, description, reason }
 }
 
 export function optionDescriptionsOf(item: Item | null, actions: ActionView[]): OptionDescription[] {
-  const descriptions = item?.optionDescriptions
-
   return actions.flatMap(a => {
-    if (a.press.action !== 'answer') return []
-    const description =
-      descriptions && Object.hasOwn(descriptions, a.press.option) ? descriptions[a.press.option]! : null
-    const reason = item?.rec === a.press.option && item.recReason ? item.recReason : null
-    if (description === null && reason === null) return []
+    if (item === null || a.press.action !== 'answer') return []
+    const described = answerDescriptionOf(item, a.press.option)
 
-    return [
-      {
-        option: a.press.option,
-        description,
-        reason,
-        isFolded: a.isFolded,
-      },
-    ]
+    return described ? [{ ...described, isFolded: a.isFolded }] : []
   })
 }
 
 /** What follows an option's label and a colon: its description, then the recommendation's reason. Null with no description. */
-function optionBody(o: OptionDescription): string | null {
+function optionBody(o: AnswerDescription): string | null {
   if (o.description === null) return null
   if (o.reason === null) return o.description
 
@@ -235,14 +249,14 @@ function optionBody(o: OptionDescription): string | null {
 }
 
 /** The recommendation's reason on a line of its own, for a recommended option that has no description. */
-export function optionReasonLine(o: OptionDescription): string | null {
+export function optionReasonLine(o: AnswerDescription): string | null {
   return o.description === null && o.reason !== null ? recommendedLine(o.reason) : null
 }
 
 const recommendedLine = (reason: string) => `Recommended: ${reason}`
 
 /** The line under an answer's button: what it does, then the recommendation's reason, or the reason alone. Null with neither. */
-export function optionNote(o: OptionDescription | undefined): string | null {
+export function optionNote(o: AnswerDescription | null | undefined): string | null {
   return o ? (optionBody(o) ?? optionReasonLine(o)) : null
 }
 
@@ -250,6 +264,10 @@ export function optionNote(o: OptionDescription | undefined): string | null {
 export function rowHandle(row: Pick<RowView, 'number'>): string {
   return row.number === null ? '•' : `${row.number})`
 }
+
+/** Says which work waits for an ask, by the names of its subjects, or null when none does. */
+export const holdsUpLineOf = (names: readonly string[]): string | null =>
+  names.length > 0 ? `Holds up ${names.join(', ')}` : null
 
 /** A row's title as a look draws it. The terminal and omp start a numbered question's title with its number. */
 export function rowTitle(row: Pick<RowView, 'number' | 'title'>, look: Look): string {
@@ -303,49 +321,46 @@ export function isHandedOffDone(row: Pick<RowView, 'state' | 'feedback'>): boole
  * in the row's mark column. `isRunning` says the look draws its running mark in place of `text`, as on the Status,
  * while what the row sent is on its way.
  */
-export type ResultMark = { text: string; isRunning: boolean; tone?: 'done' | 'needsYou' | 'tasks' }
+export type ResultMark = { text: string; isRunning: boolean; tone?: 'needsYou' | 'tasks' | 'issue' | 'opportunity' }
 
 const RUNNING_RESULT: ResultMark = { text: RUNNING_MARK, isRunning: true }
+const QUEUED_RESULT: ResultMark = { text: SUBJECT_MARKS.queued.mark, isRunning: false }
 
 /**
- * A row's result mark: a settled row's, or a handed-off row's, which runs while its message is on its way and is ✓
- * once its press is done. It is blank otherwise, as while the message is unconfirmed, and keeps its place, so the
- * result does not move when its mark arrives. An open row's runs while the agent works on its Talk press, as beside
- * "Explaining…", so a long reply never looks like a stuck press. Null on any other open row.
+ * A row's result mark: a settled row's, or a handed-off row's, which runs while its message is sending, is the still
+ * queued mark while the message waits for the agent, and is ✓ once its press is done. It is blank otherwise, as while
+ * the message is unconfirmed, and keeps its place, so the result does not move when its mark arrives. An open row's
+ * runs while the agent works on its Talk press, as beside "Explaining…", so a long reply never looks like a stuck
+ * press. Null on any other open row.
  */
 export function rowResultMark(row: Pick<RowView, 'state' | 'feedback'>): ResultMark | null {
   if (row.state.is === 'settled') return settledMark(row.state)
   const f = row.feedback
   if (row.state.is === 'open' && f?.is === 'working') return RUNNING_RESULT
   if (row.state.is !== 'handedOff' || !f) return null
-  if (f.is === 'sending' || f.is === 'queued') return RUNNING_RESULT
-  return isHandedOffDone(row)
-    ? { text: SUBJECT_MARKS.done.mark, isRunning: false, tone: 'done' }
-    : { text: '', isRunning: false }
+  if (f.is === 'sending') return RUNNING_RESULT
+  if (f.is === 'queued') return QUEUED_RESULT
+  return { text: isHandedOffDone(row) ? SUBJECT_MARKS.done.mark : '', isRunning: false }
 }
 
-/** The mark an open row waits on the person with: ? on a question, □ on a task, ◆ on a dialog, none on a finding. */
-export function openMark(row: Pick<RowView, 'type'>): ResultMark | null {
-  if (row.type === 'finding') return null
-  const m = row.type === 'task' ? TASK_MARK : row.type === 'dialog' ? WAITS_ON_YOU_MARK : QUESTION_MARK
+/** An open row's icon, which says its kind: ? on a question, □ on a task, ◆ on a dialog, ▲ on an issue, ✦ on an opportunity. */
+export function openMark(row: Pick<RowView, 'type' | 'finding'>): ResultMark {
+  const waitsMark = row.type === 'task' ? TASK_MARK : row.type === 'dialog' ? WAITS_ON_YOU_MARK : QUESTION_MARK
+  const m = row.finding ? FINDING_GROUPS[row.finding.kind] : waitsMark
 
   return { text: m.mark, isRunning: false, tone: m.tone }
 }
 
 /**
- * A row's mark in the mark column: its result mark, or on an open row its `openMark`, which waits on the person. A
- * running mark replaces it while the agent works on the row.
+ * A row's mark in the mark column: its result mark, or on an open row its `openMark`. A running mark replaces the icon
+ * while the agent works on the row.
  */
-export function rowMark(row: Pick<RowView, 'state' | 'feedback' | 'type'>): ResultMark | null {
+export function rowMark(row: Pick<RowView, 'state' | 'feedback' | 'type' | 'finding'>): ResultMark | null {
   return rowResultMark(row) ?? (row.state.is === 'open' ? openMark(row) : null)
 }
 
 export function allRows(v: InboxView): RowView[] {
   return [...v.needsYou.questions, ...v.needsYou.tasks, ...v.findings.rows]
-}
-
-export function settledRowIds(rows: RowView[]): string[] {
-  return rows.filter(r => r.state.is === 'settled').map(r => r.id)
 }
 
 export function shortAgo(ms: number): string {
@@ -354,11 +369,16 @@ export function shortAgo(ms: number): string {
   return age === 'just now' ? 'now' : age.replace(/ ago$/, '')
 }
 
-/** A sent message's step on its way to the agent, as its row reads it. `arrived` covers a message with no delivery record. */
-type SendStep = 'sending' | 'queued' | 'unconfirmed' | 'arrived'
+/**
+ * A message's step on its way to the agent, as its row reads it. A held one is sending. `arrived` covers a message with
+ * no delivery record.
+ */
+export type SendStep = 'sending' | 'queued' | 'unconfirmed' | 'arrived'
 
 function sendStepOf(delivery: ClosedDelivery): SendStep {
-  return delivery === 'queued' || delivery === 'unconfirmed' ? delivery : delivery === 'sending' ? 'sending' : 'arrived'
+  if (delivery === 'held') return 'sending'
+
+  return delivery === 'queued' || delivery === 'unconfirmed' || delivery === 'sending' ? delivery : 'arrived'
 }
 
 /** A reply's words on one line: its line breaks and runs of spaces become one space. */
@@ -366,26 +386,11 @@ function replyLine(words: string): string {
   return words.replace(/\s+/g, ' ').trim()
 }
 
-/**
- * What a press reads at each step of its message's way. `label` is what it reads at rest: the answer chosen, or its
- * done label, as "Replied". A reply reads with the words the person typed in every step, and names itself, since
- * free words have no button on the row to recognize them by. An answer's option is one of the row's own buttons.
- */
-export function deliveryLabel(step: SendStep, label: string, reply?: string): string {
-  if (reply !== undefined) {
-    const words = replyLine(reply)
-    switch (step) {
-      case 'sending':
-        return `Sending reply: ${words}`
-      case 'queued':
-        return `Queued reply: ${words}`
-      case 'unconfirmed':
-        return `Reply not confirmed: ${words}`
-      case 'arrived':
-        return `Replied: ${words}`
-    }
-  }
+/** What a press reads at each step of its message's way. `label` is what it reads at rest, as "Fix" or "Explained". */
+export function deliveryLabel(step: SendStep, label: string): string {
   switch (step) {
+    case 'sending':
+      return `Sending: ${label}`
     case 'queued':
       return `Queued: ${label}`
     case 'unconfirmed':
@@ -395,72 +400,52 @@ export function deliveryLabel(step: SendStep, label: string, reply?: string): st
   }
 }
 
-/** A settled row's mark: the one its line in the Closed list draws, so a row keeps its mark when it folds. */
-export function settledMark(state: Pick<SettledState, 'delivery' | 'closedAs'>): ResultMark {
-  return closedMark(state.closedAs, state.delivery)
+/** The same for what the person sent, a typed reply or a picked answer: its words after the arrow, as "↳ Sending: Yes". */
+export function responseLabel(step: SendStep, words: string): string {
+  return responseLine(deliveryLabel(step, replyLine(words)))
 }
 
-const QUEUED_RESULT: ResultMark = { text: SUBJECT_MARKS.queued.mark, isRunning: false }
-
 /**
- * A closed row's mark, as `CLOSED_MARKS` gives it: running while what it sent is sending, the still queued mark while
- * the message waits for the agent's turn to end, so a closed row never reads as active, else blank until it arrives.
+ * A settled row's mark, as `CLOSED_MARKS` gives it: running while its label reads "Sending", held or not, the still
+ * queued mark while the message waits for the agent, and blank while its message is unconfirmed.
  */
-export function closedMark(state: ClosedState, delivery: ClosedDelivery): ResultMark {
-  if (delivery === 'sending') return RUNNING_RESULT
+export function settledMark({ closedAs, delivery }: Pick<SettledState, 'delivery' | 'closedAs'>): ResultMark {
+  if (sendStepOf(delivery) === 'sending') return RUNNING_RESULT
   if (delivery === 'queued') return QUEUED_RESULT
-  return { text: delivery === null ? CLOSED_MARKS[state] : '', isRunning: false }
-}
-
-/** Whether a closed row offers Undo after its notification was refused. */
-export function canUndoRefused(delivery: ClosedDelivery): boolean {
-  return delivery !== null && typeof delivery === 'object' && delivery.canUndo
+  return { text: delivery === null ? CLOSED_MARKS[closedAs] : '', isRunning: false }
 }
 
 /**
- * The tone of a settled row's label: done once nothing it sent is on its way and the row did not lapse, so a
- * "Not sent" or unconfirmed result never reads as success. A look that draws the label as muted text after the
- * title draws it muted either way.
+ * The tone of the tint a settled row's mark takes, from how the row closed: done once it was handled, from the press
+ * on, whatever step its message is at; muted for a dismissed or lapsed row. A host that does not hold a send until its
+ * run marks each send unconfirmed until it is accepted, so unconfirmed stays done. The row's words take no tint: its
+ * title keeps the color it had while open, and its result is muted throughout.
  */
-export function settledTone(state: Pick<SettledState, 'delivery' | 'closedAs'>): 'done' | 'muted' {
-  return state.delivery === null && state.closedAs === 'handled' ? 'done' : 'muted'
-}
-
-/**
- * The tone of a settled row's title tint, from how the row closed: done once it was handled, from the press
- * on, whatever step its message is at; error once a send failed; muted for a dismissed or lapsed row. A host that does
- * not hold a send until its run marks each send unconfirmed until it is accepted, so unconfirmed stays done.
- */
-export function closedTitleTone(state: Pick<SettledState, 'delivery' | 'closedAs'>): 'done' | 'muted' | 'error' {
-  if (isSendRefused(state.delivery)) return 'error'
-
+export function closedMarkTone(state: Pick<SettledState, 'closedAs'>): 'done' | 'muted' {
   return state.closedAs === 'handled' ? 'done' : 'muted'
 }
 
-/** Why the agent refused a closed row's message, or null when it was not refused. */
-export const refusalOf = (delivery: ClosedDelivery): string | null => (isSendRefused(delivery) ? delivery.error : null)
+/** A settled row's label with its message's step, as "Queued: Fix", or what the person sent as "↳ Queued: Yes". */
+export function settledLabel(state: Pick<SettledState, 'label' | 'delivery' | 'reply' | 'isResponse'>): string {
+  const step = sendStepOf(state.delivery)
+  const sent = state.reply ?? (state.isResponse ? state.label : undefined)
 
-function isSendRefused(delivery: ClosedDelivery): delivery is { error: string; canUndo: boolean } {
-  return delivery !== null && typeof delivery === 'object'
-}
-
-/** A settled row's label with its message's step, as "Queued: Yes", or a reply's words as "Replied: Call it hello". */
-export function settledLabel(label: string, delivery: ClosedDelivery, reply?: string): string {
-  if (delivery && typeof delivery === 'object') return `${label} · Not sent: ${delivery.error}`
-  return deliveryLabel(sendStepOf(delivery), label, reply)
+  return sent === undefined ? deliveryLabel(step, state.label) : responseLabel(step, sent)
 }
 
 const MAX_OUTCOME_CHARS = 120
 
 /**
- * An outcome as a closed row shows it: whole, or cut at a word with an ellipsis when over `MAX_OUTCOME_CHARS`, so a
+ * An outcome as a settled row shows it: whole, or cut at a word with an ellipsis when over `MAX_OUTCOME_CHARS`, so a
  * long answer the person typed does not fill the row. The record keeps the whole text.
  */
 export function shortOutcome(outcome: string): string {
   return cutLine(outcome, t => t.length <= MAX_OUTCOME_CHARS)
 }
 
-/** A closed record's outcome as a look shows it. A finding a question replaced says where it went. */
-export function outcomeLabel(c: { outcome: string; askedAs?: string }): string {
-  return c.askedAs ? 'Now a question in Asks' : capitalized(shortOutcome(c.outcome))
+/** A closed record's outcome as a look shows it. A finding a question replaced says where it went, unless the person dismissed it. */
+export function outcomeLabel(c: { how?: Closed['how']; outcome: string; askedAs?: string }): string {
+  const isReplaced = c.askedAs !== undefined && c.how !== 'dismissed'
+
+  return isReplaced ? 'Now a question in Asks' : capitalized(shortOutcome(c.outcome))
 }

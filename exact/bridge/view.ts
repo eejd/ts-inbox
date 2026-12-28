@@ -4,7 +4,6 @@ import { NO_VIEW_PREFERENCES } from './collapse-view'
 import type { ViewPreferences } from './collapse-view'
 import { agentClock } from './remote-clock'
 import { LEGACY_REMOTE_ACTIONS, REMOTE_ACTIONS } from '../../core/remote/remote-commands'
-import { readSession } from '../../core/remote/herdr-read'
 import type { ReadEnvelope } from '../../core/remote/herdr-read'
 import type { OpenDialog } from '../../core/view/dialog-row'
 import type { SessionView } from '../../core/view/session-view'
@@ -12,11 +11,15 @@ import type { Session } from '../../types'
 import { ROW_COPY } from '../../core/view/rows'
 import type { AllowedAction } from './row-view'
 import { NO_HOLDS } from '../../core/view/timing'
-import { readPublished, publishedTerminal } from './remote'
+import { publishedTerminal } from './remote'
+import { readInbox, UnreadableInbox } from './read-inbox'
 import { activeBinding, boundTerminal } from './binding'
 import type { HostBinding } from './binding'
 import type { Result } from '../app.contract'
 import { notTakingPressesBanner } from '../../core/view/press-reading'
+import { isHooksTrust } from '../../core/view/hooks-trust'
+import { listTerminals } from './core'
+import { terminalNamer } from './terminal-name'
 
 type Snapshot = Omit<Result<'loadInbox'>, 'key' | 'readOnly' | 'connectionState' | 'rowVersion'>
 type AllowedPress = AllowedAction
@@ -46,22 +49,26 @@ export async function currentView(
   if (binding.source === 'codex') return desktopView(binding, shownSince, viewerId, preferences, opened)
   const terminal = await boundTerminal(binding, fresh)
   const session = binding.session
-  const text = await readPublished(binding, fresh)
-  const read = readSession(text)
-  if (read.is !== 'read') throw new Error('The agent’s Inbox could not be read.')
+  const read = await readInbox(binding, fresh)
   if (
     read.envelope.terminal !== publishedTerminal(binding) ||
     read.envelope.sessionId !== session ||
     read.envelope.host !== terminal.status?.app
   )
-    throw new Error('The published Inbox does not match its agent session.')
+    throw new UnreadableInbox({ cause: 'damaged', why: 'published session does not match terminal' })
   const clock = await agentClock(binding)
   const now = clock.reliable ? clock.now : read.envelope.writtenAt
   shownSince = Math.min(shownSince, now)
   const viewer = read.envelope.viewers?.[viewerId]
   const activeViewer = viewer && !viewer.released && viewer.expiresAt > now
   const holds = activeViewer
-    ? { ...NO_HOLDS, replies: viewer.replies, shownSince: viewer.shownSince, listInput: viewer.listInput ?? null }
+    ? {
+        ...NO_HOLDS,
+        replies: viewer.replies,
+        ...(viewer.drafted !== undefined ? { drafted: viewer.drafted } : {}),
+        shownSince: viewer.shownSince,
+        listInput: viewer.listInput ?? null,
+      }
     : { ...NO_HOLDS, shownSince }
   const projected = await projectInbox(
     binding,
@@ -74,7 +81,21 @@ export async function currentView(
       notTakingPresses: read.isNotTakingPresses
         ? notTakingPressesBanner(read.envelope.agent, read.envelope.host, session)
         : null,
-      name: terminal.labels['inbox.title'] || terminal.title || terminal.name || 'Agent session',
+      openDialog: read.openDialog,
+      isReadFailed: read.isReadFailed,
+      turnReadFailedAt: read.turnReadFailedAt,
+      isSendHeld: read.isSendHeld,
+      isTrimmed: read.isTrimmed,
+      hooksTrust: isHooksTrust(read.envelope.hooksTrust) ? read.envelope.hooksTrust : null,
+      otherMachine: binding.machine
+        ? {
+            name: binding.machine,
+            projectFolder: read.projectFolder,
+            recordsLookCopies: read.recordsLookCopies,
+            canOpenFiles: true,
+          }
+        : null,
+      name: terminalNamer(await listTerminals(binding), binding.source)(terminal),
       connected: terminal.state === 'live',
       waiting: terminal.status?.state === 'waiting',
       writtenAt: read.envelope.writtenAt,
@@ -133,6 +154,7 @@ export function emptySnapshot(message = 'No agent session is connected.'): Snaps
     findsEmptyHint: '',
     prLines: [],
     prNotice: '',
+    prNoticeTone: '',
     prEmptyTitle: '',
     prEmptyHint: '',
     asksBadge: '',
@@ -146,10 +168,10 @@ export function emptySnapshot(message = 'No agent session is connected.'): Snaps
     statusMarkColor: '-exact-secondary-label',
     statusHasGoal: false,
     statusIsMet: false,
+    statusSegments: [],
+    statusBarLabel: '',
     statusNotes: [],
-    statusOffer: '',
     statusHeadingActions: [],
-    statusOfferActions: [],
     statusActions: [],
     statusTitle: '',
     statusDetail: '',

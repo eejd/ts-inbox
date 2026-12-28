@@ -7,12 +7,14 @@ import { childLabelRepeat } from './replays/child-label-repeat'
 import { childrenFinished } from './replays/children-finished'
 import { coordinatorDay } from './replays/coordinator-day'
 import { draftPrOpen } from './replays/draft-pr-open'
+import { prWaitsOnReview } from './replays/pr-waits-on-review'
 import { finishedPass } from './replays/finished-pass'
 import { fixThroughMerge } from './replays/fix-through-merge'
 import { headAfterDone } from './replays/head-after-done'
 import { headDescription } from './replays/head-description'
 import { releasePlanOnce } from './replays/release-plan-once'
 import { removedGoal } from './replays/removed-goal'
+import { goalIdleLeftover } from './replays/goal-idle-leftover'
 import { goalFromWork } from './replays/goal-from-work'
 import { goalMetNext } from './replays/goal-met-next'
 import { goalWait } from './replays/goal-wait'
@@ -33,9 +35,10 @@ import { goalTypedWhileRunning } from './replays/goal-typed-while-running'
 import { goalAwaitingMilestones } from './replays/goal-awaiting-milestones'
 import { goalOnBusyPage } from './replays/goal-on-busy-page'
 import { goalNamesRelease } from './replays/goal-names-release'
-import { longTurn } from './replays/long-turn'
+import { longTurn, releaseNotesApproval } from './replays/long-turn'
 import { midTurnActivity } from './replays/mid-turn-activity'
 import { midTurnPrWork } from './replays/mid-turn-pr-work'
+import { prMergedUnsaid } from './replays/pr-merged-unsaid'
 import { milestoneDropped } from './replays/milestone-dropped'
 import { milestoneSplit } from './replays/milestone-split'
 import { oneTaskPlan } from './replays/one-task-plan'
@@ -60,6 +63,7 @@ export const REPLAYS: Replay[] = [
   coordinatorDay,
   singleTask,
   longTurn,
+  releaseNotesApproval,
   catchUpFromEmpty,
   catchUpLostRecord,
   removedGoal,
@@ -67,6 +71,7 @@ export const REPLAYS: Replay[] = [
   goalNamesRelease,
   midTurnActivity,
   midTurnPrWork,
+  prMergedUnsaid,
   milestoneDropped,
   milestoneSplit,
   catchUpShipped,
@@ -95,6 +100,7 @@ export const REPLAYS: Replay[] = [
   staleGoal,
   goalOutcomeDropped,
   leftGoalResumed,
+  goalIdleLeftover,
   filedMilestoneWork,
   nextRelease,
   nextMilestone,
@@ -109,6 +115,7 @@ export const REPLAYS: Replay[] = [
   childLabelRepeat,
   releasePlanOnce,
   draftPrOpen,
+  prWaitsOnReview,
   newJobsAfterDone,
   jobsAfterDoneRecorded,
   headKeepsOpenFocus,

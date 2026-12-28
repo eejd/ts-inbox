@@ -1,5 +1,6 @@
-import { isDoneNoticeDue, refuseDoneNotification, reopenOnFailure } from '../view/press-reducer'
-import type { Delivery, RemoteCommandRecord, Session } from '../../types'
+import { isDoneNoticeDue, reopenOnFailure, reopenRefusedDone } from '../view/press-reducer'
+import { reopenItem } from '../domain/ledger-close'
+import type { Delivery, LastAction, RemoteCommandRecord, Session } from '../../types'
 
 /**
  * A session's command log: each remote command a host admitted, by id, and `floor`, the latest command time outside
@@ -62,7 +63,7 @@ export const withRecord = (log: CommandLog, id: string, record: RemoteCommandRec
  * host will send one, which it does only for the current turn's tasks (`isDoneNoticeDue`).
  */
 function awaitsDoneNotice(c: Session['ledger']['closed'][number], s: Session): boolean {
-  return c.doneNotification ? !c.doneNotification.error : isDoneNoticeDue(c, s.ledger.turn)
+  return c.doneNotification !== undefined || isDoneNoticeDue(c, s.ledger.turn)
 }
 
 const isDoneAwaited = (s: Session, row: string) => s.ledger.closed.some(c => c.id === row && awaitsDoneNotice(c, s))
@@ -96,7 +97,8 @@ export function remoteCommandState(log: CommandLog, s: Session): CommandLog {
       state === command.state
     )
       continue
-    commands = { ...commands, [id]: { ...command, deliveryId, delivered, pendingDelivery, error, state } }
+    if (commands === log.commands) commands = { ...commands }
+    commands[id] = { ...command, deliveryId, delivered, pendingDelivery, error, state }
   }
   for (const closed of s.ledger.closed) {
     const id = closed.commandId
@@ -105,8 +107,18 @@ export function remoteCommandState(log: CommandLog, s: Session): CommandLog {
       continue
     const deliveryId = closed.doneNotification?.id ?? command.deliveryId
     const pendingDelivery = !command.delivered && awaitsDoneNotice(closed, s)
-    if (deliveryId !== command.deliveryId || pendingDelivery !== command.pendingDelivery)
-      commands = { ...commands, [id]: { ...command, deliveryId, pendingDelivery } }
+    if (deliveryId === command.deliveryId && pendingDelivery === command.pendingDelivery) continue
+    if (commands === log.commands) commands = { ...commands }
+    commands[id] = { ...command, deliveryId, pendingDelivery }
+  }
+  for (const send of s.sent) {
+    if (send.phase !== 'uncertain' || !send.deliveryId) continue
+    for (const id of send.commandIds ?? []) {
+      const command = commands[id]
+      if (command?.state !== 'applied' || command.delivered || command.deliveryId !== send.deliveryId) continue
+      if (commands === log.commands) commands = { ...commands }
+      commands[id] = { ...command, state: 'uncertain', runner: null }
+    }
   }
   return commands === log.commands ? log : { ...log, commands }
 }
@@ -127,7 +139,8 @@ export async function appliedCommands(store: CommandStore | undefined, s: Sessio
 export function hasCommandRows(s: Session): boolean {
   return (
     Object.values(s.lastActions).some(last => last.commandId !== undefined) ||
-    s.ledger.closed.some(c => c.commandId !== undefined)
+    s.ledger.closed.some(c => c.commandId !== undefined) ||
+    s.sent.some(send => send.phase === 'uncertain' && send.commandIds?.length)
   )
 }
 
@@ -278,38 +291,47 @@ function unsentMessage(s: Session, delivery: Delivery | undefined): { id: string
 }
 
 /**
+ * `s` with row `id` open again as `reopenOnFailure` says, after the message of its press at `at` was not sent. The agent
+ * takes a row it closed itself as closed, so its next prompt then lists the open rows again.
+ */
+export function reopenedOnRefusal<S extends Pick<Session, 'ledger' | 'told'>>(s: S, id: string, at: number): S {
+  const ledger = reopenOnFailure(s.ledger, id, at)
+  if (ledger === s.ledger) return s
+  const last = s.ledger.closed.findLast(c => c.id === id) ?? s.ledger.closedFindings.findLast(f => f.id === id)
+  const inbox = last?.how === 'claude' ? null : s.told.inbox
+
+  return { ...s, ledger, told: { inbox, closed: s.told.closed.filter(c => c !== id) } }
+}
+
+/**
  * Marks Not sent with `reason` what command `id` left to send for `row`: its held message, its own message that no
- * running send will deliver, and the Done it closed the row with. Only call it when nothing still sends for the
- * command. Returns `s` itself when there is nothing to mark.
+ * running send will deliver, and the Done it closed a task with while that Done's message is still due, which opens the
+ * task again. Only call it when nothing still
+ * sends for the command. Returns `s` itself when there is nothing to mark.
  */
 export function blockRemoteDeferred<S extends Session>(s: S, id: string, row: string, reason: string): S {
   const last = s.lastActions[row]
   const delivery = last?.commandId === id ? last.delivery : undefined
   const unsent = unsentMessage(s, delivery)
   const isRowBlocked = delivery?.state === 'held' || unsent !== null
-  const unsentDone = unsent?.id ?? null
-  const isDoneBlocked = (c: Session['ledger']['closed'][number]) =>
-    c.commandId === id &&
-    (!c.doneNotification ||
-      (c.how === 'done' && c.doneNotification.id === unsentDone && c.doneNotification.error === undefined))
-  if (!isRowBlocked && !s.ledger.closed.some(isDoneBlocked)) return s
-  const reopened = isRowBlocked && last?.kind === 'mark' ? reopenOnFailure(s.ledger, row, last.at) : s.ledger
-  const ledger = unsentDone ? refuseDoneNotification(reopened, unsentDone, reason) : reopened
+  const unsentDone = s.ledger.closed.filter(c => c.commandId === id && c.item && isDoneNoticeDue(c, s.ledger.turn))
+  if (!isRowBlocked && unsentDone.length === 0) return s
+  const failed: Delivery = { state: 'failed', reason }
+  const reopened = isRowBlocked && last ? reopenedOnRefusal(s, row, last.at) : s
+  const ledger = unsent?.id ? reopenRefusedDone(reopened.ledger, unsent.id) : reopened.ledger
+  const doneActions = unsentDone.map((c): [string, LastAction] => [
+    c.id,
+    { kind: 'mark', action: 'done', text: 'Done', at: c.at, commandId: id, delivery: failed },
+  ])
 
   return {
-    ...s,
-    lastActions:
-      isRowBlocked && last
-        ? { ...s.lastActions, [row]: { ...last, delivery: { state: 'failed', reason } } }
-        : s.lastActions,
-    ledger: {
-      ...ledger,
-      closed: ledger.closed.map(c =>
-        c.commandId === id && !c.doneNotification
-          ? { ...c, doneNotification: { id: `${id}:blocked`, error: reason } }
-          : c,
-      ),
+    ...reopened,
+    lastActions: {
+      ...s.lastActions,
+      ...Object.fromEntries(doneActions),
+      ...(isRowBlocked && last ? { [row]: { ...last, delivery: failed } } : {}),
     },
+    ledger: unsentDone.reduce((l, c) => reopenItem(l, c.id), ledger),
   }
 }
 
@@ -328,25 +350,28 @@ function commandRows(s: Session): [string, string][] {
  * send as Not sent. Does the same for a row whose command the log has no record of, as after an unreadable log was
  * moved aside. Without this, such a command's message would wait forever.
  */
-export async function recoverStrandedCommands<S extends Session>(host: {
-  commands?: CommandStore
-  read(): Promise<S>
-  update(change: (s: S) => S | Promise<S>): Promise<S>
-}): Promise<void> {
+export async function recoverStrandedCommands<S extends Session>(
+  host: {
+    commands?: CommandStore
+    read(): Promise<S>
+    update(change: (s: S) => S | Promise<S>): Promise<S>
+  },
+  current?: S,
+): Promise<S> {
+  const s = current ?? (await host.read())
   const store = host.commands
-  if (!store) return
+  if (!store) return s
   const reason = 'This action was interrupted, so it may not have run.'
-  const s = await host.read()
   const log = await store.read()
   const stranded: [string, RemoteCommandRecord][] = []
   for (const [id, c] of Object.entries(log.commands))
     if (c.state === 'attempting' && c.runner && !(await store.isRunning(c.runner))) stranded.push([id, c])
   const known = withLegacy(log, s).commands
   const unknown = commandRows(s).filter(([id, row]) => !(id in known) && blockRemoteDeferred(s, id, row, reason) !== s)
-  if (stranded.length === 0 && unknown.length === 0) return
+  if (stranded.length === 0 && unknown.length === 0) return s
   const blocked: [string, string][] = [...stranded.map(([id, c]): [string, string] => [id, c.row]), ...unknown]
-  await host.update(x => blocked.reduce((y, [id, row]) => blockRemoteDeferred(y, id, row, reason), x))
-  if (stranded.length === 0) return
+  const after = await host.update(x => blocked.reduce((y, [id, row]) => blockRemoteDeferred(y, id, row, reason), x))
+  if (stranded.length === 0) return after
   await store.update(current =>
     stranded.reduce((next, [id]) => {
       const c = next.commands[id]
@@ -355,4 +380,5 @@ export async function recoverStrandedCommands<S extends Session>(host: {
         : next
     }, current),
   )
+  return after
 }

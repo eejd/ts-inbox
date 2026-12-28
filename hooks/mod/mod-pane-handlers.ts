@@ -1,4 +1,4 @@
-import type { RenderElement } from 'claude-code'
+import type { RenderElement, RenderSurface } from 'claude-code'
 
 import type { PressKind } from '../../types'
 
@@ -13,7 +13,7 @@ import {
   pressTitle,
   sendDraft,
   sendTyped,
-  showAsk,
+  showRow,
   startTyping,
   stepCursor,
   toggleHelp,
@@ -41,7 +41,7 @@ type Look = ReturnType<typeof lookOf>
 type StatusDrawn = Parameters<typeof noteStatusDrawn>[0]
 
 /** What the pane's rows and buttons do when pressed: each sends its event to the controller or runs its step. */
-export function paneHandlers(m: Mod): PaneHandlers {
+export function paneHandlers(m: Mod, surface: RenderSurface): PaneHandlers {
   const runButtonPress = (p: RowPress | PrPress, via: PressVia, kind?: PressKind) =>
     pressSending(m, { kind, rowId: pressRowId(p), isUndo: !isPrPress(p) && p.action === 'undo' }, async onStarted => {
       const started = await m.sendUi([{ type: 'press', press: p, by: pressedBy(via) }], via.surface)
@@ -51,7 +51,7 @@ export function paneHandlers(m: Mod): PaneHandlers {
       return pressed !== undefined
     })
   const sendEvent = async (event: UiEvent) => {
-    await m.sendUi([event])
+    await m.sendUi([event], surface)
   }
   /** A typed reply sends a message, and the goal's field sets the goal. */
   const typedKind = (id: string): PressKind | undefined => (id === GOAL_KEYS_ID ? undefined : 'talk')
@@ -86,14 +86,11 @@ export function paneHandlers(m: Mod): PaneHandlers {
     closeField: id => closeField(m, id),
     editDraft: (id, text) => sendEvent({ type: 'edit-draft', id, text }),
     toggleHelp: () => toggleHelp(m),
-    setFold: (fold, isOpen) => sendEvent({ type: 'fold', fold, isOpen }),
-    showEarlier: fold => sendEvent({ type: 'earlier', fold }),
     setStatusFold: (id, isOpen) => sendEvent({ type: 'status-fold', id, isOpen }),
-    showStatusEarlier: id => sendEvent({ type: 'status-earlier', id }),
     runPress: runButtonPress,
     readAgain: () => readAgain(m),
     resume: () => resume(m),
-    showAsk: askId => showAsk(m, askId),
+    showRow: (tab, id) => showRow(m, tab, id),
   }
 }
 

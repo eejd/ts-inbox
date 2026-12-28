@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { isSubjectSeen, LOOK_MIN_MS } from '../../core/domain/status-children'
 import { EMPTY_SESSION_STATUS } from '../../core/domain/status-limits'
 import { NO_HOLDS } from '../../core/view/timing'
+import { TYPED_SAVE_MS } from '../../core/view/typed-words'
 import { createInbox } from '../src/host'
 import {
   call,
@@ -18,6 +19,8 @@ import {
   settle,
   startWorld,
   state,
+  theme,
+  tuiCtx,
   w,
 } from './host-harness'
 
@@ -145,38 +148,6 @@ test('the /inbox command reports the counts, and /inbox demo reports the demo co
   expect(w.notices[1]).not.toBe(w.notices[0])
 })
 
-const theme = {
-  isLight: false,
-  bold: (s: string) => s,
-  inverse: (s: string) => s,
-  underline: (s: string) => s,
-  fg: (_color: string, s: string) => s,
-}
-
-function tuiCtx() {
-  const widgets: { key: string; content: unknown; options: unknown }[] = []
-  const components: any[] = []
-  const renders = { count: 0 }
-  const base = makeCtx() as any
-  const ctx = {
-    ...base,
-    mode: 'tui',
-    setInterval: () => 0,
-    clearTimer: () => {},
-    ui: {
-      ...base.ui,
-      setWidget: (key: string, content: unknown, options: unknown) => widgets.push({ key, content, options }),
-      custom: (factory: any) =>
-        new Promise(resolve => {
-          const tui = { requestRender: () => renders.count++, terminal: { rows: 40 } }
-          Promise.resolve(factory(tui, theme, {}, resolve)).then(component => components.push(component))
-        }),
-    },
-  }
-
-  return { ctx, widgets, components, renders }
-}
-
 const tick = () => new Promise(resolve => setTimeout(resolve, 5))
 const until = async (isReady: () => boolean) => {
   while (isPending(isReady)) await tick()
@@ -221,7 +192,7 @@ test('the band is not drawn without a terminal UI', async () => {
   expect(widgets).toHaveLength(0)
 })
 
-test('/inbox hides the band while the panel shows, draws the session, presses, and brings the band back', async () => {
+test('/inbox hides the band while the panel shows, returns while it is open, draws the session, presses, and brings the band back on its close', async () => {
   createInbox(pi(), deps())
   const { ctx, widgets, components } = tuiCtx()
   await record({ kind: 'task', ask: 'Try the CLI by hand' }, ctx)
@@ -234,9 +205,10 @@ test('/inbox hides the band while the panel shows, draws the session, presses, a
   panel.handleInput('d')
   await until(() => state().ledger.closed.length > 0)
   expect(state().ledger.closed.map((c: { ask: string }) => c.ask)).toEqual(['Try the CLI by hand'])
-  panel.handleInput('\x1b')
   await opened
-  panel.dispose()
+  expect(widgets.at(-1)!.content).toBeUndefined()
+  panel.handleInput('\x1b')
+  await until(() => widgets.at(-1)!.content !== undefined)
   expect(widgets.at(-1)!.content).toBeInstanceOf(Function)
 })
 
@@ -256,7 +228,7 @@ test('/inbox demo draws the shared demo data and sends nothing', async () => {
   panel.dispose()
 })
 
-test('in a Herdr app terminal, /inbox opens the Herdr panel beside the terminal and no omp panel, and opens its own panel when Herdr refuses the split', async () => {
+test('in a Herdr app terminal, /inbox opens the Herdr panel beside the terminal and no omp panel, and opens its own panel when Herdr refuses the split or on /inbox here', async () => {
   const appHome = join(w.dir, 'app')
   mkdirSync(join(appHome, 'mods/inbox'), { recursive: true })
   writeFileSync(join(appHome, 'mods/inbox/main.js'), '')
@@ -295,6 +267,15 @@ test('in a Herdr app terminal, /inbox opens the Herdr panel beside the terminal 
   components[0].handleInput('\x1b')
   await opened
   components[0].dispose()
+
+  w.execCalls = []
+  const openedHere = w.commands.get('inbox').handler('here', ctx)
+  await until(() => components.length > 1)
+  expect(w.execCalls.filter(c => c.command === 'herdr-app')).toEqual([])
+  await until(() => components[1].render(80).join('\n').includes('Nothing needed'))
+  components[1].handleInput('\x1b')
+  await openedHere
+  components[1].dispose()
 })
 
 test('a look starts when the panel shows the Status and ends on another tab or when the panel closes, counts once it lasted five seconds, and each new tab saves the showing the panel started', async () => {
@@ -365,7 +346,7 @@ test('a look counts as seen only the Status subjects the panel reported on scree
   expect(await look(['s2'], () => inbox.closePanel(makeCtx()))).toEqual(['s1', 's2'])
 })
 
-test('every row the agent closes while the panel shows its tab keeps its closed record through more closes than the Closed list keeps, until the panel closes', async () => {
+test('every row the agent closes while the panel shows its tab keeps its closed record through more closes than the ledger keeps, until the panel closes', async () => {
   const inbox = createInbox(pi(), deps())
   for (let n = 0; n < 14; n++) await record({ kind: 'task', ask: `Task ${n}` })
   const ids = state().ledger.items.map((i: { id: string }) => i.id)
@@ -419,7 +400,7 @@ const closePanel = async (opened: Promise<unknown>, panel: any) => {
 }
 
 test('a reply draft survives closing and reopening /inbox, and its row stays held while the panel is closed', async () => {
-  createInbox(pi(), deps())
+  const inbox = createInbox(pi(), deps())
   const { ctx, components } = tuiCtx()
   await record({ kind: 'question', ask: 'Ship it?', options: ['yes', 'no'] }, ctx)
   const first = await openInboxPanel(ctx, components)
@@ -430,6 +411,9 @@ test('a reply draft survives closing and reopening /inbox, and its row stays hel
   await settle()
   expect(state().heldRows).toEqual(state().ledger.items.map((i: { id: string }) => i.id))
 
+  await inbox.openPanel(ctx, w.clock)
+  inbox.closePanel(ctx)
+  await settle()
   const second = await openInboxPanel(ctx, components)
   second.panel.handleInput('t')
   await until(() => second.panel.render(80).join('\n').includes('draft kept'))
@@ -437,6 +421,20 @@ test('a reply draft survives closing and reopening /inbox, and its row stays hel
   expect(lines).toContain('draft kept')
   second.panel.handleInput('\x1b')
   await closePanel(second.opened, second.panel)
+})
+
+test('a reply draft in an open panel is saved a second after an edit, so an omp that is killed loses no more', async () => {
+  createInbox(pi(), deps())
+  const { ctx, components } = tuiCtx()
+  await record({ kind: 'question', ask: 'Ship it?', options: ['yes', 'no'] }, ctx)
+  const { panel } = await openInboxPanel(ctx, components)
+  panel.handleInput('t')
+  for (const ch of 'draft kept') panel.handleInput(ch)
+  await settle()
+  for (const timer of w.timers.filter(t => t.ms === TYPED_SAVE_MS)) timer.fn()
+  await settle()
+  expect(Object.values(state().ui.drafts).map((d: any) => d.text)).toEqual(['draft kept'])
+  panel.dispose()
 })
 
 test('a reply draft in a panel still open when the session shuts down is saved for the next omp', async () => {
@@ -449,6 +447,7 @@ test('a reply draft in a panel still open when the session shuts down is saved f
   await call('session_shutdown', { type: 'session_shutdown' }, ctx)
   panel.dispose()
   await settle()
+  expect(state().shownSince).toBeNull()
   expect(Object.values(state().ui.drafts).map((d: any) => d.text)).toEqual(['draft kept'])
   expect(state().heldRows).toEqual(state().ledger.items.map((i: { id: string }) => i.id))
 })

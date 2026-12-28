@@ -1,6 +1,6 @@
 import type { DemoCopy, Session, Subject } from '../../types'
 import { finishedDelegate } from '../domain/demo-delegates'
-import { demoClosedPrs, demoPrViews } from './demo-prs'
+import { demoPrViews } from './demo-prs'
 import { emptySession } from './session-files'
 
 const MIN = 60_000
@@ -83,16 +83,13 @@ export function demoView(now: number, agent: string): DemoCopy {
       overview: {
         head: { title: 'Pinch to dismiss', description: 'Adding a pinch that dismisses glances' },
         subjects: [
-          subject('s1', 'working', 'Dismiss gesture', 'pinch fades the glance', now - 2 * MIN),
+          subject('s1', 'working', 'Dismiss gesture', 'pinch fades the glance in #31', now - 2 * MIN),
           subject('s2', 'working', 'Glasses pairing', 'needs this Mac paired', now - 12 * MIN),
           subject('s3', 'queued', 'Flick option', 'waits on your pick', now - 12 * MIN, {
             was: 'flick and pinch both',
           }),
           subject('s4', 'done', 'Fade-out', 'dismissed glances fade', now - 25 * MIN),
           subject('s5', 'waits-on-other', 'Glasses trial', 'lenses ship Friday', now - 3 * 60 * MIN),
-          subject('s6', 'done', 'Glance hit test', 'finds the glance you look at', now - 5 * 60 * MIN),
-          subject('s7', 'done', 'Settings toggle', 'pinch can be turned off', now - 6 * 60 * MIN),
-          subject('s8', 'done', 'Haptic tap', 'a tap confirms the pinch', now - 7 * 60 * MIN),
         ],
         children: [
           {
@@ -139,11 +136,10 @@ export function demoView(now: number, agent: string): DemoCopy {
             lastActivityAt: now - 20 * MIN,
             delegateState: null,
           },
-          finishedDelegate(now, 'c6', 'Calibrate the eye tracker', 2, 'PR #31 open'),
-          finishedDelegate(now, 'c7', 'Write the lens notes', 4, 'Notes are in docs/lenses.md'),
-          finishedDelegate(now, 'c8', 'Measure battery drain', 7),
+          finishedDelegate(now, 'c6', 'Calibrate the eye tracker', 20, 'PR #31 open'),
         ],
         askSubjects: { d11: ['s3'], d14: ['s2'], d17: ['s2'] },
+        prSubjects: {},
         nextId: 8,
         nextChildId: 9,
         lastLookAt: now - 30 * MIN,
@@ -208,7 +204,7 @@ export function demoView(now: number, agent: string): DemoCopy {
           },
         ],
         nextMilestoneId: 6,
-        serves: { s1: 'm2', s3: 'm3', s4: 'm1', s5: 'm5', s6: 'm4', s7: 'none', s8: 'none' },
+        serves: { s1: 'm2', s3: 'm3', s4: 'm1', s5: 'm5' },
         goalRefused: null,
         changedAt: null,
         quietCalls: 0,
@@ -394,27 +390,6 @@ export function demoView(now: number, agent: string): DemoCopy {
           },
         },
         {
-          id: 'd24',
-          kind: 'task',
-          ask: 'Charge the glasses before the trial',
-          outcome: 'done',
-          how: 'done',
-          at: now - 8 * MIN,
-          doneNotification: { id: 'demo-charge-done', error: 'the session ended before the agent read it' },
-          item: {
-            id: 'd24',
-            kind: 'task',
-            label: null,
-            from: 'record',
-            ask: 'Charge the glasses before the trial',
-            options: [],
-            rec: null,
-            helps: [],
-            turn: 14,
-            at: now - 10 * MIN,
-          },
-        },
-        {
           id: 'd10',
           kind: 'question',
           ask: 'Fade a glance when you look away?',
@@ -490,13 +465,13 @@ export function demoView(now: number, agent: string): DemoCopy {
       prOrder: null,
       nextId: 25,
       turn: 14,
+      personTurns: [],
       batchTurn: 14,
       updates: 14,
     },
     stop: null,
     prViews: demoPrViews(now),
     lastActions: {
-      ...demoClosedPrs(now),
       d18: {
         kind: 'handoff',
         action: 'step-0',

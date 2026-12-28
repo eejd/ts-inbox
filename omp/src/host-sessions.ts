@@ -22,13 +22,12 @@ import { localStateFolder } from '../../core/remote/local-provider'
 import type { Run } from '../../core/domain/gh'
 import { publishedSession, unpublishSession } from '../../core/remote/herdr-app'
 import { endTurn, turnEnded } from '../../core/runtime/session-turns'
-import { forkedFrom, hasLedger, isUnseen, statusChanged } from '../../core/runtime/session-status'
+import { forkedFrom, hasLedger, isUnseen, needsCatchUp, statusChanged } from '../../core/runtime/session-status'
 import { sessionView } from '../../core/view/session-view'
 import { delegatesSettled } from '../../core/domain/children'
 import {
   askOverConversation,
   NO_CONVERSATION_SCROLL,
-  orderedKeys,
   reconcileUpdateStatus,
   runUpdates,
 } from '../../core/runtime/session-host'
@@ -38,11 +37,11 @@ import { wakeAfterSettle } from '../../core/runtime/host-press'
 import { nodeStatusRecords } from '../../node-host/status-record-files'
 import { screenTabOf } from '../../core/view/tabs'
 import { version } from '../package.json'
-import { openTarget } from './commands'
-import { exclusiveRun, pruneSessions, readState, updateState, viewerLeases } from './state'
+import { openTarget } from '../../core/domain/open-targets'
+import { exclusiveRun, pruneSessions, readState, statusCallsInOrder, updateState, viewerLeases } from './state'
 import type { OmpState } from './state'
 import { OMP } from './texts'
-import { sessionIdOf } from './host-context'
+import { sessionIdOf, sessionOwner } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
 import { conversationOf } from './omp-messages'
 import { askChanges, awaitingVerdict, offerAnswers } from './ask-changes'
@@ -72,7 +71,7 @@ export function ompDelegateReader(
 export function sessionCalls(context: HostContext) {
   const { deps, dir, openPanels, prepared, prFetches, listeners, reportToHerdr, run, memory, sendToAgent, askFor } =
     context
-  if (deps.stateFolder) deps.background(sweepLocalState(summaryFiles(context.logHerdr), deps.stateFolder, deps.now()))
+  let swept = false
   const asksBelow = asksBelowReads(deps.herdrTarget, run, summaryFiles(context.logHerdr), deps.stateFolder ?? null)
 
   function panelScreenTab(id: string): ScreenTab | null {
@@ -264,22 +263,18 @@ export function sessionCalls(context: HostContext) {
     return isTaken
   }
 
-  /** The sessions whose results calls run one after another. They hold no lock, so a ledger call never waits for one. */
-  const resultsOrder = orderedKeys()
+  /** Waits for the verdicts on the answers a message carries. Returns why it must not go, or null. */
+  async function refusal(id: string, s: OmpState, deliveryId: string): Promise<string | null> {
+    const verdicts = offerAnswers(id, s, deliveryId, context.announceAnswer)
+    if (verdicts.length === 0) return null
+    await change(id, saved => awaitingVerdict(saved, deliveryId))
 
-  /** Waits for the verdicts on a message's answers. Returns why it must not go, or null. */
-  async function refusal(ctx: OmpContext, id: string, deliveryId: string, verdicts: Promise<string | null>[]) {
-    await change(id, s => awaitingVerdict(s, deliveryId))
-    const why = (await Promise.all(verdicts)).find(v => v !== null)
-    if (why) return why
-    // The conversation may have been left or cleared meanwhile, and the answer is not for the one there now.
-    const isWaiting = (await readState(dir, id)).sent.some(x => x.deliveryId === deliveryId)
-
-    return isWaiting && sessionIdOf(ctx) === id ? null : 'the conversation that asked has ended'
+    return (await Promise.all(verdicts)).find(why => why !== null) ?? null
   }
 
   function hostFor(ctx: OmpContext): SessionHost<OmpState> & { viewers: ViewerStore } {
-    const id = sessionIdOf(ctx)
+    const { id, isCurrent } = sessionOwner(ctx, memory)
+    const cwd = ctx.cwd
 
     return {
       now: deps.now,
@@ -291,9 +286,12 @@ export function sessionCalls(context: HostContext) {
       exclusive: fn => exclusiveRun(dir, id, fn),
       ask: askFor(ctx, id),
       deliver: async (s, text, deliveryId) => {
-        const verdicts = offerAnswers(id, s, deliveryId, context.announceAnswer)
-        const why =
-          (verdicts.length > 0 ? await refusal(ctx, id, deliveryId, verdicts) : null) ?? (await sendToAgent(ctx, text))
+        const changed = { state: 'rejected' as const, reason: 'the conversation changed first' }
+        if (!isCurrent()) return changed
+        const refused = await refusal(id, s, deliveryId)
+        // The verdict can take seconds, and the person can leave or clear the conversation meanwhile.
+        if (refused === null && !isCurrent()) return changed
+        const why = refused ?? (await sendToAgent(ctx, text))
 
         return why === null ? { state: 'accepted', queuedId: null } : { state: 'rejected', reason: why }
       },
@@ -302,11 +300,20 @@ export function sessionCalls(context: HostContext) {
           ? NO_CONVERSATION_SCROLL
           : effect.kind === 'copy'
             ? deps.copy(effect.text)
-            : openTarget(run, effect.target, ctx.cwd, deps.home),
+            : openTarget(run, effect.target, cwd, deps.home),
       refreshPrsIfDue: async () => fetchPrsWhenDue(ctx, true),
       checkDelegatesIfDue: async () => checkDelegatesWhenDue(ctx),
-      refreshPrs: () => prFetches.fetchNow(id, () => fetchPrs(hostFor(ctx), true, true), true),
-      fetchPrsInBackground: () => fetchPrsNow(ctx),
+      refreshPrs: () =>
+        prFetches.fetchNow(
+          id,
+          async () => {
+            if (isCurrent()) await fetchPrs(hostFor(ctx), true, true)
+          },
+          true,
+        ),
+      fetchPrsInBackground: () => {
+        if (isCurrent()) fetchPrsNow(ctx)
+      },
       gh: {
         shared: {
           read: async () => memory.prShared,
@@ -316,7 +323,7 @@ export function sessionCalls(context: HostContext) {
         },
         find: gh.find,
         forget: gh.forget,
-        run: (_s, bin, onUnstartable) => ghIn(run, bin, ctx.cwd, onUnstartable),
+        run: (_s, bin, onUnstartable) => ghIn(run, bin, cwd, onUnstartable),
         noteMissing: isMissing => {
           memory.isGhMissing = isMissing
         },
@@ -340,27 +347,32 @@ export function sessionCalls(context: HostContext) {
   }
 
   /** The host for an update, which catches up over the branch's conversation when the ledger may have missed turns. */
-  function updateHostFor(ctx: OmpContext): UpdateHost<OmpState> {
+  function updateHostFor(ctx: OmpContext, unseenBranch?: string): UpdateHost<OmpState> {
     const host = hostFor(ctx)
-    const id = sessionIdOf(ctx)
+    const { id, isCurrent } = sessionOwner(ctx, memory)
 
     return {
       ...host,
       names: OMP,
-      inOrder: fn => resultsOrder.run(id, fn),
+      inOrder: fn => statusCallsInOrder(dir, id, fn),
       delegate: () => context.delegate(id).then(delegateOf),
       asksBelow,
       background: results => deps.background(results),
       ...(deps.isNextBuild ? { records: nodeStatusRecords('omp', dir, id) } : {}),
       ...withSessionPreviews(id),
-      catchUp: s =>
-        askOverConversation(
+      catchUp: (s, canAsk) => {
+        const initial = s.presence.turnsStarted === 0 ? unseenBranch : undefined
+        if (initial === undefined && !isCurrent()) return Promise.resolve({ kind: 'deferred' as const })
+        const conversation = initial ?? conversationText(ctx)
+        return askOverConversation(
           host,
           OMP,
           s,
           screenText(OMP, openPanels.has(id), panelScreenTab(id)),
-          conversationText(ctx),
-        ),
+          conversation,
+          canAsk,
+        )
+      },
     }
   }
 
@@ -368,16 +380,22 @@ export function sessionCalls(context: HostContext) {
    * A session that holds turns the inbox never saw, as when it is resumed or forked, or the extension was turned on
    * in it, is marked `behind`, and its first update catches up over the branch.
    */
-  async function catchUpUnseen(ctx: OmpContext): Promise<void> {
-    if (conversationText(ctx) === '') return
-    let isMarked = false
-    await change(sessionIdOf(ctx), s => {
-      if (!isUnseen(s)) return s
-      isMarked = true
+  async function catchUpOnStart(ctx: OmpContext): Promise<void> {
+    const { id, isCurrent } = sessionOwner(ctx, memory)
+    let branch: string | undefined
+    const saved = await change(id, s => {
+      if (!isUnseen(s) || !isCurrent()) return s
+      branch = conversationText(ctx)
+      if (!branch) return s
 
       return { ...s, presence: { ...s.presence, ledgerState: 'behind' } }
     })
-    if (isMarked) await runUpdates(updateHostFor(ctx))
+    const hasPendingCatchUp = saved.pending.length > 0 && needsCatchUp(saved)
+    if (!isCurrent() || !(branch || hasPendingCatchUp)) return
+    await runUpdates({
+      ...updateHostFor(ctx, branch),
+      exclusive: fn => exclusiveRun(dir, id, fn, 'wait'),
+    })
   }
 
   /**
@@ -386,12 +404,13 @@ export function sessionCalls(context: HostContext) {
    * A parent with no saved ledger leaves the fork to catch up over its branch.
    */
   async function continueFork(ctx: OmpContext, parentFile: string | undefined): Promise<void> {
+    const { id, isCurrent } = sessionOwner(ctx, memory)
     const parentId = parentFile === undefined ? null : sessionIdInFile(parentFile)
-    if (parentId === null || parentId === sessionIdOf(ctx)) return
+    if (parentId === null || parentId === id) return
     const parent = await readState(dir, parentId).catch(() => null)
     if (parent === null || !hasLedger(parent)) return
     // The parent's questions are already known by the parent's session, and stay its own.
-    await change(sessionIdOf(ctx), s => forkedFrom(s, parent), false)
+    await change(id, s => (isCurrent() ? forkedFrom(s, parent) : s), false)
   }
 
   /** Runs once for each session in this process: clears an update flag a crashed process left, and prunes old sessions. */
@@ -399,6 +418,10 @@ export function sessionCalls(context: HostContext) {
     const id = sessionIdOf(ctx)
     if (prepared.has(id)) return
     prepared.add(id)
+    if (!swept && deps.stateFolder) {
+      swept = true
+      deps.background(sweepLocalState(summaryFiles(context.logHerdr), deps.stateFolder, deps.now()))
+    }
     deps.background(reconcileUpdateStatus(hostFor(ctx)))
     deps.background(pruneSessions(dir, id))
   }
@@ -417,7 +440,8 @@ export function sessionCalls(context: HostContext) {
   }
 
   function fetchPrsNow(ctx: OmpContext): void {
-    deps.background(prFetches.fetchNow(sessionIdOf(ctx), () => fetchPrs(hostFor(ctx), true)))
+    const host = hostFor(ctx)
+    deps.background(prFetches.fetchNow(sessionIdOf(ctx), () => fetchPrs(host, true)))
   }
 
   function fetchPrsWhenDue(ctx: OmpContext, isTabShown: boolean): void {
@@ -433,8 +457,14 @@ export function sessionCalls(context: HostContext) {
     )
   }
 
-  function wakeLater(ctx: OmpContext): void {
-    ctx.setTimeout(() => deps.background(wakeAfterSettle(hostFor(ctx))), deps.settleWindowMs + WAKE_MARGIN_MS)
+  function wakeLater(ctx: OmpContext, owner = sessionOwner(ctx, memory)): void {
+    if (!owner.isCurrent()) return
+    const timer = ctx.setTimeout(() => {
+      owner.signal.removeEventListener('abort', stop)
+      if (owner.isCurrent()) deps.background(wakeAfterSettle(hostFor(ctx)))
+    }, deps.settleWindowMs + WAKE_MARGIN_MS)
+    const stop = () => ctx.clearTimer?.(timer)
+    owner.signal.addEventListener('abort', stop, { once: true })
   }
 
   const previews = deps.previewPages?.(context.logHerdr)
@@ -462,7 +492,7 @@ export function sessionCalls(context: HostContext) {
     reportEnded,
     prepare,
     continueFork,
-    catchUpUnseen,
+    catchUpOnStart,
     fetchPrsNow,
     fetchPrsWhenDue,
     checkDelegatesWhenDue,

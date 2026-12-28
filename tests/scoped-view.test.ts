@@ -344,6 +344,7 @@ describe('scoped-view', () => {
           subjects: [],
           children: [],
           askSubjects: { i1: ['m1'] },
+          prSubjects: {},
           nextId: 1,
           nextChildId: 1,
           goal: {
@@ -396,6 +397,7 @@ describe('scoped-view', () => {
       },
     }
     const v = sessionView(s, now, 5_000, NO_HOLDS)
+    s.presence.lastReplyAt = now - 600_000
     const sum = sessionSummaryOf({
       sessionKey: 'herdr:local:s1',
       sessionId: 's1',
@@ -412,6 +414,8 @@ describe('scoped-view', () => {
       remoteActions: ['resume'],
     })
     expect(sum.asks.map(a => a.kind)).toEqual(['permission', 'question'])
+    expect(sum.asks[0]?.at).toBe(0)
+    expect(sum.asks[0]?.context).toBe("Allow or deny it in Claude's dialog.")
     expect(sum.asks[1]?.holdsUp).toEqual(['Ship API'])
   })
 

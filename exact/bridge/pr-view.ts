@@ -1,4 +1,4 @@
-import { prNumberText } from '../../core/domain/forge'
+import { prNumberText, prPageOf } from '../../core/domain/forge'
 import { pendingResult } from '../../core/view/pressed'
 import { openPrViews } from '../../core/view/pr-views'
 import { latestUndo, steppedIndex } from '../../core/view/action-plan'
@@ -20,6 +20,7 @@ import {
   checkRowText,
   threadSentIn,
   ghNoticeOf,
+  prRefreshFailedText,
   prSyncOf,
   shownReadiness,
   PR_GROUP_TITLES,
@@ -28,10 +29,17 @@ import {
   PR_QUOTE_CHARS,
 } from '../../core/view/pr-rows'
 import { readiness, commentParts, readableComment, threadWhere } from '../../core/domain/prs'
-import { otherPrsStart, OTHER_PRS_TEXT } from '../../core/view/pr-order'
-import { feedbackOf, feedbackText, hasAge, isFailure } from '../../core/view/feedback'
-import { settledLabel } from '../../core/view/rows'
-import { ago, clipLabel } from '../../core/domain/text'
+import { otherPrsStart, OTHER_PRS_TEXT, rankAgainPlan } from '../../core/view/pr-order'
+import {
+  feedbackOf,
+  feedbackText,
+  hasAge,
+  isFailure,
+  prStoppedWarningOf,
+  stoppedWarningOf,
+} from '../../core/view/feedback'
+import { settledLabel, shortAgo, type OutsideSession } from '../../core/view/rows'
+import { clipLabel } from '../../core/domain/text'
 import { parseInline } from '../../core/view/inline'
 import { emptyTab } from '../../core/view/empty-tab'
 import type { SessionView } from '../../core/view/session-view'
@@ -72,7 +80,9 @@ export function projectPrs(
     allowed: Map<string, AllowedAction>
     actions: readonly string[]
   },
+  isSendHeld = false,
 ) {
+  const outside: OutsideSession | null = isSendHeld ? { isSendHeld: true } : null
   const controls = (actions: PrAction[], effect: Effect | null = null): Line['controls'] =>
     actions.map(a => {
       const row = pressRowId(a.press)
@@ -122,6 +132,8 @@ export function projectPrs(
     number: '',
     isFirstBlock: false,
     detail: '',
+    unlisted: '',
+    age: '',
     quote: [],
     reply: [],
     mark: '',
@@ -137,7 +149,7 @@ export function projectPrs(
   const feedback = (id: string, shown = true): Pick<Line, 'feedback' | 'failed'> => {
     const value = shown ? feedbackOf(id, view.lastActions[id], undefined, view.turns, now) : null
     return {
-      feedback: value ? feedbackText(value, 'codex') + (hasAge(value) ? ` · ${ago(now - value.at)}` : '') : '',
+      feedback: value ? feedbackText(value, 'codex') + (hasAge(value) ? ` · ${shortAgo(now - value.at)}` : '') : '',
       failed: isFailure(value),
     }
   }
@@ -155,34 +167,46 @@ export function projectPrs(
       }),
     )
   if (view.prs.clear.length) rows.push(line('pr:finished', '', { controls: controls(view.prs.clear) }))
-  if (view.prs.order)
+  if (view.prs.order) {
+    const orderPlan = view.prs.order.changed ? rankAgainPlan(view.prs.order.changed.actions, presses, outside) : null
+    const orderFeedback = feedback('pr:order', !!view.prs.order.changed?.showsPress)
+    const orderWarning = orderPlan
+      ? prStoppedWarningOf(isSendHeld, orderPlan.actions, orderFeedback.feedback || null)
+      : null
     rows.push(
       line('pr:order', view.prs.order.title, {
         kind: 'heading',
         detail: [view.prs.order.why, view.prs.order.changed?.text].filter(Boolean).join(' · '),
-        controls: controls(view.prs.order.changed?.actions ?? []),
-        ...feedback('pr:order', !!view.prs.order.changed?.showsPress),
+        openDetail: orderWarning ?? '',
+        controls: controls(orderPlan?.actions ?? []),
+        ...orderFeedback,
       }),
     )
+  }
   const other = otherPrsStart(view.prs.drawn)
   const sent = threadSentIn(view.lastActions)
   for (const drawn of view.prs.drawn) {
     const { pr, state } = drawn
     if (drawn === other) rows.push(line('other-prs', OTHER_PRS_TEXT, { kind: 'heading' }))
     const sync = prSyncOf(view.sync, pr.ref)
-    const ready = shownReadiness(pr, sync, sent, agent) ?? readiness(pr, sent, agent)
+    const shown = shownReadiness(pr, sync, sent, agent)
+    const ready = shown ?? readiness(pr, sent, agent)
     const settled = state.is !== 'open'
+    const blockPlan = settled ? null : prBlockActions(pr, sent, view.prs.branchRef, presses, sync, outside)
+    const blockFeedback = feedback(prMarkId(pr.ref), isBlockPressShown(pr, view.lastActions))
+    const blockWarning = blockPlan
+      ? prStoppedWarningOf(isSendHeld, blockPlan.actions, blockFeedback.feedback || null)
+      : null
     rows.push(
       line(prMarkId(pr.ref), pr.title, {
         kind: 'block',
         number: prNumberText(pr.ref, pr.number),
         isFirstBlock: drawn === view.prs.drawn[0],
         latestUndo: undo?.ref === pr.ref,
-        href: safeLink(pr.url),
+        href: prPageOf(pr.url, pr.ref, ['https:']),
         color: toneColor(PR_TONES[ready.status]),
-        detail: settled
-          ? settledLabel(state.label, state.delivery, state.reply)
-          : (shownReadiness(pr, sync, sent, agent)?.text ?? ''),
+        detail: settled ? settledLabel(state) : (shown?.head ?? ''),
+        unlisted: settled ? '' : (shown?.unlisted.join(' · ') ?? ''),
         controls: settled
           ? state.offersUndo
             ? controls([
@@ -195,20 +219,25 @@ export function projectPrs(
                 },
               ])
             : []
-          : controls(prBlockActions(pr, sent, view.prs.branchRef, presses, sync).actions, prPageEffect(pr)),
-        ...feedback(prMarkId(pr.ref), isBlockPressShown(pr, view.lastActions)),
+          : controls(blockPlan?.actions ?? [], prPageEffect(pr)),
+        openDetail: blockWarning ?? '',
+        ...blockFeedback,
       }),
     )
-    if (pr.error) rows.push(line(`${pr.ref}-error`, `Last refresh failed: ${pr.error}`, { failed: true }))
+    if (pr.error) rows.push(line(`${pr.ref}-error`, prRefreshFailedText(pr.error), { failed: true }))
     const grouped = prBlockRows(pr, settled, {
       thread: t => {
-        const text = threadRowText(pr, t, view.lastActions)
+        const text = threadRowText(pr, t, view.lastActions, now)
+        const plan = threadActions(pr, t, presses, outside)
+        const fb = feedback(prThreadId(pr, t))
+        const warning = stoppedWarningOf(isSendHeld, plan.actions, fb.feedback || null)
         return line(prThreadId(pr, t), text.title, {
           kind: 'thread',
           detail: [text.meta, text.fold?.note].filter(Boolean).join(' · '),
+          age: t.at === null ? '' : shortAgo(now - t.at),
           folded: !!text.fold,
           quote: parts(clipLabel(commentParts(t.body).rest, PR_QUOTE_CHARS)),
-          openDetail: `${threadWhere(t)} · @${t.author}`,
+          openDetail: [`${threadWhere(t)} · @${t.author}`, warning].filter(Boolean).join('\n'),
           reply: parts(
             t.reply ? `**@${t.reply.author}:** ${clipLabel(readableComment(t.reply.body), PR_QUOTE_CHARS)}` : '',
           ),
@@ -216,23 +245,27 @@ export function projectPrs(
           color: toneColor(text.mark.tone),
           running: text.mark.isRunning,
           href: effectLink(commentEffect(pr, t)),
-          controls: controls(threadActions(pr, t, presses).actions, commentEffect(pr, t)),
-          ...feedback(prThreadId(pr, t)),
+          controls: controls(plan.actions, commentEffect(pr, t)),
+          ...fb,
         })
       },
       check: c => {
-        const text = checkRowText(pr, c)
+        const plan = checkActions(pr, c, presses, outside)
+        const text = checkRowText(pr, c, plan.actions)
+        const fb = feedback(prCheckId(pr, c))
+        const warning = stoppedWarningOf(isSendHeld, plan.actions, fb.feedback || null)
         return line(prCheckId(pr, c), [text.lead, text.title].filter(Boolean).join(' · '), {
           kind: 'check',
-          openDetail: text.meta,
+          openDetail: [text.meta, warning].filter(Boolean).join('\n'),
           detail: [text.meta, text.fold?.note].filter(Boolean).join(' · '),
+          age: c.finishedAt === undefined ? '' : shortAgo(now - c.finishedAt),
           folded: !!text.fold,
           mark: text.mark.text,
           color: toneColor(text.mark.tone),
           running: text.mark.isRunning,
           href: effectLink(logEffect(pr, c)),
-          controls: controls(checkActions(pr, c, presses).actions, logEffect(pr, c)),
-          ...feedback(prCheckId(pr, c)),
+          controls: controls(plan.actions, logEffect(pr, c)),
+          ...fb,
         })
       },
     })
@@ -244,10 +277,18 @@ export function projectPrs(
   if (view.prs.olderText) rows.push(line('older-prs', view.prs.olderText))
   const waiting = new Map(prRowWaits(openPrViews(view.prs.drawn), view.lastActions).map(row => [row.id, row.isWaiting]))
   const selectable = rows.filter(row => row.kind === 'thread' || row.kind === 'check')
-  for (const [index, row] of selectable.entries()) {
-    row.waiting = waiting.get(row.id) ?? false
-    row.next = selectable[steppedIndex(index, 1, selectable.length)]!.id
-    row.previous = selectable[steppedIndex(index, -1, selectable.length)]!.id
+  const steppedId = (at: number, by: 1 | -1) => selectable[steppedIndex(at, by, selectable.length)]?.id ?? ''
+  let rowsAbove = 0
+  for (const row of rows) {
+    if (selectable[rowsAbove] === row) {
+      row.waiting = waiting.get(row.id) ?? false
+      row.next = steppedId(rowsAbove, 1)
+      row.previous = steppedId(rowsAbove, -1)
+      rowsAbove += 1
+    } else if (row.kind === 'block') {
+      row.next = steppedId(rowsAbove - 1, 1)
+      row.previous = steppedId(rowsAbove, -1)
+    }
   }
   const empty = emptyTab(view, {
     tab: 'prs',
@@ -259,6 +300,7 @@ export function projectPrs(
   return {
     prLines: rows,
     prNotice: notice?.text ?? '',
+    prNoticeTone: notice ? 'warning' : '',
     prEmptyTitle: empty?.title ?? '',
     prEmptyHint: empty?.hint ?? '',
   }

@@ -1,66 +1,27 @@
 import { mock } from 'bun:test'
 
 import { SESSION_LABEL } from '../../core/remote/herdr-labels'
+import type { ReadSession } from '../../core/remote/herdr-read'
 import type { UiEvent } from '../../core/view/ui-controller-types'
 import type { Session } from '../../types'
-import { hostFactsOf } from '../src/controller'
+import { hearStored } from '../src/entry-reads'
+import { SessionStore } from '../src/session-store'
+import { REMOTE_APP_HOME } from '../src/machine'
 import { demoEnvelopeText } from './fixtures'
 import { HostTasks } from './host-tasks'
+import { checkMotionIds, type MotionIds } from './motion-ids'
+import type { Handler, Painted, SpringConfig } from './painted'
+import { StandInScroll } from './scroll-stand-in'
+import { type NestedViewClass, StandInEntity } from './stand-in-entity'
+import { SizeReports } from './size-reports'
+import { SIDES } from './stand-in-sides'
+import { newBox, styleBox } from './stand-in-box'
+import { askForPage } from './whole-work'
 
-type Handler = (event: unknown, cx: StandInContext) => void
+export type { Painted } from './painted'
+export { StandInScroll } from './scroll-stand-in'
 
-export type Painted = {
-  id: string | null
-  label: string | null
-  isDisabled: boolean
-  hasHover: boolean
-  click: Handler | null
-  keyDown: Handler | null
-  /** What a pointer moving or a wheel scrolling over the node runs. */
-  pointer: Handler | null
-  wheel: Handler | null
-  field: StandInField | null
-  parent: Painted | null
-  kids: Painted[]
-  flow: 'row' | 'column'
-  text: string | null
-  style: Partial<
-    Record<Side | 'h' | 'maxH' | 'maxW' | 'minW' | 'w' | 'gap' | 'line' | 'top' | 'bottom' | 'left', number>
-  > & {
-    isGrowing?: boolean
-    opacity?: number
-    isTruncated?: boolean
-    isBaseline?: boolean
-    isSemibold?: boolean
-    isAbsolute?: boolean
-    isClipped?: boolean
-    isFilled?: boolean
-    isCentered?: boolean
-    isWrapping?: boolean
-  }
-  springs: Set<string>
-  transitions: Map<string, number>
-  delays: Map<string, number>
-  easeIns: Set<string>
-  onSize: ((size: { width: number; height: number }, cx: unknown) => void) | null
-  scroll: StandInScroll | null
-}
-
-type Side = 'pt' | 'pb' | 'pl' | 'pr' | 'mt' | 'mb' | 'ml'
-const SIDES: Record<string, Side[]> = {
-  pt: ['pt'],
-  pb: ['pb'],
-  py: ['pt', 'pb'],
-  pl: ['pl'],
-  pr: ['pr'],
-  px: ['pl', 'pr'],
-  p: ['pt', 'pb', 'pl', 'pr'],
-  mt: ['mt'],
-  mb: ['mb'],
-  my: ['mt', 'mb'],
-  ml: ['ml'],
-  mx: ['ml'],
-}
+type ReadFile = Extract<ReadSession, { is: 'read' }>
 
 let isRendering = false
 const refuseWhileRendering = () => {
@@ -75,7 +36,7 @@ const rendered = <T>(draw: () => T): T => {
   }
 }
 
-class StandInField {
+export class StandInField {
   text: string
   handlers = new Map<string, (event: unknown, cx: unknown) => void>()
   constructor(options?: { value?: string }) {
@@ -88,6 +49,7 @@ class StandInField {
   focus() {
     refuseWhileRendering()
     keys = this
+    this.handlers.get('focus')?.(undefined, standInContext())
   }
   release() {
     if (keys === this) keys = null
@@ -99,6 +61,7 @@ class StandInField {
   set_value(text: string) {
     this.text = text
   }
+  set_selected_range(_range: { start: number; end: number }) {}
   set_auto_grow(_least: number, _most: number) {}
   submit(keys: { shift?: boolean } = {}) {
     this.handlers.get('submit')?.(keys, standInContext())
@@ -109,42 +72,22 @@ class StandInField {
   }
 }
 
-export class StandInScroll {
-  scrolledTo: number[] = []
-  y = 0
-  viewport = 0
-  content = 0
-  offset() {
-    return { x: 0, y: this.y }
-  }
-  viewport_size() {
-    return { width: 0, height: this.viewport }
-  }
-  content_size() {
-    return { width: 0, height: Math.max(this.content, this.viewport) }
-  }
-  scroll_to_item(index: number) {
-    this.scrolledTo.push(index)
-    if (index === 0) this.y = 0
-  }
-  release() {
-    return true
-  }
-}
-
 let keys: 'panel' | StandInField | null = null
 let zoom = 1
 export const setZoom = (to: number) => {
   zoom = to
 }
 let focusedTerminal = 't1'
-export const focusTerminal = (address: string) => {
+let focusedTab = 'tab1'
+export const focusTerminal = (address: string, tab = 'tab1') => {
   focusedTerminal = address
+  focusedTab = tab
 }
 
 type ExtraTerminal = {
   address: string
   parent?: string | null
+  cwd?: string
   labels: Record<string, string>
   program: { name: string; shell: boolean }
   state?: string
@@ -163,20 +106,25 @@ const firstPanes = (): StandInPane[] => [
 export const copyPlace = {
   props: { pane: 'p-inbox' } as unknown,
   panes: firstPanes(),
+  paneless: [] as string[],
+  agentLabels: {} as Record<string, string>,
   shellLabels: {} as Record<string, string>,
   shared: new Map<string, unknown>(),
   agentTitle: null as string | null,
   agentSession: 's1',
   isReadHeld: false,
+  isZoomed: false,
 }
 export const typeIn = (state: unknown, text: string) => (state as StandInField).typeIn(text)
 export const fieldOf = (value: string): StandInField => new StandInField({ value })
 export const keysHolder = () => keys
 export const giveKeysElsewhere = () => {
+  const was = keys
   keys = null
+  if (was instanceof StandInField) was.handlers.get('blur')?.(undefined, standInContext())
 }
 
-type StandInContext = ReturnType<typeof standInContext>
+export type StandInContext = ReturnType<typeof standInContext>
 
 let tasks = new HostTasks()
 export const hostTasks = () => tasks
@@ -185,7 +133,8 @@ function standInContext() {
   const cx = {
     notifies: 0,
     isStopped: false,
-    notify() {
+    notify(view?: StandInEntity<Painted>) {
+      view?.changed()
       cx.notifies += 1
     },
     stop_propagation() {
@@ -194,14 +143,22 @@ function standInContext() {
     focus_handle: () => ({
       focus() {
         refuseWhileRendering()
+        giveKeysElsewhere()
         keys = 'panel'
       },
       is_focused: () => keys === 'panel',
     }),
     spawn: (run: (cx: unknown) => unknown) => tasks.spawn(cx, run),
     sleep: (ms?: number) => tasks.sleep(ms),
-    timer: { every: () => tasks.every(), after: (ms: number, fn: (cx: unknown) => void) => tasks.after(cx, ms, fn) },
+    timer: {
+      every: (ms: number, fn: (cx: unknown) => void) => tasks.every(cx, ms, fn),
+      after: (ms: number, fn: (cx: unknown) => void) => tasks.after(cx, ms, fn),
+    },
     write_to_clipboard() {},
+    new: (View: NestedViewClass, props: unknown) => {
+      if (isRendering) throw new Error('cx.new cannot run during render or layout')
+      return new StandInEntity<Painted>(View, props)
+    },
   }
 
   return cx
@@ -216,17 +173,22 @@ function element(field: StandInField | null = null, flow: Painted['flow'] = 'col
     label: null,
     isDisabled: false,
     hasHover: false,
+    hovered: null,
     click: null,
+    mouseDown: null,
     keyDown: null,
     pointer: null,
     wheel: null,
+    windowPointer: null,
+    windowPress: null,
     field,
     parent: null,
     kids: [],
     flow,
     text: null,
     style: {},
-    springs: new Set(),
+    box: newBox(),
+    springs: new Map(),
     transitions: new Map(),
     delays: new Map(),
     easeIns: new Set(),
@@ -253,17 +215,23 @@ function element(field: StandInField | null = null, flow: Painted['flow'] = 'col
           if (node.parent !== null) throw new Error(SINGLE_USE)
           const [first, second] = args
           if (key === 'when') return first ? (second as (e: unknown) => unknown)(proxy) : proxy
+          styleBox(node.box, key, first)
           if (key === 'child') adopt(first)
-          if (key === 'children') (first as unknown[]).forEach(adopt)
+          if (key === 'children')
+            for (const kid of first as unknown[]) adopt(typeof kid === 'string' ? textEl(kid) : kid)
           if (key === 'id') node.id = String(first)
           if (key === 'track_scroll') node.scroll = first as StandInScroll
           if (key === 'accessibility_label') node.label = String(first)
           if (key === 'disabled') node.isDisabled = Boolean(first)
           if (key === 'hover') node.hasHover = true
+          if (key === 'on_hover') node.hovered = first as Painted['hovered']
           if (key === 'on_click') node.click = first as Handler
+          if (key === 'on_mouse_down') node.mouseDown = second as Handler
           if (key === 'on_key_down') node.keyDown = first as Handler
           if (key === 'on_mouse_move') node.pointer = first as Handler
           if (key === 'on_scroll_wheel') node.wheel = first as Handler
+          if (key === 'on_window_mouse_move') node.windowPointer = first as Handler
+          if (key === 'on_mouse_down_out') node.windowPress = first as Handler
           for (const side of SIDES[key] ?? []) node.style[side] = first as number
           if (key === 'h' || key === 'w' || key === 'gap' || key === 'top' || key === 'bottom' || key === 'left')
             node.style[key] = first as number
@@ -281,7 +249,7 @@ function element(field: StandInField | null = null, flow: Painted['flow'] = 'col
           if (key === 'bg') node.style.isFilled = true
           if (key === 'justify_center') node.style.isCentered = true
           if (key === 'flex_wrap') node.style.isWrapping = true
-          if (key === 'spring') node.springs.add(String(first))
+          if (key === 'spring') node.springs.set(String(first), second as SpringConfig)
           if (key === 'transition') node.transitions.set(String(first), (second as { duration: number }).duration)
           if (key === 'transition') node.delays.set(String(first), (second as { delay?: number }).delay ?? 0)
           if (key === 'transition' && (second as { easing?: string }).easing === 'ease-in')
@@ -299,8 +267,12 @@ function element(field: StandInField | null = null, flow: Painted['flow'] = 'col
   return proxy
 }
 
-const nodeOf = (e: unknown): Painted | null =>
-  typeof e === 'object' && e !== null && NODE in e ? (e as Record<typeof NODE, Painted>)[NODE] : null
+const textEl = (text: string) => (element() as { child: (kid: string) => unknown }).child(text)
+
+const nodeOf = (e: unknown): Painted | null => {
+  if (e instanceof StandInEntity) return e.drawn(nodeOf)
+  return typeof e === 'object' && e !== null && NODE in e ? (e as Record<typeof NODE, Painted>)[NODE] : null
+}
 
 export const columnOf = (kids: unknown[], lineHeight: string): Painted =>
   nodeOf(
@@ -311,84 +283,13 @@ export const columnOf = (kids: unknown[], lineHeight: string): Painted =>
 
 export const allOf = (root: Painted): Painted[] => [root, ...root.kids.flatMap(allOf)]
 
-type Size = { width: number; height: number }
-
-type SizeReport = { node: Painted; size: Size }
-
-export class SizeReports {
-  private last = new Map<string, Size>()
-  private waiting: (SizeReport & { at: number })[] = []
-
-  constructor(private lagMs = 0) {}
-
-  report(sizes: SizeReport[], drawn: Painted[], cx: unknown, now = 0) {
-    this.waiting.push(...sizes.map(s => ({ ...s, at: now + this.lagMs })))
-    const due = this.waiting.filter(r => r.at <= now)
-    this.waiting = this.waiting.filter(r => r.at > now)
-    const drawnIds = new Set(drawn.flatMap(n => (n.id === null ? [] : [n.id])))
-    for (const id of this.last.keys()) if (!drawnIds.has(id)) this.last.delete(id)
-    for (const { node, size } of due) {
-      const was = node.id === null ? undefined : this.last.get(node.id)
-      if (was?.width === size.width && was?.height === size.height) continue
-      if (node.id !== null) this.last.set(node.id, size)
-      node.onSize?.(size, cx as never)
-    }
-  }
-}
-
-const motionOf = (n: Painted): string[] => [...n.transitions.keys(), ...n.springs].sort()
-
-const AT_NO_SIZE = ', at no size'
-
-const drawsNothing = (n: Painted): boolean =>
-  (n.style.h === 0 && !motionOf(n).includes('height')) || (n.style.w === 0 && !motionOf(n).includes('width'))
-
-function drawnBy(n: Painted): string {
-  let anchor: Painted | null = n.parent
-  while (anchor && anchor.id === null) anchor = anchor.parent
-  const textOf = (k: Painted): string => (k.text ?? '') + k.kids.map(textOf).join('')
-  const what = n.style.isAbsolute ? `a stroke at x ${n.style.left ?? 0}` : `"${textOf(n)}"`
-
-  return `${what} in ${anchor?.id ?? 'the root'}, moving ${motionOf(n).join(' and ')}`
-}
-
-export type MotionIds = { drawn: Map<string, string>; clearAt: Map<string, number> }
-
-export function checkMotionIds(root: Painted, last: MotionIds | null, now: number): MotionIds {
-  const moving = allOf(root).filter(n => motionOf(n).length > 0)
-  const unnamed = moving.find(n => n.id === null)
-  if (unnamed) throw new Error(`an element with no id moves ${drawnBy(unnamed)}, so gpui-kit loses its move`)
-  const restarts = moving.filter(n => motionOf(n).some(m => m !== 'left'))
-  const drawn = new Map(restarts.map(n => [n.id ?? '', drawnBy(n) + (drawsNothing(n) ? AT_NO_SIZE : '')]))
-  const isFadeOnly = (n: Painted) =>
-    n.style.isAbsolute === true || motionOf(n).every(m => m === 'opacity' || m === 'left')
-  const clearAt = new Map(
-    restarts
-      .filter(n => n.style.opacity === 0 && isFadeOnly(n))
-      .map(n => [
-        n.id ?? '',
-        last?.clearAt.get(n.id ?? '') ?? now + (n.delays.get('opacity') ?? 0) + (n.transitions.get('opacity') ?? 0),
-      ]),
-  )
-  if (last === null) return { drawn, clearAt }
-  const placeOf = (what: string) => (what.endsWith(AT_NO_SIZE) ? what.slice(0, -AT_NO_SIZE.length) : what)
-  const countOf = (all: Map<string, string>, what: string, except = '') =>
-    [...all].filter(([id, w]) => id !== except && placeOf(w) === what).length
-  const isOnly = (id: string, what: string) => countOf(drawn, what, id) === 1 && countOf(last.drawn, what) === 1
-  const isEmptied = (id: string) => (drawn.get(id) ?? AT_NO_SIZE).endsWith(AT_NO_SIZE)
-  const isFadedOut = (id: string) => (last.clearAt.get(id) ?? Infinity) <= now
-  const gone = [...last.drawn].filter(
-    ([id, what]) => !what.endsWith(AT_NO_SIZE) && !isFadedOut(id) && isEmptied(id) && isOnly(id, what),
-  )
-  for (const [was, what] of gone) {
-    const to = [...drawn].find(([id, w]) => placeOf(w) === what && !last.drawn.has(id))?.[0]
-    if (to !== undefined) throw new Error(`${was} became ${to} while it drew ${what}, so gpui-kit restarts its move`)
-  }
-
-  return { drawn, clearAt }
-}
-
-export const writtenFiles: { path: string; text: string }[] = []
+type HostCall = { on?: string | null }
+export const writtenFiles: { path: string; text: string; on: string }[] = []
+export const sessionFiles = new Map<string, string>()
+export const wokenTerminals: string[] = []
+export const focusedByLook: string[] = []
+export const peekedByLook: string[] = []
+const fileAt = (path: string, on: string | null | undefined) => sessionFiles.get(`${on ?? 'here'} ${path}`)
 export const takenFiles = new Set<string>()
 
 const pathBuilder: Record<string, () => unknown> = new Proxy({}, { get: () => () => pathBuilder })
@@ -414,19 +315,21 @@ export const appModules = {
     props: () => copyPlace.props,
     panes: () => [
       ...copyPlace.panes,
-      ...extraTerminals.map((t, i) => ({ pane: `p-extra-${i}`, tab: 'tab1', terminal: t.address })),
+      ...extraTerminals
+        .filter(t => !copyPlace.paneless.includes(t.address))
+        .map((t, i) => ({ pane: `p-extra-${i}`, tab: 'tab1', terminal: t.address })),
     ],
     shared: (key: string) => copyPlace.shared.get(key),
     setShared: (key: string, value: unknown) => (copyPlace.shared.set(key, value), null),
-    focused: () => ({ tab: 'tab1', terminal: focusedTerminal }),
-    spaces: () => [{ active: true, tabs: [{ id: 'tab1', active: true, zoomed: false }] }],
+    focused: () => ({ tab: focusedTab, terminal: focusedTerminal }),
+    spaces: () => [{ active: true, tabs: [{ id: 'tab1', active: focusedTab === 'tab1', zoomed: copyPlace.isZoomed }] }],
     window: () => ({ active: true }),
     terminals: () => [
       ...extraTerminals,
       {
         address: 't1',
         title: copyPlace.agentTitle,
-        labels: { [SESSION_LABEL]: copyPlace.agentSession },
+        labels: { [SESSION_LABEL]: copyPlace.agentSession, ...copyPlace.agentLabels },
         program: { name: 'Claude Code', shell: false },
         state: 'live',
         report: { app: 'claude-code' },
@@ -435,29 +338,42 @@ export const appModules = {
     ],
     theme: () => new Proxy({}, { get: () => '#808080' }),
     settings: () => ({ zoom }),
-    readTextFile: (path: string) =>
+    readTextFile: (path: string, options?: HostCall) =>
       tasks.call(async () =>
-        path.endsWith('s1.json')
-          ? copyPlace.isReadHeld
-            ? new Promise<never>(() => {})
-            : demoEnvelopeText()
-          : takenFiles.has(path)
-            ? null
-            : '',
+        fileAt(path, options?.on) !== undefined
+          ? fileAt(path, options?.on)
+          : path.endsWith('s1.json')
+            ? copyPlace.isReadHeld
+              ? new Promise<never>(() => {})
+              : demoEnvelopeText()
+            : takenFiles.has(path)
+              ? null
+              : '',
       ),
-    writeTextFile: (path: string, text: string) => tasks.call(async () => (writtenFiles.push({ path, text }), null)),
+    writeTextFile: (path: string, text: string) =>
+      tasks.call(async () => (writtenFiles.push({ path, text, on: 'here' }), null)),
     watchFolder: () => tasks.call(() => new Promise(() => {})),
-    exec: (command: string, args: readonly string[]) =>
+    exec: (command: string, args: readonly string[], options?: HostCall) =>
       tasks.call(async () => {
+        const [path = '', last = ''] = [args.at(-2), args.at(-1)]
+        if (command === 'sh' && last.startsWith('{')) writtenFiles.push({ path, text: last, on: options?.on ?? 'here' })
+        if (last === REMOTE_APP_HOME.at(-1)) return { code: 0, stdout: fileAt('home', options?.on) ?? '', stderr: '' }
+        if (command === 'cksum')
+          return { code: 0, stdout: `${Bun.hash(fileAt(last, options?.on) ?? '')} 1 ${last}`, stderr: '' }
         const isTakenCheck = command === 'test' && args[0] === '-e' && takenFiles.has(args[1] ?? '')
-        return { code: isTakenCheck ? 1 : 0, stdout: '', stderr: '' }
+        return { code: isTakenCheck ? 1 : 0, stdout: args[2] === 'sh' ? `file\n${args[3]}\nend` : '', stderr: '' }
       }),
-    hc: () => tasks.call(async () => null),
-    run() {},
+    hc: (args: readonly string[]) =>
+      tasks.call(async () => (args[0] === 'label' && wokenTerminals.push(args[1] ?? ''), null)),
+    run: (command: 'pane.focus' | 'terminal.peek', to: { terminal: string }) =>
+      void { 'pane.focus': focusedByLook, 'terminal.peek': peekedByLook }[command].push(to.terminal),
   },
 }
 
-export const standInWindow = { paint_path: () => element() }
+export const standInWindow = {
+  paint_path: () => (element() as { shape: () => unknown }).shape(),
+  viewport_size: () => ({ width: 1600, height: 1000 }),
+}
 
 Object.assign(globalThis, { window: standInWindow })
 for (const [name, exports] of Object.entries(appModules)) mock.module(name, () => exports)
@@ -466,28 +382,48 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
 type InboxClass = typeof import('../src/main').default
 
-export async function openPanel(built?: InboxClass) {
+export async function openPanel(built?: InboxClass, store = new SessionStore()) {
   const Inbox = built ?? (await import('../src/main')).default
   keys = null
-  focusedTerminal = 't1'
+  focusTerminal('t1')
   extraTerminals = []
   tasks = new HostTasks()
+  sessionFiles.clear()
   Object.assign(copyPlace, {
     props: { pane: 'p-inbox' },
     panes: firstPanes(),
+    paneless: [],
+    agentLabels: {},
     shellLabels: {},
     shared: new Map(),
     agentTitle: null,
     isReadHeld: false,
+    isZoomed: false,
   })
+  Inbox.store = store
   const panel = new Inbox()
   const cx = standInContext()
   panel.init(undefined, cx as never)
   rendered(() => panel.render(cx as never))
   await settle()
   let motionIds: MotionIds | null = null
+  let fieldDrawn: StandInField | 'panel' | null = null
+  const drawOnce = () => {
+    const root = rendered(() => nodeOf(panel.render(cx as never))) as Painted
+    const isKeysDrawn = allOf(root).some(n => n.field !== null && n.field === keys)
+    if (!isKeysDrawn && keys !== null && keys === fieldDrawn) giveKeysElsewhere()
+    fieldDrawn = isKeysDrawn ? keys : null
+    return root
+  }
+  const drawAsked = () => {
+    const root = drawOnce()
+    tasks.runNext()
+    return root
+  }
   const paint = () => {
-    const root = nodeOf(rendered(() => panel.render(cx as never))) as Painted
+    if (panel.steps) askForPage(panel.steps)
+    drawAsked()
+    const root = drawAsked()
     motionIds = checkMotionIds(root, motionIds, Date.now())
 
     return root
@@ -496,20 +432,34 @@ export async function openPanel(built?: InboxClass) {
     click_count: 1,
     modifiers: { shift: false, control: false, alt: false, platform: false, function: false },
   }
-  const click = (target: Painted, modifiers: Partial<typeof PLAIN_CLICK.modifiers> = {}) => {
+  const click = (target: Painted, modifiers: Partial<typeof PLAIN_CLICK.modifiers> = {}, clickCount = 1) => {
+    const event = { click_count: clickCount, modifiers: { ...PLAIN_CLICK.modifiers, ...modifiers } }
+    const reached = mouseDown(target)
     cx.isStopped = false
-    const event = { ...PLAIN_CLICK, modifiers: { ...PLAIN_CLICK.modifiers, ...modifiers } }
     for (let at: Painted | null = target; at !== null && !cx.isStopped; at = at.parent) {
       at.field?.focus()
       at.click?.(event, cx)
+      if (at === reached) break
     }
+    drawAsked()
+  }
+  /** The last node a mouse down on `target` reaches, above which no node tints or clicks. */
+  const mouseDown = (target: Painted): Painted => {
+    cx.isStopped = false
+    let at = target
+    at.mouseDown?.(PLAIN_CLICK, cx)
+    while (!cx.isStopped && at.parent !== null) {
+      at = at.parent
+      at.mouseDown?.(PLAIN_CLICK, cx)
+    }
+
+    return at
   }
 
-  const press = (key: string) => {
-    const root = paint()
+  const press = (key: string, root = paint()) => {
     allOf(root)
       .find(n => n.keyDown !== null)
-      ?.keyDown?.({ keystroke: key }, cx)
+      ?.keyDown?.({ keystroke: key, key_char: key.length === 1 ? key : undefined }, cx)
   }
 
   const sizeReports = new SizeReports()
@@ -522,14 +472,23 @@ export async function openPanel(built?: InboxClass) {
     )
   }
 
-  const publish = (session: Session) => {
-    const read = panel.read
-    if (read?.is !== 'read') throw new Error('the panel read no session')
-    panel.read = { ...read, session }
-    panel.apply([{ type: 'read', host: hostFactsOf(panel.read) }], cx as never)
+  const publish = async (session: Session, also: Partial<ReadFile> = {}) => {
+    const entry = panel.scopes.provider.entryOf(`herdr:local:${copyPlace.agentSession}`)
+    const read = entry?.held.read
+    if (!entry || read?.is !== 'read') throw new Error('no session read')
+    const { stored } = entry
+    const got = { ...read, session, published: session, ...also }
+    await stored.endRead(
+      stored.startRead(),
+      got,
+      cx,
+      () => null,
+      () => true,
+    )
+    return hearStored(entry, cx, panel.readHooks(cx as never))
   }
 
-  const run = (events: UiEvent[]) => panel.apply(events, cx as never)
+  const run = (events: UiEvent[]) => panel.page.apply(events, panel.steps.contextOf(cx as never))
 
-  return { panel, paint, click, press, settle, measure, publish, run, cx }
+  return { panel, paint, drawOnce, drawAsked, mouseDown, click, press, settle, measure, publish, run, cx }
 }

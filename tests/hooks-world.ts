@@ -5,8 +5,8 @@ import { STATUS_SYSTEM } from '../core/domain/status-prompt'
 import { parseStatus } from '../core/domain/status'
 import { answersNextGoal } from '../core/domain/status-next-goal'
 import { prNodeOf, prsAnswerOf, queriedPrs } from './gh-answers'
-import { fileCommand, psCommand } from './hooks-world-files'
-import type { PrAnswer, ThreadsJson, ViewJson } from './gh-answers'
+import { fileCommand, fileLookup, isFileLookup, psCommand } from './hooks-world-files'
+import type { GhAnswer, PrAnswer, ThreadsJson, ViewJson } from './gh-answers'
 
 export const LEDGER_REPLY = `NEW: decide | 1 | Use Node or Python? | Node / Python | Node
 NEW: decide | 2 | Name the command greet? | - | yes`
@@ -49,13 +49,7 @@ class World {
   isGhMissing = false
   slowGhClock: MockClock | null = null
 
-  ghAnswers: {
-    match: (argv: readonly string[]) => boolean
-    stdout: string
-    hold?: () => Promise<void>
-    fails?: string
-    exitCode?: number
-  }[] = []
+  ghAnswers: GhAnswer[] = []
 
   surfaces: RenderSurface[] = []
 
@@ -67,6 +61,7 @@ class World {
   sessionFiles: { pid: number; sessionId: string }[] | undefined
   endedPids: number[] = []
   isPsMissing = false
+  psExitCode?: number
 
   copied: string[] = []
   toasts: string[] = []
@@ -106,8 +101,6 @@ const versionOf = (json: string | undefined) =>
   json === undefined ? 0 : 1 + [...json].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
 
 const sessionFiles = () => w.sessionFiles ?? [{ pid: 100, sessionId: w.sessionId }]
-
-type GhAnswer = World['ghAnswers'][number]
 
 function answerOf(hit: GhAnswer | undefined) {
   return {
@@ -283,6 +276,7 @@ export function world($: Engine, on: On, prompts: string[], vars: Record<string,
   w.sessionFiles = undefined
   w.endedPids = []
   w.isPsMissing = false
+  w.psExitCode = undefined
   w.copied = []
   w.toasts = []
   w.theme = ''
@@ -398,9 +392,8 @@ export function world($: Engine, on: On, prompts: string[], vars: Record<string,
     w.copied.push(e.text)
     return { value: { isCopied: true as const } }
   })
-  on('fs.exists', (_$, e) => ({
-    value: w.folders.includes(e.path) || e.path in w.written || w.files.some(f => e.path.endsWith(f)),
-  }))
+  const exists = (path: string) => w.folders.includes(path) || path in w.written || w.files.some(f => path.endsWith(f))
+  on('fs.exists', (_$, e) => ({ value: exists(e.path) }))
   on('fs.list', (_$, e) => {
     const written = Object.keys(w.written).filter(path => path.startsWith(`${e.path}/`))
     if (written.length > 0)
@@ -442,7 +435,7 @@ export function world($: Engine, on: On, prompts: string[], vars: Record<string,
   })
   on('process.run', async (_$, e) => {
     if (e.argv[0] === 'ps')
-      return w.isPsMissing ? { deny: 'spawn ps ENOENT' } : { value: psCommand(e.argv, w.endedPids) }
+      return w.isPsMissing ? { deny: 'spawn ps ENOENT' } : { value: psCommand(e.argv, w.endedPids, w.psExitCode) }
     w.ran.push([...e.argv])
     const cwd = e.init?.cwd
     w.ranIn.push({ argv: [...e.argv], cwd })
@@ -453,6 +446,7 @@ export function world($: Engine, on: On, prompts: string[], vars: Record<string,
       return {
         value: { exitCode: 0, stdout: `${branch}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
       }
+    if (isFileLookup(e.argv)) return { value: fileLookup(e.argv, exists) }
     if (e.argv[0] === 'mv') await w.holdMove?.(e.argv)
     if (['mv', 'ln', 'rm', 'chmod'].includes(e.argv[0] ?? ''))
       return { value: fileCommand(e.argv, w.written, w.isMoveFailing) }

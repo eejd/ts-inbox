@@ -1,7 +1,7 @@
 import { inputOf, RowActions } from './row-actions'
 import type { RowPart } from '../../core/view/row-parts'
 import { partAttrs } from './tab-part-gap'
-import { closedTitleTone, DOT, settledMark, fieldExit, settledLabel, shortAgo } from '../../core/view/rows'
+import { closedMarkTone, DOT, settledMark, fieldExit, shortAgo } from '../../core/view/rows'
 import { entryId } from '../../core/view/action-plan'
 import { isRowTab } from '../../core/view/tabs'
 import { isFailure, isStatusUnderActions, rowAgeAt } from '../../core/view/feedback'
@@ -9,7 +9,7 @@ import { dropHeldAfter, heldAfterIds, holdAfter, type DrawnAfter } from './tab-h
 import { isPressUnderWay } from '../../core/view/held-line'
 import type { RowView } from '../../core/view/rows'
 import { TAB_OF } from './arrivals'
-import { closedTitleClock, newRowIn } from '../../core/view/arrivals'
+import { closedMarkClock, newRowIn } from '../../core/view/arrivals'
 import { newRowsOf } from '../../core/view/ui-controller-tabs'
 import type { InputKind } from '../../core/view/ui-controller-types'
 import type { Group } from './arrivals'
@@ -17,26 +17,28 @@ import type { TabView as View } from './core'
 import { drawsPanel, enteredByPress, stepFormLeft, stepRow, withLeaving } from '../../core/view/row-motion'
 import type { RowTarget, RowTrack } from '../../core/view/row-motion'
 import { SENDING } from '../../core/view/unshown-press'
-import { tabState, copies, entering, drawnRows } from './tab-state'
+import { tabState, copies, entering, drawnRows, formHolds } from './tab-state'
 import type { Key, Row, Entry, Lists } from './tab-state'
-import { reducedMotion } from './tab-motion'
-import { dispatch, drawnTab, errorOf, isGuarded, isRowGuarded, openRowId, pressRow } from './tab-ui'
+import { drawsAtRest } from './tab-sight'
+import { dispatch, drawnTab, errorOf, isRowGuarded, openRowId, pressRow } from './tab-ui'
 import { isPressedRow, isUndoing, outOn } from './tab-press'
 import { listsOf, pressTitle, shownSettled } from './tab-rows'
+import { isByControl, isOnControl } from './tab-row-click'
+import { drawnFindingGroups, stepGroups } from './tab-group-steps'
 import { stepPrs } from './tab-pr-steps'
 import type { DrawnPrs } from './tab-pr-steps'
 import { stepStatus } from './tab-status-steps'
-import { stepFolds } from './tab-closed-steps'
-import type { DrawnFolds } from './tab-closed-steps'
 import { bannerMotion, lineMotion, stepLines } from './tab-line-steps'
 import type { BannerLine } from './tab-line-steps'
 import { countMotion } from './tab-count-motion'
 import type { CountLine } from './tab-count-motion'
 import { tabBanners, tabCountLines } from './tab-chrome'
 import type { DrawnStatus } from './tab-status-steps'
-import { markClassOf, MarkGlyph, pulseInStep, ResultMarkView, UndoPlace } from './tab-parts'
-import { TitleTint } from './tab-title-tint'
-import { SettledResultPart, SettledTitlePart, TitlePart } from './tab-title-cut'
+import { markClassOf, MarkGlyph, pulseInStep, ResultMarkView } from './tab-parts'
+import { ResultTint, TitleTint } from './tab-title-tint'
+import { ResultText } from './tab-response'
+import { SettledTitlePart, TitlePart } from './tab-title-cut'
+import { SettledLine, undoLook } from './tab-settled-line'
 import { StatusLines } from './tab-status-part'
 import {
   drawnPresses,
@@ -56,7 +58,6 @@ const LIST_OF = { question: 'questions', task: 'tasks', finding: 'findings' } as
 export function stepLists(v: View): {
   lists: Lists
   prs: DrawnPrs | null
-  folds: DrawnFolds
   status: DrawnStatus | null
   banners: BannerLine[]
   counts: CountLine[]
@@ -74,6 +75,7 @@ export function stepLists(v: View): {
   const status = t === 'overview' ? stepStatus(v.statusPage, now, changed, kept) : null
   const banners = stepLines(tabBanners(v), tabState.lastBanners ?? undefined, bannerMotion, now, changed, kept)
   const counts = stepLines(tabCountLines(v), tabState.lastCounts ?? undefined, countMotion, now, changed, kept)
+  stepGroups(t, lists, now, changed, kept)
   for (const group of (Object.keys(LIST_OF) as Group[]).filter(g => TAB_OF[g] === t)) {
     const listed = lists[LIST_OF[group]]
     const listedIds = new Set(listed.map(entryId))
@@ -93,7 +95,7 @@ export function stepLists(v: View): {
           : id === openId
             ? 'open'
             : 'closed'
-      const moved = stepRow(before?.track, target, now, entering.has(id), reducedMotion.matches)
+      const moved = stepRow(before?.track, target, now, entering.has(id), drawsAtRest())
       const stepped = isPressedRow(id) ? enteredByPress(moved, now) : moved
       if (!stepped) continue
       const drawnRow = stepFormLeft(
@@ -117,17 +119,14 @@ export function stepLists(v: View): {
     }
     lists[LIST_OF[group]] = drawn
   }
-  lists.findingGroups = lists.findingGroups.map(g => ({
-    ...g,
-    entries: lists.findings.filter(x => ('row' in x ? x.row.kind : x.settled.finding?.kind) === g.kind),
-  }))
-  const folds = stepFolds(v, t, lists, prs, now, changed, kept)
+  lists.findingGroups = drawnFindingGroups(lists)
   for (const id of [...drawnRows.keys()]) if (!kept.has(id)) drawnRows.delete(id)
+  for (const id of formHolds.keys()) if (!drawnRows.has(id)) formHolds.delete(id)
   for (const id of [...drawnPresses.keys()]) if (!drawnRows.has(id)) drawnPresses.delete(id)
-  for (const id of [...drawnErrors.keys()]) if (!drawnRows.has(id)) drawnErrors.delete(id)
+  for (const id of [...drawnParts.keys()]) if (!drawnRows.has(id)) drawnParts.delete(id)
   for (const id of [...leftPanelLines.keys()]) if (!drawnRows.has(id)) leftPanelLines.delete(id)
   for (const id of heldAfterIds()) if (!drawnRows.has(id)) dropHeldAfter(id)
-  return { lists, prs, folds, status, banners, counts, changed, drawnAt: now }
+  return { lists, prs, status, banners, counts, changed, drawnAt: now }
 }
 
 /** The lines an open row's panel draws, less its status lines, which come and go on their own. */
@@ -164,6 +163,9 @@ type LineForm = {
   isStatusUnder: boolean
 }
 
+/** Whether the last press on a row was on a control or within its reach. A drag out of it clicks the row. */
+let isPressKept = false
+
 export function ListRow({
   row,
   track,
@@ -181,27 +183,26 @@ export function ListRow({
 }) {
   const isClosing = drawsPanel(track) && (track.state === 'closing' || track.state === 'leaving')
   const isSelected = drawsPanel(track) && !isClosing
-  const isTreeHung = row.hasTree && (isSelected || isClosing)
+  /** An Asks or Finds row's mark says how its result stands, unless it has a tone of its own, as ? does. */
+  const isResultMark = row.isMarkDone ?? row.handleTone === undefined
+  const glyph = (
+    <ResultTint id={row.id} f={isResultMark ? row.feedback : null}>
+      <MarkGlyph text={row.handle} />
+    </ResultTint>
+  )
   const handle = (
     <span
-      class={`${markClassOf(row.handleTone ?? null, row.isHandleRunning ?? false)}${isTreeHung ? ' has-tree' : ''}`}
-      ref={row.isHandleRunning && !isTreeHung ? pulseInStep : undefined}
+      class={markClassOf(row.handleTone ?? null, row.isHandleRunning ?? false)}
+      ref={row.isHandleRunning ? pulseInStep : undefined}
     >
       <TitleTint row={newRowIn(newRowsOf(tabState.ui), row.id, drawnTab())} tone="key">
-        {isTreeHung ? (
-          <span class="glyph" ref={row.isHandleRunning ? pulseInStep : undefined}>
-            <MarkGlyph text={row.handle} />
-          </span>
-        ) : (
-          <MarkGlyph text={row.handle} />
-        )}
+        {glyph}
       </TitleTint>
-      {isTreeHung ? <span class="trunk" /> : null}
     </span>
   )
 
   const press = isLeft ? (drawnPresses.get(row.id) ?? pressOf(row)) : pressOf(row)
-  const { pending, isSending, isStatusSending, f, label, tone } = press
+  const { pending, isSending, isStatusSending, f, label, tone, result } = press
   const ageAt = rowAgeAt(row.feedback, null)
   const lineForm = (isOpen: boolean): LineForm => {
     const statusUnder = !isStatusSending && isStatusUnderActions(pending ?? f, isOpen) ? label : null
@@ -245,7 +246,11 @@ export function ListRow({
     return (
       <span class={isHidden ? `${place} held-hidden` : place} aria-hidden={isHidden ? 'true' : undefined}>
         <Sep />
-        <span class={lastTone === 'muted' ? 'after' : `after tone-${lastTone}`}>{text}</span>
+        <span class={lastTone === 'muted' ? 'after' : `after tone-${lastTone}`}>
+          <ResultTint id={row.id} f={result}>
+            <ResultText text={text} />
+          </ResultTint>
+        </span>
       </span>
     )
   }
@@ -268,16 +273,22 @@ export function ListRow({
   return (
     <div
       class={`row ${isSelected ? 'selected' : 'collapsed'}${isClosing ? ' closing' : ''}`}
-      onClick={isSelected ? undefined : e => onSelect(e.altKey, inputOf(e))}
+      onPointerDown={e => {
+        isPressKept = isOnControl(e) || isByControl(e, e.currentTarget)
+        e.currentTarget.toggleAttribute('data-kept', isPressKept)
+      }}
+      onClick={e => {
+        const by = inputOf(e)
+        const isClick = by === 'click'
+        // The second click of a double-click would press what the first one moved under the pointer.
+        if (isClick && e.detail > 1) return
+        const isKept = isOnControl(e) || (isClick && (isPressKept || isByControl(e, e.currentTarget)))
+        if (!isSelected || !isKept) onSelect(e.altKey, by)
+      }}
     >
       {handle}
       <div class="content">
-        <button
-          type="button"
-          class="line"
-          aria-expanded={isSelected}
-          onClick={isSelected ? e => onSelect(e.altKey, inputOf(e)) : undefined}
-        >
+        <button type="button" class="line" aria-expanded={isSelected}>
           <span class="text parted">{textParts(!isSelected && !isClosing)}</span>
           {drawsClampedTitle ? (
             <span class="text parted short" aria-hidden="true">
@@ -323,7 +334,7 @@ function Panel({ row, isClosing, isLeft }: { row: Row; isClosing: boolean; isLef
   const isTyping = !!row.typing && tabState.ui.typing === row.id
   const kept = isLeft ? leftPanelLines.get(row.id) : undefined
   const status = (kept?.status ?? statusLines.get(row.id))?.[0]
-  const bodyEnd: RowPart = row.body ? (row.bodyEnd?.() ?? 'detail') : 'title'
+  const bodyEnd: RowPart = row.body ? (row.bodyEnd?.() ?? 'prText') : 'title'
   const actionsAbove: RowPart = status ? 'status' : bodyEnd
   const lines = kept?.press ?? pressLines.get(row.id) ?? []
   const actionsPart = isTyping ? 'field' : 'buttons'
@@ -331,35 +342,35 @@ function Panel({ row, isClosing, isLeft }: { row: Row; isClosing: boolean; isLef
   return (
     <div class={`panel${isClosing ? ' closing' : ''}${isRowGuarded(row.id) ? ' guarded' : ''}`} inert={isClosing}>
       {row.body ? (
-        <div class="body" {...(row.bodyEnd ? {} : partAttrs('title', 'detail'))}>
+        <div class="body" {...(row.bodyEnd ? {} : partAttrs('title', 'prText'))}>
           {row.body()}
         </div>
       ) : null}
       {status ? <StatusLines line={status} above={bodyEnd} under={actionsPart} hasMotion={!kept} /> : null}
-      <RowActions
-        part={partAttrs(actionsAbove, actionsPart)}
-        keys={keys}
-        more={more}
-        followsAnswers={row.options.length > 0 && keys[0]?.emphasis !== 'quiet'}
-        reply={
-          isTyping && row.typing
-            ? {
-                id: row.id,
-                hint: row.typing.hint,
-                draft: () => tabState.ui.drafts[row.id]?.text ?? '',
-                onDraft: (text, isResized) =>
-                  dispatch([{ type: 'edit-draft', id: row.id, text }], { isDrawn: isResized }),
-                send: row.typing.send,
-                exit: row.view ? fieldExit(row.view) : 'cancel',
-                onExit: () =>
-                  dispatch([
-                    { type: 'close-field', id: row.id, isDiscard: !!row.view && fieldExit(row.view) === 'discard' },
-                  ]),
-              }
-            : null
-        }
-        isBlocked={() => isGuarded(row.id, 'click')}
-      />
+      {row.view?.type === 'dialog' ? null : (
+        <RowActions
+          part={partAttrs(actionsAbove, actionsPart)}
+          keys={keys}
+          more={more}
+          reply={
+            isTyping && row.typing
+              ? {
+                  id: row.id,
+                  hint: row.typing.hint,
+                  draft: () => tabState.ui.drafts[row.id]?.text ?? '',
+                  onDraft: (text, isResized) =>
+                    dispatch([{ type: 'edit-draft', id: row.id, text }], { isDrawn: isResized }),
+                  send: row.typing.send,
+                  exit: row.view ? fieldExit(row.view) : 'cancel',
+                  onExit: () =>
+                    dispatch([
+                      { type: 'close-field', id: row.id, isDiscard: !!row.view && fieldExit(row.view) === 'discard' },
+                    ]),
+                }
+              : null
+          }
+        />
+      )}
       {lines.map((l, n) => (
         <div
           key={l.id}
@@ -367,11 +378,13 @@ function Panel({ row, isClosing, isLeft }: { row: Row; isClosing: boolean; isLef
           {...partAttrs(n === 0 ? actionsPart : 'result', 'result')}
           {...(kept ? {} : lineMotion(pressMotion(l.id)))}
         >
-          {l.text}
+          <ResultTint id={l.id} f={l.result}>
+            <ResultText text={l.text} />
+          </ResultTint>
         </div>
       ))}
       {copied ? (
-        <div {...partAttrs(lines.length > 0 ? 'result' : actionsPart, 'copy')}>
+        <div class="copy-box" {...partAttrs(lines.length > 0 ? 'result' : actionsPart, 'copy')}>
           <div class="muted">Copy {copied.name} from here:</div>
           <textarea rows={3} readOnly value={copied.text} onFocus={e => e.currentTarget.select()} />
           <button
@@ -390,51 +403,41 @@ function Panel({ row, isClosing, isLeft }: { row: Row; isClosing: boolean; isLef
   )
 }
 
-/** The error each settled row last drew. The form a settled row leaves keeps it while it fades. */
-const drawnErrors = new Map<string, string | null>()
+/** What each settled row last drew, kept while the row, or the form it leaves, fades. */
+const drawnParts = new Map<string, { error: string | null; start: number }>()
 
 function SettledView({
   settled: r,
   wasOpen,
+  isLeaving = false,
   isLeft = false,
 }: {
   settled: RowView
   wasOpen: boolean
+  isLeaving?: boolean
   isLeft?: boolean
 }) {
   const { state } = r
   if (state.is !== 'settled') return null
   const now = Date.now()
-  const start = tabState.ui.undoSeen[r.id] ?? now
-  const tone = closedTitleTone(state)
   const seen = new Map(Object.entries(tabState.ui.closedSeen))
-  const clock = tone === 'muted' ? undefined : closedTitleClock(seen, r.id, state.at, now)
-  const error = isLeft ? (drawnErrors.get(r.id) ?? null) : errorOf(r.id)
-  if (!isLeft) drawnErrors.set(r.id, error)
+  const markClock = closedMarkTone(state) === 'muted' ? undefined : closedMarkClock(seen, r.id, state.at, now)
+  const last = drawnParts.get(r.id)
+  const start = tabState.ui.undoSeen[r.id] ?? last?.start ?? now
+  const isGoing = isLeaving || isLeft
+  const error = isLeft ? (last?.error ?? null) : errorOf(r.id)
+  if (!isLeft) drawnParts.set(r.id, { error, start })
 
   return (
     <div class={wasOpen ? 'row settled was-open' : 'row settled'}>
-      <ResultMarkView mark={settledMark(state)} tint={{ row: clock, tone }} />
+      <ResultMarkView mark={settledMark(state)} tint={{ row: markClock, tone: 'done' }} />
       <div class="content">
-        <div class="settled-head">
-          <div class="settled-line parted">
-            <SettledTitlePart title={r.title} tint={clock} tone={tone} />
-            <SettledResultPart text={settledLabel(state.label, state.delivery, state.reply)} />
-            {error ? (
-              <span class="part tone-error">
-                <Sep />
-                {error}
-              </span>
-            ) : null}
-          </div>
-          <UndoPlace
-            start={start}
-            isUndoing={isUndoing(r.id)}
-            canUndo={state.canUndo}
-            offersUndo={state.offersUndo}
-            onUndo={by => undo(r, by)}
-          />
-        </div>
+        <SettledLine
+          title={<SettledTitlePart title={r.title} tint={newRowIn(newRowsOf(tabState.ui), r.id, drawnTab())} />}
+          state={state}
+          button={{ start, look: undoLook(r.id, state, start, isGoing), isGoing, onUndo: by => undo(r, by) }}
+          error={error}
+        />
       </div>
     </div>
   )
@@ -456,7 +459,7 @@ export function Entries({ entries, now }: { entries: Entry[]; now: number }) {
             {'row' in x ? (
               <ListRow row={x.row} track={track} now={now} onSelect={(isAll, by) => pressTitle(x.row.id, isAll, by)} />
             ) : (
-              <SettledView settled={x.settled} wasOpen={track.hasOpenForm} />
+              <SettledView settled={x.settled} wasOpen={track.hasOpenForm} isLeaving={track.state === 'leaving'} />
             )}
             {left ? (
               <div class="form-left" inert>

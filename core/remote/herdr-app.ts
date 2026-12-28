@@ -3,8 +3,10 @@ import type { ClientId } from '../domain/client-features'
 import { pressFolder, publishedSessionPath } from './herdr'
 import { herdrEnvelope } from './herdr-envelope'
 import type { EnvelopeSource } from './herdr-envelope'
+import { withDrawnPrData } from './herdr-pr-data'
 import { fileTime, isLookFile, isPressFile, isPrsShownFile, isStatusShownFile, pressFile } from './herdr-press-file'
 import { withCollapse } from '../view/collapse'
+import { missingCheck } from '../view/press-preconditions'
 import type { HerdrFile } from './herdr-press-file'
 import { startPress } from '../runtime/host-press'
 import type { PressHost, PressOutcome } from '../runtime/host-press'
@@ -17,6 +19,7 @@ import type { StartedCommand } from './remote-commands'
 import { clipLabel } from '../domain/text'
 import { PRESS_LIFETIME_MS } from '../domain/preconditions'
 import { isMissingFile } from './press-file-checks'
+import { isOverPublishLimit, PUBLISH_LIMIT_BYTES } from './publish-limit'
 import { joinPath } from '../domain/local-paths'
 
 /**
@@ -59,21 +62,6 @@ export async function isPublishedHere(
   }
 }
 
-/** The most a published file may hold, since Herdr's `readTextFile` reads at most 1 MiB. */
-export const PUBLISH_LIMIT_BYTES = 1024 * 1024
-
-function utf8Bytes(text: string): number {
-  let bytes = 0
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
-  }
-
-  return bytes
-}
-
-const isOverLimit = (text: string) => text.length * 3 > PUBLISH_LIMIT_BYTES && utf8Bytes(text) > PUBLISH_LIMIT_BYTES
-
 /**
  * `s` without the closed items and findings that no row draws in place, which the look folds under its closed count.
  * The rows a remote viewer holds stay.
@@ -93,16 +81,18 @@ function withoutFoldedClosed(s: Session, now: number, viewers: EnvelopeSource['v
 }
 
 /**
- * The text of the session's envelope. Over `PUBLISH_LIMIT_BYTES`, it leaves out the folded closed items, as `trimmed`.
- * When that is still over, the text goes out whole and `log` says so, since open items are never left out.
+ * The text of the session's envelope, with the PR data `withDrawnPrData` keeps. Over `PUBLISH_LIMIT_BYTES`, it leaves
+ * out the folded closed items, as `trimmed`. When that is still over, the text goes out with every open item and `log`
+ * says so.
  */
 export function publishedText(source: EnvelopeSource, session: Session, log: (text: string) => void): string {
-  const text = JSON.stringify(herdrEnvelope(source, session))
-  if (!isOverLimit(text)) return text
+  const drawn = withDrawnPrData(session)
+  const text = JSON.stringify(herdrEnvelope(source, drawn))
+  if (!isOverPublishLimit(text)) return text
   const trimmed = JSON.stringify(
-    herdrEnvelope(source, withoutFoldedClosed(session, source.writtenAt, source.viewers), true),
+    herdrEnvelope(source, withoutFoldedClosed(drawn, source.writtenAt, source.viewers), true),
   )
-  if (isOverLimit(trimmed))
+  if (isOverPublishLimit(trimmed))
     log(`Herdr publish is over ${PUBLISH_LIMIT_BYTES} bytes after trimming, so the look cannot read it`)
 
   return trimmed
@@ -334,18 +324,33 @@ export function followPresses(
   read: () => void = () => undefined,
 ): () => void {
   const failed = (err: unknown) => log(`Herdr presses not read: ${message(err)}`)
+  let stopped = false
   const wake = (found: PressFound) => {
+    if (stopped) return
     try {
-      void drain(found).then(read, failed)
+      void drain(found)
+        .then(() => {
+          if (!stopped) read()
+        })
+        .catch(failed)
     } catch (err) {
       failed(err)
     }
   }
-  wake('start')
   const stopPoll = every(PRESS_POLL_MS, () => wake('poll'))
-  const stopWakes = wakes(() => wake('wake'))
+  wake('start')
+  let stopWakes: () => void
+  try {
+    stopWakes = wakes(() => wake('wake'))
+  } catch (err) {
+    stopped = true
+    stopPoll()
+    throw err
+  }
 
   return () => {
+    if (stopped) return
+    stopped = true
     stopPoll()
     stopWakes()
   }
@@ -436,6 +441,11 @@ async function applyHerdrFile<S extends Session>(
     await host.update(s => withCollapse(s, row, isCollapsed, at))
     return finished(LOOK_OUTCOME)
   }
+  const missing = missingCheck(file.press, file.when ?? [])
+  if (missing !== null) {
+    await host.update(s => ({ ...s, lastHerdrPress: { id: file.id, outcome: 'refused', why: missing } }))
+    return finished({ ...LOOK_OUTCOME, error: missing })
+  }
   const { result } = file
   const expires = { kind: 'expires-at' as const, at: file.pressedAt + PRESS_LIFETIME_MS }
   const started = await startPress(
@@ -446,11 +456,11 @@ async function applyHerdrFile<S extends Session>(
     undefined,
     result ? [] : [...(file.when ?? []), expires],
     file.pressedAt,
-    result?.parts,
+    result,
   )
   const lastOf = (outcome: PressOutcome | null): HerdrPressOutcome => {
     if (outcome?.note === 'stale') return { id: file.id, outcome: 'stale' }
-    const why = started.effects === null ? outcome?.error : null
+    const why = started.effects === null ? (outcome?.error ?? started.unread) : null
 
     return why ? { id: file.id, outcome: 'refused', why } : { id: file.id, outcome: 'applied' }
   }

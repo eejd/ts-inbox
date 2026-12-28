@@ -3,9 +3,9 @@ import { expect, test } from 'bun:test'
 import { SETTLED_MS, NO_HOLDS, PRESS_GUARD_MS } from '../../core/view/timing'
 import { shownTabs } from '../../core/view/tabs'
 import { cellWidth } from '../../core/domain/text'
+import { prMarkId } from '../../core/view/pr-rows'
 import { statusKeyPlan, statusKeyRows } from '../../core/view/status-keys'
-import { DONE_FOLD_PAGE, statusListRows } from '../../core/view/status-folds'
-import { longDoneFold } from '../../tests/view-contract-sessions'
+import { statusListRows } from '../../core/view/status-folds'
 import type { StatusRow } from '../../core/view/status-page'
 import { sessionView } from '../../core/view/session-view'
 import { demoState } from '../src/demo'
@@ -24,6 +24,8 @@ import {
   text,
   withCursorOn,
 } from './panel-harness'
+
+const DEMO_LINK_ID = 's1-pr:acme/visor#31'
 
 const goallessScreen = () => {
   const s = demoState(NOW)
@@ -81,7 +83,7 @@ test('on the Status page, the ask under a subject it holds up draws View, named 
   const screen = goallessScreen()
   const page = screen.view.statusPage
   const held = page.rows.filter(r => r.kind === 'ask')
-  expect(statusKeyRows(page).map(t => t.id)).toEqual(['goal', 's2', 's2-ask', 's3-ask', 's1', 'done'])
+  expect(statusKeyRows(page).map(t => t.id)).toEqual(['goal', 's2', 's2-ask', 's3-ask', 's1', DEMO_LINK_ID])
   const lines = text(screen, onPage).split('\n')
   const nameAt = (row: StatusRow) => lines.findIndex(l => l.includes(labelOf(row)))
   const buttonAt = (row: StatusRow) => lines.findIndex((l, n) => n > nameAt(row) && l.includes('View '))
@@ -103,11 +105,12 @@ test('on the Status page, the ask under a subject it holds up draws View, named 
   expect(moved[buttonAt(held[0]!)]).not.toContain('↵')
   expect(moved[buttonAt(held[1]!)]).toContain('↵ View question')
   expect(cursorOf(keys(screen, second, 'j'))).toBe('s1')
+  expect(cursorOf(keys(screen, second, 'j', 'j'))).toBe(DEMO_LINK_ID)
   expect(cursorOf(keys(screen, second, 'j', 'j', 'j'))).toBe('goal')
   expect(cursorOf(keys(screen, onPage, 'k'))).toBe('s2')
   expect(cursorOf(keys(screen, onPage, 'k', 'k'))).toBe('goal')
   expect(text(screen, onPage).split('\n').at(-1)).toContain('j k select')
-  expect(text(unheldScreen(), onPage)).not.toContain('View ')
+  expect(text(unheldScreen(), onPage)).not.toMatch(/View (question|task)/)
 })
 
 test('View on a Status row shows Asks with the ask that sets its mark selected, by its key or Enter, sends nothing, and holds the ask’s buttons through a second Enter', () => {
@@ -127,6 +130,14 @@ test('View on a Status row shows Asks with the ask that sets its mark selected, 
   expect(keyed(screen, onAsk, 'enter', NOW + PRESS_GUARD_MS).press).toMatchObject({ action: 'answer', id: 'd11' })
 })
 
+test('View PR on a Status row shows the PRs tab with the PR selected and sends nothing', () => {
+  const screen = goallessScreen()
+  const result = keyed(screen, withCursorOn(onPage, DEMO_LINK_ID), 'v', NOW)
+  expect(result.press).toBeUndefined()
+  expect(result.ui).toMatchObject({ tab: 'prs', shownSince: NOW })
+  expect(cursorOf(result.ui)).toBe(prMarkId('acme/visor#31'))
+})
+
 test('a Status row’s View leaves once its asks close, and the selection moves to the row that still has one', () => {
   const s = demoState(NOW)
   const items = s.ledger.items.filter(i => i.id !== 'd11')
@@ -137,8 +148,10 @@ test('a Status row’s View leaves once its asks close, and the selection moves 
   const lines = text(screen, onS3).split('\n')
   const s3 = statusListRows(screen.view.statusPage).find(r => r.id === 's3')!
   expect(s3).toMatchObject({ ask: null, mark: '○' })
-  expect(lines.filter(l => l.includes('View '))).toHaveLength(1)
-  expect(lines.find(l => l.includes('View '))).toContain('↵ View task')
+  const views = lines.filter(l => l.includes('View '))
+  expect(views).toHaveLength(2)
+  expect(views.find(l => l.includes('↵'))).toContain('↵ View task')
+  expect(views.some(l => l.includes('View PR'))).toBe(true)
   expect(cursorOf(keyed(screen, onS3, 'v', NOW).ui)).toBe('d17')
 })
 
@@ -183,27 +196,50 @@ test('in a short panel, switching to the Status page scrolls its first selected 
   expect(lines.some(l => l.includes('↵ View'))).toBe(true)
 })
 
-test('on the Status page, j reaches the done fold after the rows with buttons, Enter lists its finished rows in the label column under v, and f folds them again', () => {
-  const screen = goallessScreen()
-  const fold = screen.view.statusPage.rows.find(r => r.kind === 'done-fold')!
-  const finished = fold.kind === 'done-fold' ? fold.rows : []
-  const onFold = keys(screen, onPage, 'j', 'j', 'j')
-  expect(cursorOf(onFold)).toBe(fold.id)
-  const folded = text(screen, onFold).split('\n')
-  expect(folded.filter(l => l.includes(`${labelOf(fold)} ›`))).toHaveLength(1)
-  expect(finished.length).toBeGreaterThan(0)
+const countedScreen = () => {
+  const s = demoState(NOW)
+  const overview = s.ledger.overview
+  if (!overview) throw new Error('the demo has no Status')
+  const changedAt = NOW - 2 * 60 * 60_000
+  const working = (id: string, name: string) => ({
+    id,
+    name,
+    status: 'working' as const,
+    text: 'under way',
+    was: null,
+    merged: null,
+    createdAt: changedAt,
+    changedAt,
+    closedAt: null,
+    into: null,
+  })
+  const ledger = {
+    ...s.ledger,
+    overview: {
+      ...overview,
+      subjects: [...overview.subjects, working('s21', 'Lens notes'), working('s22', 'Battery drain')],
+      serves: { ...overview.serves, s21: 'none', s22: 'none' },
+    },
+  }
+  return screenOf({ view: sessionView({ ...s, ledger }, NOW, SETTLED_MS, NO_HOLDS) })
+}
+
+test('on the Status page, Enter on the line that counts open work the goal does not need lists its rows in the label column under v, and f folds them again', () => {
+  const screen = countedScreen()
+  expect(statusKeyRows(screen.view.statusPage).map(t => t.id)).toContain('more-open-work')
+  const onFold = withCursorOn({ ...onPage }, 'more-open-work')
+  const folded = text(screen, onFold)
+  expect(folded).toContain('2 more open ›')
+  expect(folded).not.toContain('Lens notes')
 
   const unfolded = keys(screen, onFold, 'enter')
   const lines = text(screen, unfolded).split('\n')
-  const foldAt = lines.findIndex(l => l.includes(`${labelOf(fold)} v`))
+  const foldAt = lines.findIndex(l => l.includes('2 more open v'))
+  const listed = lines.slice(foldAt + 1).filter(l => /Lens notes|Battery drain/.test(l))
   expect(foldAt).toBeGreaterThan(-1)
-  const names = lines
-    .slice(foldAt + 1)
-    .map(l => l.trim())
-    .filter(l => l.startsWith('✓'))
-  expect(names.slice(0, finished.length)).toEqual(finished.map(r => `✓ ${labelOf(r)}`))
-  expect(lines[foldAt + 1]!.indexOf('✓')).toBe(lines[foldAt]!.indexOf(labelOf(fold)))
-  expect(text(screen, keys(screen, unfolded, 'f'))).toBe(text(screen, onFold))
+  expect(listed).toHaveLength(2)
+  for (const l of listed) expect(l).toMatch(/◐ (Lens notes|Battery drain)/)
+  expect(text(screen, keys(screen, unfolded, 'f'))).toBe(folded)
 })
 
 const foldedScreen = (screen: ReturnType<typeof screenOf>, ...ids: string[]) => ({
@@ -246,7 +282,7 @@ test('on the Status page, j reaches a subject with rows under it, f folds them b
 
 test('on the Status page, f folds a milestone’s rows behind its name, keeps its word at the right edge, and j reaches it', () => {
   const screen = screenOf()
-  const milestone = screen.view.statusPage.goal!.milestones.find(m => m.foldId === null && m.foldCount > 0)!
+  const milestone = screen.view.statusPage.goal!.milestones.find(m => m.foldCount > 0)!
   expect(statusKeyRows(screen.view.statusPage).map(t => t.id)).toContain(milestone.id)
   const onMilestone = withCursorOn({ ...onPage }, milestone.id)
   expect(keyed(screen, onMilestone, 'f', NOW).press).toEqual({
@@ -259,21 +295,4 @@ test('on the Status page, f folds a milestone’s rows behind its name, keeps it
   const first = folded.find(l => l.includes(milestone.name))!
   expect(first).toContain(`› ${milestone.foldCount}`)
   expect(folded.length).toBeLessThan(before.length)
-})
-
-test('on the Status page, Enter on Show earlier at the end of an open done fold lists its rest at once', () => {
-  const screen = screenOf({ view: sessionView(longDoneFold(NOW, 'Claude'), NOW, SETTLED_MS, NO_HOLDS) })
-  const fold = screen.view.statusPage.rows.find(r => r.kind === 'done-fold')
-  if (fold?.kind !== 'done-fold') throw new Error('no done fold')
-  const oldest = fold.rows.at(-1)
-  if (!oldest) throw new Error('an empty done fold')
-  const opened = withCursorOn({ ...onPage, statusUnfolded: [fold.id] }, `${fold.id}-earlier`)
-  expect(text(screen, opened)).toContain(`Show ${fold.rows.length - DONE_FOLD_PAGE} earlier`)
-  expect(text(screen, opened)).not.toContain(labelOf(oldest))
-
-  const pressed = keys(screen, opened, 'enter')
-
-  expect(pressed.statusEarlier).toEqual({ [fold.id]: 1 })
-  expect(text(screen, pressed)).not.toMatch(/Show \d+ earlier/)
-  expect(text(screen, pressed)).toContain(labelOf(oldest))
 })

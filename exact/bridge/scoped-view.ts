@@ -2,33 +2,29 @@ import { groupScopedAsks, groupScopedFindings } from '../../core/view/scoped-gro
 import { createHash } from 'node:crypto'
 import type { Scope, SessionKey, SessionSummary } from '../../core/domain/session-tree'
 import { buildSessionTree, sessionDisplayName } from '../../core/domain/session-tree'
-import { groupEmptyText } from '../../core/view/banners'
+import { plural } from '../../core/domain/text'
+import { plainInline } from '../../core/view/inline'
 import type { BannerView } from '../../core/view/banners'
 import { scopedNotTakingPressesBanners } from '../../core/view/press-reading'
 import { ROW_COPY } from '../../core/view/rows'
-import {
-  buildScopedView,
-  degradedNotice,
-  scopedNodeTitle,
-  type DegradedSource,
-  type ScopedView,
-} from '../../core/view/scoped-view'
+import { buildScopedView, scopedNodeTitle, type ScopedView } from '../../core/view/scoped-view'
 import { scopedAskId, scopedAskMark } from '../../core/view/scoped-plan'
 import { API_ERROR_STOPS } from '../../core/view/scoped-resume'
 import { SCOPED_QUIET_FOLD_ID, scopedStatusFolds, scopedStatusRows } from '../../core/view/scoped-status'
+import { textLevelOf } from '../../core/view/status-page-parts'
+import { degradedNotices, type DegradedSource } from '../../core/view/degraded'
 import { emptyTab } from '../../core/view/empty-tab'
 import type { SessionView } from '../../core/view/session-view'
 import { tabBadge } from '../../core/view/tabs'
 import type { Result } from '../app.contract'
 import { fleetScopeId, SCOPE_ALL_ID } from '../view-limits'
-import { renderVersion } from './render-version'
+import { renderVersion, scopedRowsVersion } from './render-version'
 import { isResumeResultDue, resumeAllGroupFields, stopFeedbackOf, withResumesOut } from './resume-all'
-import { toneColor } from './row-view'
+import { NO_GROUP_MARK, rowsWithNeighbors, toneColor } from './row-view'
 import {
   ancestorRailsOf,
   askRowToInboxRow,
   findingRowToInboxRow,
-  linkRowNeighbors,
   makeStatusLine,
   projectScopedPrs,
   type ScopedActionTarget,
@@ -54,25 +50,16 @@ function emptyScopedSession(scoped: ScopedView): SessionView {
 function makeScopedRowGroup(
   id: string,
   title: string,
-  mark: string,
-  tone: 'needsYou' | 'findings',
   rows: ScopedRow[],
-  empty = '',
   heading: { actions: ScopedRow['actions']; result: { text: string; color: string }[] } = { actions: [], result: [] },
 ) {
   return {
     id,
     title,
-    mark,
-    tone,
-    color: toneColor(tone),
+    ...NO_GROUP_MARK,
     count: rows.length,
-    empty,
+    empty: '',
     rows,
-    closed: [],
-    closedAll: [],
-    closedLabel: '',
-    earlierLabel: '',
     ...heading,
   }
 }
@@ -85,8 +72,8 @@ function projectStatusRows(
 ): StatusLine[] {
   return rows.map(row => {
     if (row.kind === 'quiet') {
-      return makeStatusLine(SCOPED_QUIET_FOLD_ID, `Quiet · ${row.count}`, {
-        kind: 'done-fold',
+      return makeStatusLine(SCOPED_QUIET_FOLD_ID, `Quiet ${row.count}`, {
+        kind: 'quiet-fold',
         foldOpen: row.open,
         foldCount: row.count,
         actions: [
@@ -94,6 +81,7 @@ function projectStatusRows(
             key: '',
             collapse: '',
             action: 'toggle-fold',
+            tab: '',
             target: SCOPED_QUIET_FOLD_ID,
             label: row.open ? 'Hide' : 'Show',
             text: '',
@@ -109,11 +97,12 @@ function projectStatusRows(
     if (row.kind === 'ask') {
       const { askRow } = row
       const id = scopedAskId(askRow)
-      return makeStatusLine(`scoped-status-ask ${askRow.key}`, askRow.ask.title, {
+      const askMark = scopedAskMark(askRow)
+      return makeStatusLine(`scoped-status-ask ${askRow.key}`, plainInline(askRow.ask.title), {
         kind: 'ask',
         depth: row.depth,
-        mark: scopedAskMark(askRow).text,
-        color: toneColor('needsYou'),
+        mark: askMark.text,
+        color: toneColor(askMark.tone),
         branch,
         jointBeside,
         ask: id,
@@ -122,6 +111,7 @@ function projectStatusRows(
             key: '',
             collapse: '',
             action: 'toggle-ask',
+            tab: '',
             target: id,
             label: '',
             text: '',
@@ -133,14 +123,14 @@ function projectStatusRows(
     }
     if (row.kind === 'delegate') {
       const { delegate } = row
-      return makeStatusLine(row.id, delegate.name, {
+      return makeStatusLine(row.id, plainInline(delegate.name), {
         kind: 'child',
         depth: row.depth,
         mark: row.mark.text,
         color: toneColor(row.mark.tone),
         isMutedName: true,
-        level: 'muted',
-        detail: delegate.summary ?? '',
+        level: textLevelOf({ mark: row.mark.text }),
+        detail: delegate.summary ? plainInline(delegate.summary) : '',
         running: row.mark.isRunning,
         branch,
         jointBeside,
@@ -150,8 +140,8 @@ function projectStatusRows(
     const { node, mark } = row
     const tone = mark.tone === 'warning' ? 'needsYou' : mark.tone
     const detail = node.orphanedUnder
-      ? `Parent ${node.orphanedUnder.name} (${node.orphanedUnder.reason})`
-      : (node.goal ?? node.head?.title ?? '')
+      ? `Parent ${sessionDisplayName(node.orphanedUnder.name)} (${node.orphanedUnder.reason})`
+      : plainInline(node.goal ?? node.head?.title ?? '')
     const sessionTarget = idOf(node.sessionKey)
     return makeStatusLine(row.id, scopedNodeTitle(node, scoped.scope, localHost), {
       depth: node.depth,
@@ -172,6 +162,7 @@ function projectStatusRows(
               key: '',
               collapse: '',
               action: 'select-session',
+              tab: '',
               target: sessionTarget,
               label: 'Open',
               text: '',
@@ -211,7 +202,7 @@ export function buildScopeEntries(
     project: '',
     location: '',
     host: 'scope',
-    agent: live.length > 0 ? `${live.length} active` : `${combined.length} sessions`,
+    agent: live.length > 0 ? `${live.length} active` : plural(combined.length, 'session', 'sessions'),
     state: anyWaiting ? 'waiting' : anyWorking ? 'working' : 'active',
     reason: '',
     asks: totalAsks,
@@ -247,6 +238,7 @@ export function projectScopedSnapshot(input: {
   scopeId: string
   summaries: readonly SessionSummary[]
   degraded?: readonly DegradedSource[]
+  unreadSessionKeys?: readonly SessionKey[]
   rootKey?: SessionKey | null
   folds?: readonly string[]
   localHost?: string | null
@@ -290,6 +282,7 @@ export function projectScopedSnapshot(input: {
     summaries: input.summaries,
     scope,
     degradedSources: input.degraded ?? [],
+    unreadSessionKeys: input.unreadSessionKeys ?? [],
     mode: input.mode ?? 'desktop',
   })
 
@@ -299,61 +292,51 @@ export function projectScopedSnapshot(input: {
   )
   const isLive = (key: SessionKey) => liveKeys.has(key)
   const groupedAsks = groupScopedAsks(scoped.asks, scope, isResumeResultDue(input.scopeId, now))
-  const askGroups =
-    groupedAsks.length > 0
-      ? groupedAsks.map(group => {
-          const rows = group.rows.map(row => {
-            const shown = askRowToInboxRow(row, idOf(row.sessionKey), actions, now, {
-              scopeId: input.scopeId,
-              readOnly: isReadOnly(row.sessionKey),
-              expectedDigest: input.expectedDigestOf?.(row.sessionKey, row.ask.id),
-              group,
-              localHost: input.localHost,
-            })
-            if (row.ask.kind !== 'stop') return shown
-            const out = (buttons: typeof shown.actions) =>
-              withResumesOut(input.scopeId, group.rows, row, buttons, actions, now, isLive)
-            return {
-              ...shown,
-              actions: out(shown.actions),
-              shownActions: out(shown.shownActions),
-              allActions: out(shown.allActions),
-              ...stopFeedbackOf(input.scopeId, row),
-            }
-          })
-          const heading =
-            group.id === API_ERROR_STOPS.id
-              ? resumeAllGroupFields(input.scopeId, group.rows, actions, now, isLive)
-              : undefined
-          return makeScopedRowGroup(group.id, group.title, group.urgent ? '!' : '?', 'needsYou', rows, '', heading)
-        })
-      : [makeScopedRowGroup('questions', 'Asks', '?', 'needsYou', [], groupEmptyText('Questions'))]
-  const asks: ScopedRow[] = askGroups.flatMap(g => g.rows)
-  linkRowNeighbors(asks)
+  const askGroups = groupedAsks.map(group => {
+    const rows = group.rows.map(row => {
+      const shown = askRowToInboxRow(row, idOf(row.sessionKey), actions, now, {
+        scopeId: input.scopeId,
+        readOnly: isReadOnly(row.sessionKey),
+        expectedDigest: input.expectedDigestOf?.(row.sessionKey, row.ask.id),
+        group,
+        localHost: input.localHost,
+      })
+      if (row.ask.kind !== 'stop') return shown
+      const out = (buttons: typeof shown.actions) =>
+        withResumesOut(input.scopeId, group.rows, row, buttons, actions, now, isLive)
+      return {
+        ...shown,
+        actions: out(shown.actions),
+        shownActions: out(shown.shownActions),
+        allActions: out(shown.allActions),
+        ...stopFeedbackOf(input.scopeId, row),
+      }
+    })
+    const heading =
+      group.id === API_ERROR_STOPS.id
+        ? resumeAllGroupFields(input.scopeId, group.rows, actions, now, isLive)
+        : undefined
+    return makeScopedRowGroup(group.id, group.title, rows, heading)
+  })
+  const asks = rowsWithNeighbors(askGroups)
 
   const groupedFindings = groupScopedFindings(scoped.findings, scope)
-  const findingGroups =
-    groupedFindings.length > 0
-      ? groupedFindings.map(group =>
-          makeScopedRowGroup(
-            group.id,
-            group.title,
-            '◆',
-            'findings',
-            group.rows.map(f =>
-              findingRowToInboxRow(f, idOf(f.sessionKey), actions, {
-                scopeId: input.scopeId,
-                readOnly: isReadOnly(f.sessionKey),
-                expectedDigest: input.expectedDigestOf?.(f.sessionKey, f.finding.id),
-                group,
-                localHost: input.localHost,
-              }),
-            ),
-          ),
-        )
-      : [makeScopedRowGroup('findings', 'Findings', '◆', 'findings', [], groupEmptyText('Findings'))]
-  const findings: ScopedRow[] = findingGroups.flatMap(g => g.rows)
-  linkRowNeighbors(findings)
+  const findingGroups = groupedFindings.map(group =>
+    makeScopedRowGroup(
+      group.id,
+      group.title,
+      group.rows.map(f =>
+        findingRowToInboxRow(f, idOf(f.sessionKey), actions, now, {
+          scopeId: input.scopeId,
+          readOnly: isReadOnly(f.sessionKey),
+          expectedDigest: input.expectedDigestOf?.(f.sessionKey, f.finding.id),
+          group,
+          localHost: input.localHost,
+        }),
+      ),
+    ),
+  )
+  const findings = rowsWithNeighbors(findingGroups)
 
   const quietOpen = input.folds?.includes(SCOPED_QUIET_FOLD_ID) ?? false
   const statusTree = scopedStatusRows(scoped, quietOpen)
@@ -364,7 +347,7 @@ export function projectScopedSnapshot(input: {
     expectedDigestOf: input.expectedDigestOf,
   })
 
-  const degradedText = degradedNotice(scoped.degradedSources)
+  const notices = degradedNotices(scoped.degradedSources, 'exact')
   const textBanner = (id: string, b: Pick<BannerView, 'lead' | 'body' | 'tone'>): Inbox['banners'][number] => ({
     id,
     title: b.lead,
@@ -375,7 +358,7 @@ export function projectScopedSnapshot(input: {
     disabled: false,
   })
   const banners: Inbox['banners'] = [
-    ...(scoped.degradedSources.length > 0 ? [textBanner('scoped-degraded', { ...degradedText, tone: 'warning' })] : []),
+    ...notices.map((notice, n) => textBanner(`scoped-degraded-${n}`, { ...notice, tone: 'warning' })),
     ...scopedNotTakingPressesBanners(scoped.status.nodes, input.isNotTakingPresses ?? (() => false)).map(b =>
       textBanner(b.kind, b),
     ),
@@ -383,16 +366,29 @@ export function projectScopedSnapshot(input: {
 
   const tabCounts = { needsYou: asks.length, findings: findings.length, prs: prLines.length }
   const emptySource = emptyScopedSession(scoped)
-  const asksEmpty = emptyTab(emptySource, { tab: 'needsYou', agent: null, drawn: asks.length, hasBlocker: false })
+  const asksEmpty = emptyTab(emptySource, {
+    tab: 'needsYou',
+    agent: null,
+    drawn: asks.length,
+    hasBlocker: false,
+    unreadSessions: scoped.unreadSessions,
+  })
   const findsEmpty = emptyTab(emptySource, {
     tab: 'findings',
     agent: null,
     drawn: findings.length,
     hasBlocker: false,
+    unreadSessions: scoped.unreadSessions,
   })
-  const prsEmpty = emptyTab(emptySource, { tab: 'prs', place: 'scope', drawn: prLines.length, isFetchingPrs: false })
+  const prsEmpty = emptyTab(emptySource, {
+    tab: 'prs',
+    place: 'scope',
+    drawn: prLines.length,
+    isFetchingPrs: false,
+    unreadSessions: scoped.unreadSessions,
+  })
   const base: Omit<Inbox, 'key'> = {
-    rowVersion: renderVersion({ asks, findings, headings: askGroups.map(g => [g.id, g.actions, g.result]) }),
+    rowVersion: scopedRowsVersion(asks, findings, askGroups),
     foldVersion: 'scoped-0',
     prVersion: renderVersion(prLines),
     sendLabel: ROW_COPY.send,
@@ -411,7 +407,7 @@ export function projectScopedSnapshot(input: {
     running: scoped.counts.running > 0,
     failure: '',
     fresh: scoped.degradedSources.length === 0,
-    statusError: scoped.degradedSources.length > 0 ? degradedText.lead : '',
+    statusError: '',
     asks,
     findings,
     askGroups,
@@ -425,14 +421,13 @@ export function projectScopedSnapshot(input: {
       findsEmpty?.hint ?? (scoped.counts.sessions > 0 ? 'Observations across active sessions appear here.' : ''),
     prLines,
     prNotice: '',
+    prNoticeTone: '',
     prEmptyTitle: prsEmpty?.title ?? '',
     prEmptyHint: prsEmpty?.hint ?? '',
     asksBadge: tabBadge('needsYou', tabCounts) ?? '',
     findsBadge: tabBadge('findings', tabCounts) ?? '',
     prsBadge: tabBadge('prs', tabCounts) ?? '',
-    foldPlans: [
-      { tab: 'status', closed: [], statusFolds: scopedStatusFolds(statusTree), parents: [], rows: [], records: [] },
-    ],
+    foldPlans: [{ tab: 'status', statusFolds: scopedStatusFolds(statusTree), parents: [], rows: [], records: [] }],
     statusGoalHint: '',
     statusGoalKey: '',
     statusSubmitLabel: '',
@@ -442,11 +437,11 @@ export function projectScopedSnapshot(input: {
     statusHasGoal: true,
     statusIsMet: scoped.counts.asks === 0 && scoped.counts.running === 0 && scoped.canSayNothingNeeded,
     statusTitle: scopeName,
-    statusDetail: `${scoped.counts.sessions} sessions · ${scoped.counts.running} running · ${scoped.counts.asks} waiting`,
+    statusDetail: `${plural(scoped.counts.sessions, 'session', 'sessions')} · ${scoped.counts.running} running · ${scoped.counts.asks} waiting`,
+    statusSegments: [],
+    statusBarLabel: '',
     statusNotes: [],
-    statusOffer: '',
     statusHeadingActions: [],
-    statusOfferActions: [],
     statusActions: [],
     statusRows,
     statusVersion: renderVersion(statusRows),

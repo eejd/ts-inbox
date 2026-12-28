@@ -101,7 +101,6 @@ export const OMP: Client = {
     'pr-order': { kind: 'full' },
     'pr-rank-again': { kind: 'full' },
     'clear-merged-and-closed-prs': { kind: 'full' },
-    'pr-closed-list': { kind: 'full' },
     'pr-check-rerun': { kind: 'full' },
     'pr-fetch-notice': { kind: 'full' },
     'help-page': {
@@ -109,8 +108,13 @@ export const OMP: Client = {
       reason: 'The panel takes keys only, so `?` opens Help, and no button does.',
     },
     'status-view-ask': { kind: 'full' },
+    'status-view-link': { kind: 'full' },
+    'status-waits-on-pr': { kind: 'full' },
     'status-goal': { kind: 'full' },
-    'status-done-fold': { kind: 'full' },
+    'goal-bar': {
+      kind: 'different',
+      reason: 'omp draws the segments as lines of text, as the terminal does, and changes them in one draw.',
+    },
     'status-named-fold': { kind: 'full' },
     'status-faint-text': {
       kind: 'different',
@@ -161,5 +165,10 @@ export const OMP: Client = {
         'Draws one omp session, which has no All scope; Resume all in Herdr and Exact resumes its stopped sessions.',
     },
     'not-taking-presses': { kind: 'full' },
+    'fault-report': { kind: 'full' },
+    'next-session': {
+      kind: 'unsupported',
+      reason: 'The panel draws one omp session and knows of no other, so an empty tab points to none.',
+    },
   },
 }

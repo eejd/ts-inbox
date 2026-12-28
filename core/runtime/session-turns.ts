@@ -1,5 +1,7 @@
 import { linkDialogs } from '../domain/dialogs'
+import { isAgentMessage } from '../domain/conversation'
 import { EMPTY } from '../domain/ledger'
+import { withPersonTurn } from '../domain/ledger-expiry'
 import { applyExchangeUpdate, withoutNewAsks } from '../domain/ledger-update'
 import { parseReply } from '../domain/reply-parse'
 import type { Update } from '../domain/reply-parse'
@@ -13,6 +15,7 @@ import type { Host } from '../domain/model-text'
 import type { GitPlace } from '../domain/gh'
 import { linkedPrs, sessionPrs } from '../domain/pr-fetch'
 import { isDismissed } from '../view/pr-views'
+import { withDismissedPrsNamed, withPrsAskedBack } from '../view/pr-asked-back'
 import { withArrival, withUnconfirmed } from '../view/press-reducer'
 import { prRefs, replyPrRefs } from '../domain/pr-refs'
 import type { Exchange, Ledger, Press, Session } from '../../types'
@@ -61,6 +64,7 @@ export function cleared<S extends Session>(s: S): S {
       isUpdating: false,
     },
     lastActions: {},
+    typed: null,
     stop: null,
     overviewFailure: null,
     overviewTurn: nextTurn,
@@ -77,7 +81,7 @@ export type SentBy = { press: Press | null; deliveryId?: string | null }
 /**
  * Records a prompt that arrived and returns what the agent reads beside it, and the press that sent it, if one did.
  * A host that tells its own sends apart from the person's words calls the parts below instead. `delegate` names the
- * session that started this one, or is null when this is not a delegate session.
+ * session that started this one, or is null when this is not a delegate session. `isFromPerson` is as `recordPrompt` says.
  */
 export function notePrompt<S extends Session>(
   host: Host,
@@ -85,9 +89,10 @@ export function notePrompt<S extends Session>(
   text: string,
   isOpen: boolean,
   delegate: DelegateRead,
+  isFromPerson = true,
 ): { state: S; notes: string[]; sentBy: SentBy | null } {
   const matched = matchSent(s, text)
-  const r = recordPrompt(host, startTurn(matched.state), text, isOpen, matched.sentBy, 'prompt', delegate)
+  const r = recordPrompt(host, startTurn(matched.state), text, isOpen, matched.sentBy, 'prompt', delegate, isFromPerson)
 
   return { ...r, sentBy: matched.sentBy }
 }
@@ -262,7 +267,8 @@ export function startTurn<S extends Session>(s: S): S {
 
 /**
  * Records a prompt's words for the turn and returns what the agent reads beside it: the questions a numbered answer
- * refers to, and the inbox when it changed. A prompt after a cut-off turn starts a turn of its own.
+ * refers to, and the inbox when it changed. A prompt after a cut-off turn starts a turn of its own. `isFromPerson` is
+ * false when the host cannot say the person sent a prompt no press sent. Only turns the person started age an open item.
  */
 export function recordPrompt<S extends Session>(
   host: Host,
@@ -272,9 +278,13 @@ export function recordPrompt<S extends Session>(
   sentBy: SentBy | null,
   personSource: 'prompt' | 'command',
   delegate: DelegateRead,
+  isFromPerson = true,
 ): { state: S; notes: string[] } {
   const s = withoutCutOffTurn(current)
-  const ledger = { ...s.ledger, turn: s.ledger.turn + 1 }
+  const isOwnWords = sentBy === null && !isAgentMessage(text)
+  const isPersonTurn = sentBy !== null || (isFromPerson && isOwnWords)
+  const counted = { ...s.ledger, turn: s.ledger.turn + 1 }
+  const ledger = isPersonTurn ? withPersonTurn(counted) : counted
   const r = promptNotes(
     host,
     ledger,
@@ -286,15 +296,14 @@ export function recordPrompt<S extends Session>(
   const promptPerson = s.turn.person === null ? text : `${s.turn.person}\n\n${text}`
   const person = personSource === 'command' ? s.turn.person : promptPerson
 
-  return {
-    state: {
-      ...s,
-      ledger,
-      told: r.told,
-      turn: { ...s.turn, person, trigger: null, press: sentBy?.press ?? s.turn.press },
-    },
-    notes: r.notes,
+  const state = {
+    ...s,
+    ledger,
+    told: r.told,
+    turn: { ...s.turn, person, trigger: null, press: sentBy?.press ?? s.turn.press },
   }
+
+  return { state: isOwnWords ? withDismissedPrsNamed(state, text) : state, notes: r.notes }
 }
 
 export function noteActivity<S extends Session>(s: S, line: string | null): S {
@@ -344,19 +353,29 @@ export function noteCommandOutput<S extends Session>(s: S, command: string, outp
   return ledger === noted.ledger ? noted : { ...noted, ledger }
 }
 
+/** When the person last sent words the session holds: a message they typed, or the prompt that started the turn. */
+export function heardAt(s: Session): number | undefined {
+  const { lastTypedMessageAt, turnStartedAt } = s.presence
+  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter(t => t !== null)
+
+  return times.length > 0 ? Math.max(...times) : undefined
+}
+
 /**
- * Links each PR the reply names, by `replyPrRefs`, except one the person or a fetch dismissed, so a merged PR an agent mentions stays
- * off the PRs tab. Queues the turn's exchange for the inbox model. A turn with no reply queues nothing unless
- * `queuesEmptyReply` is set, as for a turn whose question dialog the person dismissed. `tab` names the tab the
- * inbox shows, for the model's note on what the person sees.
+ * Links each PR the reply names, by `replyPrRefs`, except one the person or a fetch dismissed, so a merged PR an agent
+ * mentions stays off the PRs tab. One the person dismissed comes back as `withPrsAskedBack` says. Queues the turn's
+ * exchange for the inbox model. A turn with no reply queues nothing unless `queuesEmptyReply` is set, as for a turn
+ * whose question dialog the person dismissed. `tab` names the tab the inbox shows, for the model's note on what the
+ * person sees.
  */
 export function endTurn<S extends Session>(
   host: Host,
-  s: S,
+  ended: S,
   reply: string,
   isOpen: boolean,
   { tab = null, queuesEmptyReply = false }: { tab?: ScreenTab | null; queuesEmptyReply?: boolean } = {},
 ): S {
+  const s = withPrsAskedBack(ended, reply)
   const { tracked, repo } = sessionPrs(s)
   const named = replyPrRefs(
     reply,
@@ -381,6 +400,7 @@ export function endTurn<S extends Session>(
     press: s.turn.press,
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
+    heardAt: heardAt(s),
   }
 
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] }

@@ -273,7 +273,7 @@ test('a PR a fetch finds merged settles as ✓ Merged while the PRs tab shows, a
   const holds = { ...NO_HOLDS, shownSince: NOW - 1 }
   const screen = screenOf({ view: sessionView(settled, NOW, SETTLED_MS, holds) })
   const ui = { ...INITIAL_UI, tab: 'prs' as const, shownSince: NOW - 1 }
-  expect(text(screen, ui)).toMatch(/#29 .*✓ Merged/)
+  expect(text(screen, ui)).toMatch(/#29 .*\n.*✓ Merged/)
   expect(keyed(screen, ui, 'u', NOW).press).toEqual({ action: 'pr-undo', ref: 'acme/visor#29' })
 })
 
@@ -365,7 +365,8 @@ test('a thread row reads its comment’s time and a check row its finish time be
 
   expect(threads.length).toBeGreaterThan(0)
   expect(checks.length).toBeGreaterThan(0)
-  for (const t of threads) expect(rowOf(threadRowText(pr, t, {}).title)).toMatch(new RegExp(`${ago(NOW - t.at!)}\\s*$`))
+  for (const t of threads)
+    expect(rowOf(threadRowText(pr, t, {}, NOW).title)).toMatch(new RegExp(`${ago(NOW - t.at!)}\\s*$`))
   for (const c of checks) expect(rowOf(`/ ${c.name}`)).toMatch(new RegExp(`${ago(NOW - c.finishedAt!)}\\s*$`))
 })
 

@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 
-import { DONE_FOLD_PAGE, statusListRows } from '../../core/view/status-folds'
-import { freshUi } from '../../core/view/ui-controller-types'
-import { longDoneFold } from '../../tests/view-contract-sessions'
-import { HERDR_LOOK, applyEvents, buttonEvents, lookUiOf } from '../src/controller'
+import { LEAVE_FADE_MS } from '../../core/view/row-motion'
+import { statusListRows } from '../../core/view/status-folds'
 import type { Block } from '../src/blocks'
 import { tabBlocks } from '../src/draw'
-import { AGENT, NOW, demoScreen, uiOn } from './fixtures'
+import { NO_TRACKS } from '../src/tracks'
+import { NOW, demoScreen, uiOn } from './fixtures'
+import { moveRows } from './move-rows'
 
 test('a Status parent draws a chevron after its name that folds its rows away and opens them, the fold hides the rows under it and its connector, and the press saves the collapse', () => {
   const screen = demoScreen()
@@ -61,27 +61,20 @@ test('the press on a parent’s chevron saves its collapse and opens it again', 
   expect(toggleOf(['s1'])).toEqual({ is: 'collapse', id: 's1', isCollapsed: false })
 })
 
-test('an open done fold ends in Show earlier, and its press lists the rest of the fold at once', () => {
-  const screen = demoScreen(longDoneFold(NOW, AGENT))
-  const fold = screen.view.statusPage.rows.find(r => r.kind === 'done-fold')
-  if (fold?.kind !== 'done-fold') throw new Error('no done fold')
-  const oldest = fold.rows.at(-1)
-  if (!oldest) throw new Error('an empty done fold')
-  const fresh = freshUi(HERDR_LOOK, 'overview')
-  const opened = applyEvents(fresh, screen.view, [{ type: 'status-fold', id: fold.id, isOpen: true }], NOW).ui
-  const openBlocks = tabBlocks(screen, lookUiOf(opened, screen.view))
-  const more = openBlocks.find(b => b.kind === 'more')
-  if (more?.kind !== 'more') throw new Error('no Show earlier line')
-  expect(more).toMatchObject({
-    text: `Show ${fold.rows.length - DONE_FOLD_PAGE} earlier`,
-    change: { statusEarlier: fold.id },
-  })
-  expect(openBlocks.some(b => b.id === oldest.id)).toBe(false)
-
-  const press = buttonEvents({ is: 'view', change: more.change }, opened, 'click')
-  const pressed = applyEvents(opened, screen.view, press, NOW).ui
-  const blocks = tabBlocks(screen, lookUiOf(pressed, screen.view))
-
-  expect(blocks.some(b => b.kind === 'more')).toBe(false)
-  expect(blocks.some(b => b.id === oldest.id)).toBe(true)
+test('a fold’s lines enter shut and open at the next draw, and a shut fold fades them out, then shuts them', () => {
+  const boxesOf = (moved: ReturnType<typeof moveRows>) => lines.map(id => moved.motion.get(id)?.box ?? null)
+  const shut = tabBlocks(demoScreen(), uiOn('overview'))
+  const open = tabBlocks(demoScreen(), uiOn('overview', { statusUnfolded: ['finished-work'] }))
+  const lines = open.filter(b => !shut.some(x => x.id === b.id)).map(b => b.id)
+  expect(lines.length).toBeGreaterThan(0)
+  const rest = moveRows(shut, NO_TRACKS, NOW, true)
+  const start = moveRows(open, rest.tracks, NOW + 1, false)
+  const next = moveRows(open, start.tracks, NOW + 17, false)
+  const back = moveRows(shut, next.tracks, NOW + 50, false)
+  const gone = moveRows(shut, back.tracks, NOW + 50 + LEAVE_FADE_MS, false)
+  expect(boxesOf(start).every(b => b === 'shut')).toBe(true)
+  expect(boxesOf(next).every(b => b === 'open')).toBe(true)
+  expect(lines.map(id => back.motion.get(id)?.isShown)).toEqual(lines.map(() => false))
+  expect(boxesOf(gone).every(b => b === 'shut')).toBe(true)
+  expect(gone.blocks.filter(b => lines.includes(b.id)).length).toBe(lines.length)
 })

@@ -1,9 +1,11 @@
-import type { Child, Item, Subject } from '../../types'
+import type { Child, Item, Milestone, Subject } from '../../types'
 import { askMarkOf, heldToneOf, IDLE_MARK, SUBJECT_MARKS, WAITS_ON_YOU_MARK } from './help'
 import type { StatusTone } from './help'
 import { IDLE_AFTER_MS, isOpen } from '../domain/status-limits'
 import { ago, cutAtPhrase, duration } from '../domain/text'
-import type { StatusBranch, StatusCount, StatusRow, StatusStall } from './status-page'
+import { linkRows } from './status-links'
+import type { StatusLink } from './status-links'
+import type { ChildRow, StatusBranch, StatusRow, StatusStall } from './status-page'
 
 /**
  * The most names a line of names shows, such as a named fold; it counts the rest as "+N more". Two names of up to
@@ -25,10 +27,28 @@ export function namedList(names: readonly string[]): string {
 /** What a named fold says before the names it holds. Each closed status gets its own fold, in this order. */
 export const NAMED_FOLD_TEXT = { done: 'Done: ', dropped: 'Dropped: ' } as const
 
-/** A part's closed work past its rows that the person has not seen, named in one fold for each closed status. */
-export const namedFolds = (prefix: string, named: Subject[], depth: number): StatusRow[] =>
+/**
+ * Closed work the person has not seen: a subject, or a delegate that finished with no subject the list draws or names
+ * to hold it.
+ */
+export type ClosedWork = { kind: 'subject'; subject: Subject } | { kind: 'delegate'; child: Child }
+
+const closedAtOf = (w: ClosedWork): number =>
+  w.kind === 'subject' ? (w.subject.closedAt ?? w.subject.changedAt) : (w.child.endedAt ?? w.child.startedAt)
+
+/** `work` in the order the list draws it, newest first by when each closed. */
+export const newestClosedFirst = (work: ClosedWork[]): ClosedWork[] =>
+  [...work].sort((x, y) => closedAtOf(y) - closedAtOf(x))
+
+/**
+ * A part's closed work past its rows that the person has not seen, named in one fold for each closed status. Each fold
+ * stands only for the work it names, so the work its "+N more" counts stays unseen and shows on a later visit.
+ */
+export const namedFolds = (prefix: string, named: ClosedWork[], depth: number): StatusRow[] =>
   (['done', 'dropped'] as const).flatMap(status => {
-    const closed = named.filter(x => x.status === status)
+    const closed = named
+      .filter(w => (w.kind === 'subject' ? w.subject.status : 'done') === status)
+      .map(w => (w.kind === 'subject' ? w.subject : w.child))
     return closed.length === 0
       ? []
       : [
@@ -38,47 +58,21 @@ export const namedFolds = (prefix: string, named: Subject[], depth: number): Sta
             depth,
             ...SUBJECT_MARKS[status],
             text: `${NAMED_FOLD_TEXT[status]}${namedList(closed.map(x => x.name))}`,
-            subjectIds: closed.map(x => x.id),
+            workIds: closed.slice(0, LISTED_NAMES).map(x => x.id),
           },
         ]
   })
 
-/**
- * A part of the list's subjects: those it draws, the work that closed since the last look past its rows, which a fold
- * names, and those it folds into a count.
- */
-export type PartSplit = {
-  shown: Subject[]
-  newClosed: Subject[]
-  named: Subject[]
-  foldedOpen: Subject[]
-  foldedDone: Subject[]
-}
+/** A part's open work: the subjects it draws, and those it folds into a count. */
+export type OpenSplit = { open: Subject[]; foldedOpen: Subject[] }
+
+/** A part's open work, with its unseen closed work: what it draws as rows, and the rest, which a fold names. */
+export type PartSplit = OpenSplit & { closed: ClosedWork[]; named: ClosedWork[] }
 
 /** The most children drawn under one subject; the rest fold into "+ N more running". */
 export const CHILD_ROWS = 3
 
 const CHILD_MARK: { mark: string; tone: StatusTone } = SUBJECT_MARKS.working
-
-/** The words a `counts` row gives each mark. */
-const COUNT_WORDS: Record<'working' | 'waits-on-other', string> = {
-  working: 'working',
-  'waits-on-other': 'waiting',
-}
-
-/** The statuses a `counts` row counts, in the page's order of marks. Queued work gets no count. */
-const COUNTED_STATUSES = ['working', 'waits-on-other'] as const
-
-/** Whether the counts row counts `x`, and lists it once unfolded. */
-export const isCounted = (x: Subject) => COUNTED_STATUSES.some(status => status === x.status)
-
-/** Open subjects folded into one count for each status that is under way. */
-export function countsByMark(folded: Subject[]): StatusCount[] {
-  return COUNTED_STATUSES.flatMap(status => {
-    const n = folded.filter(x => x.status === status).length
-    return n === 0 ? [] : [{ ...SUBJECT_MARKS[status], text: `${n} ${COUNT_WORDS[status]}` }]
-  })
-}
 
 const MERGED_PREFIX = 'merged in: '
 
@@ -108,7 +102,7 @@ function subjectStall(x: Subject, isHeld: boolean, isWorkRunning: boolean, now: 
 }
 
 /** Whether `c` runs and waits on no one: not a delegate at a question or an approval, and not one that finished. */
-function isChildWorking(c: Child): boolean {
+export function isChildWorking(c: Child): boolean {
   return c.endedAt === null && c.delegateState !== 'blocked'
 }
 
@@ -144,16 +138,23 @@ export const WAS_LEVEL: TextLevel = 'faint'
 export const nameLevelOf = (row: { mark: string }, otherwise: NameLevel): NameLevel =>
   isSettled(row) ? 'faint' : otherwise
 
+/** Whether two names read the same, so a row under another need not say its name again. */
+export const isSameName = (a: string, b: string): boolean => comparableName(a) === comparableName(b)
+
 /** `text`, or `null` when it only repeats the row's `name`, as `comparableName` compares them. */
 export const textBeyondName = (name: string, text: string | null | undefined): string | null =>
   text && comparableName(text) !== comparableName(name) ? text : null
+
+/** The children of `x` in `children`. */
+export const childrenOf = (children: readonly Child[], x: Subject): Child[] =>
+  children.filter(c => c.subjectId === x.id)
 
 /**
  * Whether `c` is the only child of `x` and has the same name, so the subject's row says what the session says and
  * draws no row for it.
  */
-function isNamedLikeSubject(x: Subject, under: readonly Child[]): boolean {
-  return under.length === 1 && comparableName(under[0]!.name) === comparableName(x.name)
+export function isNamedLikeSubject(x: Subject, under: readonly Child[]): boolean {
+  return under.length === 1 && isSameName(under[0]!.name, x.name)
 }
 
 /**
@@ -162,7 +163,7 @@ function isNamedLikeSubject(x: Subject, under: readonly Child[]): boolean {
  * child. A blocked child's ◆ replaces it, since the delegate waits on the person's answer or approval. Such a row has no
  * stall word.
  */
-function carriedByChild(
+export function carriedByChild(
   c: Child,
   isHeld: boolean,
 ): Pick<StatusRow & { kind: 'subject' }, 'mark' | 'tone' | 'isRunning'> | null {
@@ -174,7 +175,7 @@ function carriedByChild(
 }
 
 /**
- * How a finished delegate reads under its name in a done fold: its last note when Herdr showed one, else how long it ran
+ * How a finished delegate no subject row holds reads under its name: its last note when Herdr showed one, else how long it ran
  * and how long ago it finished, as "Ran 40m, finished 2h ago".
  */
 export function finishedLine(c: Pick<Child, 'startedAt' | 'endedAt' | 'summary'>, now: number): string | null {
@@ -185,8 +186,8 @@ export function finishedLine(c: Pick<Child, 'startedAt' | 'endedAt' | 'summary'>
   return `Ran ${duration(c.endedAt - c.startedAt)}, finished ${finished}`
 }
 
-/** A child's row. `text` is the line under its name, which only a finished delegate in a done fold draws. */
-export function childRow(c: Child, branch: StatusBranch | null, depth: number, text: string | null = null): StatusRow {
+/** A child's row. `text` is the line under its name, which only a finished delegate no subject row holds draws. */
+export function childRow(c: Child, branch: StatusBranch | null, depth: number, text: string | null = null): ChildRow {
   const marks =
     c.delegateState === 'finished' ? SUBJECT_MARKS.done : c.delegateState === 'blocked' ? WAITS_ON_YOU_MARK : CHILD_MARK
 
@@ -200,56 +201,6 @@ export function childRow(c: Child, branch: StatusBranch | null, depth: number, t
     text,
     branch,
   }
-}
-
-/**
- * A fold's finished rows `depth` steps in: its subjects and its finished delegates in one list, newest first by when each
- * finished. A subject that has no close time sorts by its last change, and a delegate that has no end time by its last
- * activity.
- */
-export function finishedRows(done: Subject[], settled: Child[], c: ListContext, depth: number): StatusRow[] {
-  const rows = [
-    ...done.map(x => ({ at: x.closedAt ?? x.changedAt, rows: partRows([x], c, depth) })),
-    ...settled.map(ch => ({
-      at: ch.endedAt ?? ch.lastActivityAt ?? ch.startedAt,
-      rows: [childRow(ch, null, depth, finishedLine(ch, c.now))],
-    })),
-  ]
-
-  return rows.sort((x, y) => y.at - x.at).flatMap(r => r.rows)
-}
-
-/** A child with no row under a shown subject, and the shown milestone its subject serves, if any. */
-type LooseChild = { child: Child; milestoneId: string | null }
-
-/**
- * The children the list draws apart from any shown subject. `loose` are those that run, or finished under a
- * milestone, which draw as rows. `settled` are finished delegates that fold into a done fold: those under no
- * milestone, seen or not, and those the person has seen that no subject holds. A finished delegate never stacks as a row.
- */
-export function unplacedChildren(
-  children: readonly Child[],
-  c: {
-    subjects: readonly Subject[]
-    shownIds: ReadonlySet<string>
-    milestoneOf: (x: Subject) => string | null
-    isSettled: (c: Child) => boolean
-    running: readonly Child[]
-  },
-): { loose: LooseChild[]; settled: Child[] } {
-  const unshown = c.running
-    .filter(x => x.subjectId === null || !c.shownIds.has(x.subjectId))
-    .map(child => {
-      const subject = c.subjects.find(y => y.id === child.subjectId)
-      return { child, milestoneId: subject === undefined ? null : c.milestoneOf(subject) }
-    })
-  const isFoldedFinished = (l: LooseChild) => l.child.delegateState === 'finished' && l.milestoneId === null
-  const settled = [
-    ...children.filter(x => c.isSettled(x) && !c.subjects.some(y => y.id === x.subjectId)),
-    ...unshown.filter(isFoldedFinished).map(l => l.child),
-  ].sort((x, y) => (y.endedAt ?? 0) - (x.endedAt ?? 0))
-
-  return { loose: unshown.filter(l => !isFoldedFinished(l)), settled }
 }
 
 /**
@@ -269,7 +220,7 @@ function askWords(items: readonly Item[], ask: { id: string } | null): string | 
  * The open ask that holds up the subject or milestone above it, hung under that row on its tree line: the ask's mark,
  * ? for a question or □ for a task, its words on one line in the tone of its kind, then its View button. It is the
  * first row under the work it holds up and shows while the person has that work folded. `branch` is its place in a
- * subject's tree, as a child's: `last` while no child row follows it. It is null under a milestone, whose rows join
+ * subject's tree, as a child's: `last` while no other row under the subject follows it. It is null under a milestone, whose rows join
  * the milestone's column.
  */
 export type StatusAskRow = {
@@ -305,35 +256,40 @@ export type ListContext = {
   holdKindsOf: (x: Subject) => Item['kind'][]
   askSettingMarkOf: (x: Subject) => { id: string; kind: Item['kind'] } | null
   items: readonly Item[]
+  /** The PRs and findings that hang under an open subject. */
+  linksOf: (x: Subject) => StatusLink[]
+  /** The PRs and findings that hang under an open milestone itself. */
+  milestoneLinksOf: (m: Milestone) => StatusLink[]
   running: Child[]
+  /**
+   * Whether an open subject draws none of its finished delegates, since the goal's fold of finished work has them. One
+   * named like the subject draws in neither: the subject's row stands for it and keeps its own mark.
+   */
+  isFinishedApart: boolean
   isTurnRunning: boolean
   now: number
 }
 
 /**
- * A part of the list at `depth`: its subjects in order, with their children one step in under them. `afterOpen`
- * follows the open subjects, and `afterClosed` the closed ones, which come last.
+ * Subjects as rows at `depth`, in the order given, with their asks, links and children one step in under them.
  */
-export function partRows(
-  shown: Subject[],
-  c: ListContext,
-  depth: number,
-  afterOpen: StatusRow[] = [],
-  afterClosed: StatusRow[] = [],
-): StatusRow[] {
+export function partRows(shown: Subject[], c: ListContext, depth: number): StatusRow[] {
   const rows: StatusRow[] = []
-  const firstClosed = shown.findIndex(x => !isOpen(x))
-  for (const [i, x] of shown.entries()) {
-    if (i === firstClosed) rows.push(...afterOpen)
-    const under = c.running.filter(ch => ch.subjectId === x.id)
+  for (const x of shown) {
+    const children = childrenOf(c.running, x)
+    const isFinishedDrawn = !c.isFinishedApart || !isOpen(x)
+    const under = isFinishedDrawn ? children : children.filter(ch => ch.delegateState !== 'finished')
     const shownUnder = under.slice(0, CHILD_ROWS)
     const isMore = under.length > CHILD_ROWS
     const isRunning = x.status === 'working' && !c.isHeld(x) && (c.isTurnRunning || under.some(isChildWorking))
     const isIdle = x.status === 'working' && !isRunning
     const isWorkRunning = isRunning || under.some(ch => ch.endedAt === null)
-    const lone = isOpen(x) && isNamedLikeSubject(x, under) ? under[0]! : null
-    const carried = lone ? carriedByChild(lone, c.isHeld(x)) : null
-    const hasChildren = under.length > 0 && lone === null
+    const lone = isOpen(x) && isNamedLikeSubject(x, children) ? (children[0] ?? null) : null
+    const isLoneDrawn = lone !== null && (isFinishedDrawn || lone.delegateState !== 'finished')
+    const carried = isLoneDrawn ? carriedByChild(lone, c.isHeld(x)) : null
+    const hasChildRows = under.length > 0 && lone === null
+    const links = linkRows(x.id, c.linksOf(x), depth + 1, hasChildRows ? 'mid' : 'last')
+    const hasChildren = hasChildRows || links.length > 0
     const asks = askRows(x.id, c.askSettingMarkOf(x), c.items, depth + 1, hasChildren ? 'mid' : 'last')
     const ownMark = isIdle ? IDLE_MARK : SUBJECT_MARKS[x.status]
     const ownStall = subjectStall(x, c.isHeld(x), isWorkRunning, c.now)
@@ -352,15 +308,17 @@ export function partRows(
       was: c.isNew(x) ? x.was : null,
       hasChildren,
       foldCount: lone === null ? under.length : 0,
+      standsFor: lone?.id ?? null,
       ask: asks[0]?.ask ?? null,
     })
-    rows.push(...asks)
+    rows.push(...asks, ...links)
     if (lone === null)
       rows.push(
         ...shownUnder.map((ch, n) => childRow(ch, n === shownUnder.length - 1 && !isMore ? 'last' : 'mid', depth + 1)),
       )
     const hidden = under.slice(CHILD_ROWS)
-    const isEveryHiddenRunning = hidden.every(ch => ch.delegateState !== 'finished')
+    const live = hidden.filter(ch => ch.delegateState !== 'finished')
+    const isEveryHiddenRunning = live.length === hidden.length
     if (isMore)
       rows.push({
         kind: 'more',
@@ -368,10 +326,10 @@ export function partRows(
         depth: depth + 1,
         text: `+ ${hidden.length} more${isEveryHiddenRunning ? ' running' : ''}`,
         branch: 'last',
+        live: live.map((ch, n) => childRow(ch, n === hidden.length - 1 ? 'last' : 'mid', depth + 1)),
+        finishedCount: hidden.length - live.length,
       })
   }
-  if (firstClosed === -1) rows.push(...afterOpen)
-  rows.push(...afterClosed)
 
   return rows
 }

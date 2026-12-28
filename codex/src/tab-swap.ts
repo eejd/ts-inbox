@@ -4,11 +4,12 @@ import { PRESS_TIMEOUT_MS } from '../../core/view/session-view'
 import { restoredUi } from '../../core/view/ui-controller'
 import { freshUi, NO_UI_CURSOR } from '../../core/view/ui-controller-types'
 import type { UiState } from '../../core/view/ui-controller-types'
-import type { Draft, FoldKind } from '../../types'
+import type { Draft } from '../../types'
 import { tabState, inboxWindow, handoff, root, CODEX_LOOK } from './tab-state'
 import type { Kept, CandidatePage, PageHandoff } from './tab-state'
 import { later, cancelTimer, dispose, callTool, READ_TIMEOUT_MS } from './tab-host'
 import { applyPageVariables } from './tab-page-variables'
+import { saveTyped } from './tab-typed'
 
 const KEPT_KEY = 'inbox-tab-kept'
 
@@ -20,6 +21,8 @@ const KEPT_KEY = 'inbox-tab-kept'
 export function keptOf(ui: UiState, isDemo: boolean): Kept {
   return {
     version: isRowTab(ui.tab) ? 1 : 2,
+    thread: tabState.thread,
+    draftGeneration: tabState.draftGeneration,
     isDemo,
     tab: ui.tab,
     selection: {
@@ -30,7 +33,7 @@ export function keptOf(ui: UiState, isDemo: boolean): Kept {
     typing: ui.typing,
     drafts: Object.entries(ui.drafts).filter(([id, d]) => ui.sentReplies[id]?.text !== d.text.trim()),
     optionsShown: [...ui.optionsShown],
-    unfolded: [...ui.unfolded],
+    unfolded: [],
     ...(ui.shownSince === null ? {} : { shownSince: ui.shownSince }),
     statusUnfolded: [...ui.statusUnfolded],
     ui: { version: 3, state: restoredUi(ui) },
@@ -44,7 +47,6 @@ export function uiOfKept(kept: Kept, now: number): UiState {
   const cursor = (id: string | null) => (id ? { id, index: 0, guard: null } : NO_UI_CURSOR)
   // A draft an earlier page kept as text began before now, so a row that closed before this page stays closed.
   const draft = (d: Draft | string): Draft => (typeof d === 'string' ? { text: d, since: now } : d)
-  const unfolded = kept.unfolded.flatMap((g): FoldKind[] => (g === 'finding' ? ['issue', 'opportunity'] : [g]))
 
   return {
     ...fresh,
@@ -54,7 +56,6 @@ export function uiOfKept(kept: Kept, now: number): UiState {
     typing: kept.typing,
     drafts: Object.fromEntries(kept.drafts.map(([id, d]) => [id, draft(d)])),
     optionsShown: [...kept.optionsShown],
-    unfolded: [...new Set(unfolded)],
     statusUnfolded: [...(kept.statusUnfolded ?? [])],
   }
 }
@@ -71,6 +72,12 @@ export function restoreState(incoming?: Kept): boolean {
     } catch {}
   }
   if (kept?.version !== 1 && kept?.version !== 2) return false
+  if (kept.thread) {
+    const isOther = kept.thread !== tabState.thread || (kept.draftGeneration ?? 0) !== tabState.draftGeneration
+    if (tabState.thread && isOther) return false
+    tabState.thread = kept.thread
+    tabState.draftGeneration = kept.draftGeneration ?? 0
+  }
   tabState.isDemo = kept.isDemo
   tabState.ui = uiOfKept(kept, Date.now())
   tabState.focusField = tabState.ui.typing
@@ -173,6 +180,7 @@ export async function swapPage(target: string) {
       if (isCurrent || tries >= PREPARE_TRIES - 1) break
     }
     if (tabState.isDisposed || tabState.requestedPage !== target || staged.aborted) return
+    saveTyped()
     const kept = keptOf(tabState.ui, tabState.isDemo)
     root.replaceWith(nextRoot)
     try {

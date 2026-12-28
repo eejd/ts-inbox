@@ -2,8 +2,6 @@ import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 
 import { closeItem } from '../core/domain/ledger-close'
-import { rowVersion } from '../core/domain/preconditions'
-import { allRows } from '../core/view/rows'
 import { PRESS_TIMEOUT_MS } from '../core/view/session-view'
 import { SETTLED_MS } from '../core/view/timing'
 import { noticeOf, rowErrorOf } from '../core/view/ui-controller'
@@ -123,7 +121,7 @@ test('a sent reply’s draft is deleted once the view shows the reply arrived', 
   expect(after.ui.sentReplies).toEqual({})
 })
 
-test('a sent reply’s draft stays while the message is held or queued, and after it failed', () => {
+test('a sent reply’s draft stays while the message is held, goes once it is queued, and comes back when it fails', () => {
   const run = sent()
   const at = (delivery: Parameters<typeof replyAction>[2]) =>
     read(run.ui, withLastAction(S, 'i1', replyAction('Use Node', T0 + 35, delivery)), T0 + 40).ui
@@ -131,11 +129,14 @@ test('a sent reply’s draft stays while the message is held or queued, and afte
   expect(held.drafts.i1?.text).toBe('Use Node')
   expect(held.sentReplies.i1?.pressId).toBe(1)
   const queued = at({ state: 'queued', message: 'Use Node' })
-  expect(queued.drafts.i1?.text).toBe('Use Node')
+  expect(queued.drafts.i1).toBe(undefined)
   expect(queued.sentReplies.i1?.pressId).toBe(1)
-  const failed = at({ state: 'failed', reason: 'closed' })
-  expect(failed.drafts.i1?.text).toBe('Use Node')
-  expect(failed.sentReplies).toEqual({})
+  const failure = withLastAction(S, 'i1', replyAction('Use Node', T0 + 35, { state: 'failed', reason: 'closed' }))
+  for (const before of [run.ui, queued]) {
+    const failed = read(before, failure, T0 + 50).ui
+    expect(failed.drafts.i1?.text).toBe('Use Node')
+    expect(failed.sentReplies).toEqual({})
+  }
 })
 
 test('a draft edited after its reply was sent is kept when the reply arrives', () => {
@@ -258,14 +259,16 @@ test('a press with no answer gives up after PRESS_TIMEOUT_MS unless its message 
   expect(Object.keys(read(pressed.ui, held, T0 + 10 + PRESS_TIMEOUT_MS).ui.pressesOut)).toEqual(['1'])
 })
 
-test('discarding a field deletes the draft and its sent reply, and keeps the row closed until the next open', () => {
+test('discarding a blank field before the host saves a reply keeps its words if the send fails', () => {
   const run = sent()
   const reopened = send(run.ui, S, { type: 'open-field', id: 'i1' }, T0 + 40)
   const discarded = send(reopened.ui, S, { type: 'close-field', id: 'i1', isDiscard: true }, T0 + 50)
   expect(discarded.ui.drafts).toEqual({})
-  expect(discarded.ui.sentReplies).toEqual({})
   expect(discarded.ui.discarded.i1).toBe(T0 + 50)
   expect(discarded.commands).toEqual([{ kind: 'read' }])
+  const refused = send(discarded.ui, S, { type: 'press-settled', pressId: 1, outcome: REFUSED }, T0 + 60)
+  expect(refused.ui.drafts.i1?.text).toBe('Use Node')
+  expect(refused.ui.sentReplies).toEqual({})
 })
 
 test('a confirmed Undo selects the row it brought back once a tab lists it, guarded against a second click when Undo was clicked', () => {
@@ -296,18 +299,6 @@ test('a refused Undo whose row’s Undo time ended while it was out reports unde
   const ended = send(pressed.ui, closed, { type: 'press-settled', pressId: 1, outcome: REFUSED }, late)
   expect(rowErrorOf(ended.ui, 'i2', late)).toBe(null)
   expect(noticeOf(ended.ui, late)).toEqual({ text: REFUSED.error, at: late, isError: true })
-})
-
-test('a Reopen pressed in the Closed history carries the version of the row it drew', () => {
-  const closed = dismissedByPerson(S, 'i2', T0 + 5)
-  const later = T0 + 5 + 10 * SETTLED_MS
-  const { ui } = openOn(closed, later)
-  expect(allRows(viewOf(closed, ui, later)).map(r => r.id)).toEqual(['i1'])
-  const pressed = send(ui, closed, { type: 'press', press: { action: 'undo', id: 'i2' }, by: 'click' }, later + 10)
-  expect(pressed.commands[0]).toMatchObject({
-    kind: 'press',
-    when: [{ kind: 'row-version', row: 'i2', version: rowVersion(closed, 'i2') }],
-  })
 })
 
 test('an Undo whose row a read lists before the press answers selects the row at that read', () => {

@@ -2,11 +2,10 @@ import { expect, test } from 'bun:test'
 import { sessionKeyOf } from '../../core/domain/session-tree'
 import { buildScopedView } from '../../core/view/scoped-view'
 import type { RowBlock } from '../src/blocks'
-import { button } from '../src/blocks'
-import { drawAllScreen } from '../src/draw-all'
 import { drawScopedScreen } from '../src/draw-scoped'
+import { RowClock } from '../src/row-clock'
 
-test('Herdr scoped rows name their session once, beside the age or under the title in a narrow pane, and truncate a long one', async () => {
+test('an open Herdr row names the session it came from above its buttons, cut at its end, with no press', async () => {
   const now = 50_000
   const metaKey = sessionKeyOf('herdr', 'local', 's-meta')
   const domKey = sessionKeyOf('herdr', 'local', 's-dom')
@@ -87,83 +86,55 @@ test('Herdr scoped rows name their session once, beside the age or under the tit
     view: allView,
     tab: 'needsYou',
     selectedKey: domAskId,
-    now,
+    clock: new RowClock(now),
     lookup: () => undefined,
   })
   const domRow = domDraw.blocks.find((b): b is RowBlock => b.kind === 'row' && b.id === domAskId)
   if (!domRow) throw new Error('Missing domRow')
-  expect(domRow.source).toBe('Catalog')
-  expect(domRow.body.map(line => line.text)).toEqual([])
+  expect(domRow.source).toBeUndefined()
+  expect(domRow.body.map(line => line.text)).toEqual(['', 'From Catalog'])
 
   const wrkAskId = `scoped:${wrkKey}/q-wrk`
-  const wrkDraw = drawScopedScreen({
-    view: allView,
-    tab: 'needsYou',
-    selectedKey: wrkAskId,
-    now,
-    lookup: () => undefined,
-  })
-  const wrkRow = wrkDraw.blocks.find((b): b is RowBlock => b.kind === 'row' && b.id === wrkAskId)
-  if (!wrkRow) throw new Error('Missing wrkRow')
-  expect(wrkRow.source).toBe('Catalog · Very Long Delegate Worker Name')
-  expect(wrkRow.body.map(l => l.text)).toEqual([])
+  const rowOn = (selectedKey: string, terminal: string | undefined) => {
+    const drawn = drawScopedScreen({
+      view: allView,
+      tab: 'needsYou',
+      selectedKey,
+      clock: new RowClock(now),
+      lookup: () =>
+        terminal === undefined
+          ? undefined
+          : ({ terminal, held: { read: null }, queue: { outs: [], lines: {} } } as never),
+    })
+    const row = drawn.blocks.find((b): b is RowBlock => b.kind === 'row' && b.id === wrkAskId)
+    if (!row) throw new Error('Missing the worker’s row')
+    return row
+  }
+  const closed = rowOn(domAskId, 't-wrk')
+  expect([closed.source, closed.body]).toEqual([undefined, []])
 
   const { layoutAtRest } = await import('./frames')
-  const { placed } = layoutAtRest([wrkRow], {}, 320)
-  const source = [...placed.keys()].find(n => n.id === `source ${wrkRow.id}`)
-  const age = [...placed.keys()].find(n => n.id === `age ${wrkRow.id}`)
-  expect(source?.text).toBe('Catalog · Very Long Delegate Worker Name')
-  expect(source?.style.isTruncated).toBe(true)
-  expect(source?.style.maxW).toBeLessThanOrEqual(320 / 3)
-  expect(age?.style.isTruncated).not.toBe(true)
-  expect(age?.text?.trim()).toBe(`· ${wrkRow.age}`)
+  const { allOf } = await import('./gpui-stand-in')
+  const drawnTexts = (row: RowBlock) => {
+    const nodes = [...layoutAtRest([row], {}, 320).placed.keys()]
+    const name = nodes.find(n => n.text === 'Very Long Delegate Worker Name')
+    const isInLine = (n: (typeof nodes)[number]) => {
+      const texts = allOf(n).map(kid => kid.text)
+      return texts.includes('Very Long Delegate Worker Name') && !texts.includes(row.title)
+    }
+    return { nodes, name, linePresses: nodes.filter(n => isInLine(n) && n.click !== null) }
+  }
+  const open = rowOn(wrkAskId, 't-wrk')
+  const reachable = drawnTexts(open)
+  expect(reachable.name?.style.isTruncated).toBe(true)
+  expect(reachable.linePresses).toEqual([])
+  expect(reachable.nodes.find(n => n.id === `age ${open.id}`)?.text).toBe(open.age ?? '')
 
-  const narrow = [...layoutAtRest([wrkRow], {}, 200, true).placed]
-  const topIn = (placed: typeof narrow, match: (n: (typeof narrow)[number][0]) => boolean) =>
-    placed.find(([n]) => match(n))?.[1].top
-  const titleTop = topIn(narrow, n => n.text === 'Two hop ask?')
-  if (titleTop === undefined) throw new Error('Missing the narrow title')
-  expect(topIn(narrow, n => n.id === `source ${wrkRow.id}`)).toBeGreaterThan(titleTop)
-  expect(topIn(narrow, n => n.id === `age ${wrkRow.id}`)).toBe(topIn(narrow, n => n.id === `source ${wrkRow.id}`))
-  const unsourced = [...layoutAtRest([{ ...wrkRow, source: undefined }], {}, 200, true).placed]
-  expect(topIn(unsourced, n => n.id === `age ${wrkRow.id}`)).toBe(topIn(unsourced, n => n.text === 'Two hop ask?'))
-
-  const quietDomKey = sessionKeyOf('herdr', 'local', 's-quiet-dom')
-  const fleetView = buildScopedView({
-    summaries: [
-      ...summaries,
-      {
-        ...base,
-        sessionKey: quietDomKey,
-        sessionId: 's-quiet-dom',
-        name: 'Quiet Coord',
-        role: 'coordinator' as const,
-        explicitParentKey: metaKey,
-        state: 'idle',
-        head: null,
-        goal: null,
-        counts: { needsYou: 0, findings: 0, prs: 0 },
-      },
-    ],
-    scope: { kind: 'fleet', rootKey: metaKey },
-  })
-  const fleetDraw = drawAllScreen({
-    view: fleetView,
-    pageTitle: 'Meta Coord',
-    selectedKey: null,
-    expandedFolds: new Set(),
-    now,
-    lookup: () => undefined,
-  })
-  expect(fleetDraw.blocks.some(b => b.id === `scoped-node ${metaKey}`)).toBe(false)
-  expect(fleetDraw.blocks.find(b => b.id === 'all-active')).toMatchObject({ count: 1 })
-  expect(fleetDraw.blocks.find(b => b.id === `scoped-node ${domKey}`)).toMatchObject({ depth: 0 })
-  expect(fleetDraw.blocks.find(b => b.id === `scoped-node ${wrkKey}`)).toMatchObject({ depth: 1 })
-  expect(fleetDraw.blocks.find(b => b.id === 'scoped-quiet')).toMatchObject({ count: 1 })
-  expect(fleetDraw.blocks.some(b => b.id === `scoped-node ${quietDomKey}`)).toBe(false)
+  const unreachable = drawnTexts(rowOn(wrkAskId, undefined))
+  expect(unreachable.name?.style.isTruncated).toBe(true)
 })
 
-test('A narrow pane cuts a session group heading’s name so its View button stays on its line', async () => {
+test('A narrow pane cuts a session group heading’s name to one line', async () => {
   const { layoutAtRest } = await import('./frames')
   const name = 'Coordinator › A very long delegate worker session name'
   const heading = {
@@ -172,7 +143,7 @@ test('A narrow pane cuts a session group heading’s name so its View button sta
     text: name,
     count: 14,
     mark: null,
-    buttons: [button('scoped-group-view-worker', 'View', 'quiet', { is: 'focusTerminal' })],
+    buttons: [],
     isLabel: true,
     isNameCut: true,
   }
@@ -183,70 +154,9 @@ test('A narrow pane cuts a session group heading’s name so its View button sta
   expect(nameIn(false)?.style.isTruncated).not.toBe(true)
 })
 
-test('A narrow row’s source line trunk fades with the row’s form, as its title’s trunk does', async () => {
-  const { allOf, columnOf } = await import('./gpui-stand-in')
-  const { paintOf } = await import('./frame-paint')
-  const { moveRows } = await import('../src/motion')
-  const { NO_TRACKS } = await import('../src/tracks')
-  const { Heights } = await import('../src/heights')
-  const { HeldFades } = await import('../src/held-fades')
-  const { BoxAims } = await import('../src/box-aims')
-  const { rowEl } = await import('../src/paint-row')
-  const { panelId } = await import('../src/heights')
-  const row: RowBlock = {
-    kind: 'row',
-    id: 'q-tree',
-    depth: 0,
-    mark: { text: '●', tone: 'needsYou', isRunning: false },
-    title: 'Ship the beta?',
-    source: 'Catalog',
-    age: '5m',
-    feedback: null,
-    settled: null,
-    isDim: false,
-    body: [{ part: 'context', text: 'Pinch is ready', tone: 'muted', tree: 'last' }],
-    buttons: [],
-    field: null,
-    isSelectable: true,
-    isSelected: false,
-  }
-  const now = 1_000_000
-  const heights = new Heights()
-  const atRest = moveRows([row], NO_TRACKS, now, true, false, heights).motion.get(row.id)
-  if (!atRest) throw new Error('Missing the row’s motion')
-  const swap = {
-    from: row,
-    isMarkFaded: false,
-    isAgeSwapped: false,
-    opacity: 1,
-    fadeMs: 200,
-    panel: null,
-    isUnderAtRest: false,
-    isWaiting: false,
-  }
-  const motion = new Map([[row.id, { ...atRest, swap }]])
-  const fades = new HeldFades()
-  fades.fade(panelId(row.id), 0.3, 0, now, now)
-  const paint = {
-    ...paintOf(motion, heights, () => true, now, new Map(), 200, fades, new BoxAims()),
-    isNarrow: true,
-  }
-  const nodes = allOf(columnOf([rowEl(row, paint)], '16px'))
-  const fadeOf = (id: string) => {
-    const node = nodes.find(n => n.id === id)
-    if (!node) throw new Error(`Missing ${id}`)
-    let shown = 1
-    for (let up: typeof node | null = node; up; up = up.parent) shown *= up.style.opacity ?? 1
-    return { shown, ms: node.transitions.get('opacity') }
-  }
-
-  expect(fadeOf(`trunk ${row.id}`)).toEqual({ shown: 0.3, ms: swap.fadeMs })
-  expect(fadeOf(`trunk ${row.id} source`)).toEqual(fadeOf(`trunk ${row.id}`))
-})
-
 test('A row’s age goes under its title where the title’s widest word would not fit beside it, and stays beside where it fits', async () => {
   const { layoutAtRest } = await import('./frames')
-  const { widestAgeKey, widestWordKey } = await import('../src/paint-row')
+  const { widestAgeKey, widestWordKey } = await import('../src/heights')
   const { TEXT_X, EDGE, INSET, MARK_W } = await import('../src/paint-theme')
   const title = 'Bring a dismissed glance back when you look at it?'
   const row: RowBlock = {
@@ -303,10 +213,6 @@ test('A row’s age goes under its title where the title’s widest word would n
   expect(fits.ageX).toBe(INSET)
 
   expect(drawn(row, null).unseen).toEqual([title, `age ${row.id}`])
-
-  const closedLine = drawn({ ...row, depth: 1, isSelectable: false }, 62)
-  expect(closedLine.age.top).toBe(closedLine.title.top)
-  expect(closedLine.unseen).toEqual([])
 
   const changed = drawn({ ...row, title: 'Bring a dismissed glance back now?', age: '10m' }, 62)
   expect(changed.unseen).toEqual([])

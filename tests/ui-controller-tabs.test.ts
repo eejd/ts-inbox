@@ -1,10 +1,15 @@
 import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 
+import { pressOn } from '../core/runtime/session-presses'
+import { demoSession } from '../core/view/demo'
+import { prMarkId, prRowWaits } from '../core/view/pr-rows'
 import type { SessionView } from '../core/view/session-view'
-import { FOLD_QUIET_MS, SETTLED_MS } from '../core/view/timing'
+import { FOLD_QUIET_MS, NO_HOLDS, SETTLED_MS } from '../core/view/timing'
 import { reduceUi } from '../core/view/ui-controller'
+import { openRowOf, selectedOf } from '../core/view/ui-controller-selection'
 import { freshUi } from '../core/view/ui-controller-types'
+import type { LastAction } from '../types'
 import {
   closedByAgent,
   FACTS,
@@ -138,15 +143,95 @@ test('a page shown again moves to Asks when a question waits and keeps what it r
   expect(run.ui.opensOnAsks).toBe(false)
 })
 
-test('a row recorded while the page is hidden gets no new-row tint', () => {
+test('a row recorded while the page is hidden starts its new-row tint when the page shows', () => {
   const s = sessionWith({ findings: [finding('f1')] })
   const start = openOn(s, T0, 'findings')
   const hidden = send(start.ui, s, { type: 'visible', isVisible: false }, T0 + 10)
-  const run = read(hidden.ui, withFindings(s, [finding('f1'), finding('f2')]), T0 + 20)
-  expect(Object.keys(run.ui.newRows)).toEqual([])
+  const arrived = withFindings(s, [finding('f1'), finding('f2')])
+  const run = read(hidden.ui, arrived, T0 + 20)
+  expect(run.ui.newRows.f2?.shownAt).toBeNull()
+  const shown = send(run.ui, arrived, { type: 'visible', isVisible: true }, T0 + 60_000)
+  expect(shown.ui.newRows.f2?.shownAt).toBe(T0 + 60_000)
   const shownRun = read(start.ui, withFindings(s, [finding('f1'), finding('f2')]), T0 + 20)
   expect(shownRun.ui.newRows.f2?.shownAt).toBe(T0 + 20)
 })
+
+const outOfSight = {
+  'the page is hidden': [
+    { type: 'visible', isVisible: false },
+    { type: 'visible', isVisible: true },
+  ],
+  'Help shows': [
+    { type: 'show-help', isShown: true },
+    { type: 'show-help', isShown: false },
+  ],
+} as const
+
+for (const [when, [away, back]] of Object.entries(outOfSight)) {
+  test(`a row closed while ${when} is folded and untinted at once after, and one closed since stays a while`, () => {
+    const s = sessionWith({ items: [question('i1'), question('i2')] })
+    const isWaiting = (run: ReturnType<typeof send>, session: typeof s, id: string, now: number) =>
+      viewOf(session, run.ui, now).needsYou.questions.some(r => r.id === id)
+    const left = send(openOn(s).ui, s, away, T0 + 10)
+    const one = closedByAgent(s, 'i1', T0 + 100)
+    const returned = read(send(read(left.ui, one, T0 + 100).ui, one, back, T0 + 200).ui, one, T0 + 210)
+    expect([isWaiting(returned, one, 'i1', T0 + 210), Object.keys(returned.ui.closedSeen)]).toEqual([false, []])
+    const both = closedByAgent(one, 'i2', T0 + 300)
+    expect(isWaiting(read(returned.ui, both, T0 + 310), both, 'i2', T0 + 310)).toBe(true)
+  })
+}
+
+for (const [when, [away, back]] of Object.entries(outOfSight)) {
+  test(`an answer pressed in another client while ${when} starts its title tint once, on the return`, () => {
+    const s = sessionWith({ items: [{ ...question('i1'), options: ['Yes', 'No'] }] })
+    const placing = { settleWindowMs: SETTLED_MS, holds: { ...NO_HOLDS, shownSince: T0 } }
+    const compare = { comparePage: '', compareInBackground: false }
+    const pressed = pressOn(s, { id: 'i1', action: 'answer', option: 'Yes' }, T0 + 100, placing, compare)
+    if ('stale' in pressed) throw new Error('the answer did not apply')
+    const answered = { ...s, ledger: pressed.ledger, lastActions: pressed.lasts }
+    const during = read(send(openOn(s).ui, s, away, T0 + 10).ui, answered, T0 + 200)
+    const returned = send(during.ui, answered, back, T0 + 600)
+    const reread = read(returned.ui, answered, T0 + 2_000)
+    const tints = [during, returned, reread].map(run => Object.values(run.ui.closedSeen))
+    expect(tints).toEqual([[], [T0 + 600], [T0 + 600]])
+  })
+}
+
+for (const [when, [away, back]] of Object.entries(outOfSight)) {
+  test(`a row closed in sight keeps its place while ${when} for a moment, however often that happens`, () => {
+    const s = sessionWith({ items: [question('i1'), question('i2'), question('i3')] })
+    const start = openOn(s)
+    const seen = closedByAgent(s, 'i1', T0 + 10)
+    const trip = (ui: typeof start.ui, session: typeof s, at: number) =>
+      read(send(read(send(ui, session, away, at).ui, session, at + 6).ui, session, back, at + 10).ui, session, at + 11)
+    const once = trip(read(start.ui, seen, T0 + 11).ui, closedByAgent(seen, 'i2', T0 + 25), T0 + 20)
+    const both = closedByAgent(closedByAgent(seen, 'i2', T0 + 25), 'i3', T0 + 45)
+    const twice = trip(once.ui, both, T0 + 40)
+    const listed = (ui: typeof start.ui, now: number) => viewOf(both, ui, now).needsYou.questions.map(r => r.id)
+    expect(listed(twice.ui, T0 + 60)).toEqual(['i1'])
+    let { ui } = twice
+    for (let at = T0 + 100; at < T0 + 1_000; at += 50) ui = trip(ui, both, at).ui
+    expect(listed(ui, T0 + 1_000)).toEqual([])
+    expect(ui.timesAway.length).toBeLessThan(10)
+  })
+}
+
+for (const [when, [away, back]] of Object.entries(outOfSight)) {
+  test(`a press that finishes while ${when} is tinted once the list is back in sight`, () => {
+    const s = sessionWith({ findings: [finding('f1')] })
+    const pressed: LastAction = { kind: 'talk', action: 'explain', text: 'Explain', at: T0 + 5, turnsStarted: 0 }
+    const waiting = { ...s, lastActions: { f1: pressed } }
+    const left = send(read(openOn(s, T0, 'findings').ui, waiting, T0 + 10).ui, waiting, away, T0 + 20)
+    const done = {
+      ...waiting,
+      lastActions: { f1: { ...pressed, repliedAt: T0 + 50_000 } },
+      presence: { ...s.presence, turnsStarted: 1, turnsApplied: 1 },
+    }
+    const during = read(left.ui, done, T0 + 60_000)
+    const returned = read(send(during.ui, done, back, T0 + 120_000).ui, done, T0 + 120_001)
+    expect([Object.keys(during.ui.closedSeen), Object.values(returned.ui.closedSeen)]).toEqual([[], [T0 + 120_001]])
+  })
+}
 
 test('a row recorded while Help shows starts its new-row tint when Help closes', () => {
   const s = sessionWith({ findings: [finding('f1')] })
@@ -185,10 +270,10 @@ test('switching the demo on or off starts the look over as it opens and keeps dr
   const s = sessionWith({ items: [question('i1')] })
   const start = openOn(s)
   const drafted = send(start.ui, s, { type: 'edit-draft', id: 'i1', text: 'Maybe' }, T0 + 10)
-  const folded = send(drafted.ui, s, { type: 'fold', fold: 'question', isOpen: true }, T0 + 20)
+  const folded = send(drafted.ui, s, { type: 'status-fold', id: 'more-open-work', isOpen: true }, T0 + 20)
   const reset = send(folded.ui, s, { type: 'reset' }, T0 + 30)
   expect(reset.ui.drafts.i1?.text).toBe('Maybe')
-  expect(reset.ui.unfolded).toEqual(['question'])
+  expect(reset.ui.statusUnfolded).toEqual(['more-open-work'])
   expect(reset.ui.isOpening).toBe(true)
   expect(reset.ui.shownSince).toBe(T0 + 30)
   expect(reset.ui.rowsSeen).toEqual({})
@@ -253,8 +338,60 @@ test('showing an ask from another tab keeps the Asks tab’s place and reveals t
   const s = sessionWith({ items: [question('i1'), question('i2')], findings: [finding('f1')] })
   const start = openOn(s)
   const away = send(start.ui, s, { type: 'show-tab', tab: 'findings' }, T0 + 10)
-  const asked = send(away.ui, s, { type: 'show-ask', id: 'i2', by: 'click' }, T0 + 20)
+  const asked = send(away.ui, s, { type: 'show-row', tab: 'needsYou', id: 'i2', by: 'click' }, T0 + 20)
   expect(asked.ui.tab).toBe('needsYou')
   expect(asked.commands).toContainEqual({ kind: 'tab-shown', tab: 'needsYou', startsOver: false })
   expect(asked.commands).toContainEqual({ kind: 'reveal', tab: 'needsYou', id: 'i2', closedId: null })
+})
+
+test('showing a finding from the Status opens it on the Finds tab and reveals it', () => {
+  const s = sessionWith({ items: [question('i1')], findings: [finding('f1'), finding('f2')] })
+  const start = openOn(s)
+  const shown = send(start.ui, s, { type: 'show-row', tab: 'findings', id: 'f2', by: 'click' }, T0 + 10)
+  expect(shown.ui.tab).toBe('findings')
+  expect(shown.commands).toContainEqual({ kind: 'reveal', tab: 'findings', id: 'f2', closedId: null })
+})
+
+test('showing a finding the person collapsed opens it', () => {
+  const s = sessionWith({ findings: [finding('f1'), finding('f2')] })
+  const start = openOn(s, T0, 'findings')
+  const picked = send(start.ui, s, { type: 'select', tab: 'findings', id: 'f2', by: 'key' }, T0 + 10)
+  const collapsed = send(picked.ui, s, { type: 'collapse', id: 'f2', isCollapsed: true }, T0 + 20)
+  expect(openRowOf(collapsed.ui, viewOf(s, collapsed.ui, T0 + 20), 'findings')).toBe(null)
+  const away = send(collapsed.ui, s, { type: 'show-tab', tab: 'overview' }, T0 + 30)
+  const shown = send(away.ui, s, { type: 'show-row', tab: 'findings', id: 'f2', by: 'click' }, T0 + 40)
+  expect(openRowOf(shown.ui, viewOf(s, shown.ui, T0 + 40), 'findings')).toBe('f2')
+})
+
+test('from a PR the Status opened, j goes to its first row or the next one below it, and k to the row above it', () => {
+  const s = demoSession(T0, 'Claude')
+  const drawnPr = viewOf(s, freshUi(LOOK, 'prs'), T0).prs.drawn.find(d => d.pr.ref === 'acme/visor#31')
+  if (!drawnPr) throw new Error('the demo draws no PR #31')
+  const { pr } = drawnPr
+  const copyOf = (number: number, isBlocked: boolean) => ({
+    ...drawnPr,
+    pr: {
+      ...pr,
+      ref: `acme/visor#${number}`,
+      number,
+      checks: [],
+      threads: isBlocked ? pr.threads.map(t => ({ ...t, id: `${t.id}-${number}` })) : [],
+    },
+  })
+  const base = viewOf(s, freshUi(LOOK, 'prs'), T0)
+  const drawn = [copyOf(40, true), copyOf(41, false), copyOf(42, true)]
+  const view: SessionView = { ...base, prs: { ...base.prs, drawn } }
+  const idsOf = (d: (typeof drawn)[number]) => prRowWaits([d.pr], view.lastActions).map(r => r.id)
+  const [above, none, below] = drawn.map(idsOf)
+  const ids = drawn.flatMap(idsOf)
+  expect(none).toEqual([])
+  const stepped = (number: number, by: 1 | -1) => {
+    const id = prMarkId(`acme/visor#${number}`)
+    const shown = reduceUi(freshUi(LOOK, 'overview'), view, { type: 'show-row', tab: 'prs', id, by: 'key' }, T0 + 10)
+
+    return selectedOf(reduceUi(shown.ui, view, { type: 'step', by, ids }, T0 + 20).ui, view, 'prs')
+  }
+  expect([stepped(42, 1), stepped(42, -1)]).toEqual([below?.[0], above?.at(-1)])
+  expect([stepped(41, 1), stepped(41, -1)]).toEqual([below?.[0], above?.at(-1)])
+  expect([stepped(40, 1), stepped(40, -1)]).toEqual([above?.[0], below?.at(-1)])
 })

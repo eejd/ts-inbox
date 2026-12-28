@@ -66,7 +66,7 @@ test('the call reads a finished delegate until an applied call has read it, whet
   expect(runningText(blocked, 300)).toBe('c1 | delegate | write the docs | s2 | blocked')
 })
 
-test('a child the host reports again keeps its id and link, and old ended children are let go', () => {
+test('a child the host reports again keeps its id, and its link while its subject is working, and old ended children are let go', () => {
   const report = {
     ref: 'herdr:docs',
     kind: 'delegate' as const,
@@ -85,6 +85,11 @@ test('a child the host reports again keeps its id and link, and old ended childr
 
   expect(again.children).toEqual([{ ...report, id: 'c1', subjectId: 's1', startedAt: 50, delegateState: null }])
   expect(childActive(again, 'herdr:docs', 60)!.children[0]?.lastActivityAt).toBe(60)
+  const linkAfter = (o: SessionStatus | null, line: string) =>
+    withChild(after(o, line, 45), { ...report, startedAt: 50 }, 50).children.map(c => [c.id, c.subjectId])
+  expect(linkAfter(ended, 'DONE: s1 | written')).toEqual([['c1', null]])
+  expect(linkAfter(ended, 'SET: s1 | waits-on-other | with the reviewer')).toEqual([['c1', null]])
+  expect(linkAfter(linked, 'SET: s1 | waits-on-other | with the reviewer')).toEqual([['c1', 's1']])
   const later = withChild(ended, { ...report, ref: 't9', name: 'npm test' }, 40 + 25 * 60 * MIN)
   expect(later.children.map(c => c.ref)).toEqual(['t9'])
 })
@@ -219,7 +224,6 @@ test('the page lists running work linked to no subject first, then each subject 
     '├ ● Review r1',
     '└ ● Review r2',
     '○ Docs: outline ready',
-    '✓ Fade-out',
   ])
 })
 
@@ -321,7 +325,7 @@ test('a subject with a child row under it never folds, so its child stays under 
   expect(draw(sevenWithChildren).at(-1)).toBe('○ 2 more')
 })
 
-test('a running child of a done subject in the done fold shows once, at the top of the list', () => {
+test('a running child of a done subject the person has seen shows once, at the top of the list', () => {
   const now = 100 * MIN
   const done = after(null, 'NEW: working | Offline mode | queue built\nNEW: working | Sync retry | drafted', 10 * MIN)
   const seen = lookEnded(
@@ -332,10 +336,8 @@ test('a running child of a done subject in the done fold shows once, at the top 
   const child = { ref: 't1', kind: 'subagent' as const, name: 'Review', startedAt: 40 * MIN, endedAt: null }
   const o = after(withChild(seen, { ...child, lastActivityAt: now - MIN }, now), 'LINK: c1 | s1', 50 * MIN)
   const rows = page(o, now).rows
-  const drawn = rows.flatMap(r => (r.kind === 'done-fold' ? r.rows : [r]))
 
-  expect(rows.some(r => r.kind === 'done-fold')).toBe(true)
-  expect(drawn.filter(r => r.kind === 'child').map(r => r.depth)).toEqual([0])
+  expect(rows.map(r => [r.kind, r.depth])).toEqual([['child', 0]])
 })
 
 test('a child row says what its work does: a delegate shows the focus its session publishes to Herdr, else its name in words, and a subagent its description', () => {

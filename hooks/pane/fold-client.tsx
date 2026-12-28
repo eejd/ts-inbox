@@ -5,13 +5,12 @@ import type { FillBox, OverCopy } from './client-copy'
 export type FoldProps = {
   markCells: number
   label: string
-  /** The label as units that wrap whole, each text with the color its mark has, or null for the theme's. Drawn in place of `label`. */
-  units?: { text: string; color: string | null }[][]
   isUnfolded: boolean
   /** The fold's chevron, from `foldGlyph`. */
   chevron: string
-  /** Lines of padding above and below the text. */
+  /** Lines of padding above the text, and under it. */
   padY: number
+  padBelow: number
   /** The label and its chevron's estimated width in cells, never narrower than drawn, which sets where a click lands. */
   labelCells: number
   /** Cells the pill and its hit area reach past the label on each side. */
@@ -22,16 +21,13 @@ export type FoldProps = {
   frameInsetCells: number
   /** A null color is the theme's own. */
   colors: { rest: string | null; text: string | null; hoverText: string | null; pressed: string | null }
-  /**
-   * Set on a Status line, whose frames keep their mark a cell clear of the text: the mark the line draws there, if any.
-   */
-  status?: { mark: { text: string; color: string | null } | null }
 }
 
 /** A no-break space, so a chevron never wraps onto a line of its own. */
 const NO_BREAK = '\u00a0'
 
-const markColumnCells = (props: FoldProps) => (props.status ? props.markCells + 1 : props.markCells)
+/** A Status line's frame keeps its mark a cell clear of the text. */
+const markColumnCells = (props: FoldProps) => props.markCells + 1
 
 /** `isDown`: the left button went down here and has not come up. `isAll`: Option was held as it went down. */
 type State = { hover: boolean; isDown: boolean; isAll: boolean }
@@ -48,44 +44,21 @@ export function foldTree(
   fill = props.fill,
 ) {
   const color = (hover || pressed) && props.colors.hoverText ? props.colors.hoverText : props.colors.text
-  const label = props.units
-    ? Box({
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        children: props.units.map((unit, n) =>
-          Box({
-            flexDirection: 'row',
-            flexShrink: 0,
-            children: [
-              ...unit.map(part =>
-                Text({ ...((part.color ?? color) ? { color: part.color ?? color! } : {}), children: part.text }),
-              ),
-              ...(n === props.units!.length - 1
-                ? [Text({ ...(color ? { color } : {}), children: `${NO_BREAK}${props.chevron}` })]
-                : []),
-            ],
-          }),
-        ),
-      })
-    : Text({ ...(color ? { color } : {}), children: `${props.label}${NO_BREAK}${props.chevron}` })
+  const label = Text({
+    ...(color ? { color } : {}),
+    wrap: 'wrap',
+    children: `${props.label}${NO_BREAK}${props.chevron}`,
+  })
 
   return Box({
     flexDirection: 'row',
     borderStyle: 'single',
     borderColor: '#0000',
-    paddingY: props.padY * padScale,
+    paddingTop: props.padY * padScale,
+    paddingBottom: props.padBelow * padScale,
     ...(props.colors.rest ? { backgroundColor: props.colors.rest } : {}),
     children: [
-      Box({
-        width: markColumnCells(props),
-        flexShrink: 0,
-        children: props.status?.mark
-          ? Text({
-              ...(props.status.mark.color ? { color: props.status.mark.color } : {}),
-              children: props.status.mark.text,
-            })
-          : [],
-      }),
+      Box({ width: markColumnCells(props), flexShrink: 0, children: [] }),
       Box({
         ...fill,
         marginLeft: -props.pad,
@@ -117,7 +90,7 @@ const Fold: ClientModule<FoldProps & OverCopy, State> = (props, surface) => {
     // it overlaps.
     const pillLeft = props.frameInsetCells + markColumnCells(props) - props.pad
     const pillRight = Math.min(pillLeft + props.labelCells + 2 * props.pad, surface.columns - props.frameInsetCells)
-    const inside = e.x + 1 > pillLeft && e.x < pillRight && e.y >= 0 && e.y < surface.rows + 2 * props.padY
+    const inside = e.x + 1 > pillLeft && e.x < pillRight && e.y >= 0 && e.y < surface.rows + props.padY + props.padBelow
     const was = { isDown: surface.state?.isDown ?? false, isAll: surface.state?.isAll ?? false }
     if (e.type === 'down' && e.button === 'left')
       set({ hover: inside, isDown: inside, isAll: inside && e.alt === true })

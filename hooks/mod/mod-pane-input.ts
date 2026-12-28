@@ -1,7 +1,8 @@
 import type { UiPressArgument } from 'claude-code'
 
+import type { Tab } from '../../types'
 import { withCollapse } from '../../core/view/collapse'
-import { foldOf } from '../pane/fold-keys'
+import { foldIdOf } from '../pane/fold-keys'
 import { drawnState, later, readUi } from './mod-drawn'
 import { focusField } from './mod-pane-open'
 import { scrollToKey, scrollToTabStart } from './mod-pane-scroll'
@@ -127,23 +128,17 @@ export async function stepCursor(m: PaneInputCalls, by: 1 | -1, ids: string[], s
     await scrollToKey(m, `status-${ui.statusSelection}`, 'nearest')
 }
 
-/** A Status row's View press: Asks shows with the ask selected and in view. */
-export async function showAsk(m: PaneInputCalls, askId: string) {
-  await m.sendUi([{ type: 'show-ask', id: askId, by: 'click' }])
+/** A Status row's View press: `tab` shows with its row `id` selected and in view. */
+export async function showRow(m: PaneInputCalls, tab: Tab, id: string) {
+  await m.sendUi([{ type: 'show-row', tab, id, by: 'click' }])
 }
 
 /** A set, not a toggle: a second click before the redraw posts the same state, so a double-click leaves it unfolded. */
 export async function setFold(m: PaneInputCalls, key: string, isUnfolded: unknown, isAll?: unknown) {
-  const fold = foldOf(key)
-  if (!fold || typeof isUnfolded !== 'boolean') return
-  if (isAll) {
-    await m.sendUi([{ type: 'fold-all', isOpening: isUnfolded }])
-    return
-  }
+  const id = foldIdOf(key)
+  if (id === null || typeof isUnfolded !== 'boolean') return
   await m.sendUi([
-    'kind' in fold
-      ? { type: 'fold', fold: fold.kind, isOpen: isUnfolded }
-      : { type: 'status-fold', id: fold.statusId, isOpen: isUnfolded },
+    isAll ? { type: 'fold-all', isOpening: isUnfolded } : { type: 'status-fold', id, isOpen: isUnfolded },
   ])
 }
 

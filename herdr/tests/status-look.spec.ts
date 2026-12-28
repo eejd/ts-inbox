@@ -5,13 +5,13 @@ import { pressFile } from '../../core/remote/herdr-press-file'
 import { HEIGHT_SETTLE_MS } from '../../core/view/springs'
 import { LOOK_MIN_MS } from '../../core/domain/status-children'
 import { statusListRows } from '../../core/view/status-folds'
-import { seenSubjectIds } from '../../core/view/status-page'
+import { seenWorkIds } from '../../core/view/status-page'
 import type { StatusDrawn } from '../src/status-look'
 import { PANEL_LABEL } from '../../core/remote/herdr-labels'
-import { BESIDE_PANES_KEY } from '../src/follow'
 import { allOf, copyPlace, focusTerminal, openPanel, writtenFiles } from './gpui-stand-in'
 
-const { isPaneShown, ownPaneId, statusPlaced, inViewAt, StatusLook, writeLook } = await import('../src/status-look')
+const { isPaneShown, isTabInFront, ownPaneId, statusPlaced, inViewAt, StatusLook, writeLook } =
+  await import('../src/status-look')
 const { EDGE, END_SPACE, LINE_HEIGHT } = await import('../src/paint-theme')
 const { tabBlocks } = await import('../src/draw')
 const { NOW, demoScreen, uiOn } = await import('./fixtures')
@@ -24,7 +24,8 @@ function demoPlaced(room: number) {
   const screen = demoScreen()
   const blocks = tabBlocks(screen, uiOn('overview'))
   const placed = statusPlaced(blocks, () => BLOCK_HEIGHT, screen.view.statusPage, room)
-  const subjects = statusListRows(screen.view.statusPage).flatMap(seenSubjectIds)
+  const milestones = (screen.view.statusPage.goal?.milestones ?? []).map(m => m.id)
+  const subjects = [...statusListRows(screen.view.statusPage).flatMap(seenWorkIds), ...milestones]
 
   return { placed: placed!, subjects, blocks, screen }
 }
@@ -38,7 +39,7 @@ test('every subject row on the Status counts as on screen when the whole list fi
 test('in a list that scrolls, the rows whose first line lies between the edge fades at the current scroll count', () => {
   const room = 250
   const lastTop = 200 + room - LINE_HEIGHT
-  const rows = [0, 199, 200, lastTop, lastTop + 1].map((top, i) => ({ top, subjects: [`s${i}`] }))
+  const rows = [0, 199, 200, lastTop, lastTop + 1].map((top, i) => ({ top, work: [`s${i}`] }))
   expect(inViewAt({ rows, height: 1_000, room }, 200)).toEqual(['s2', 's3'])
   expect(inViewAt({ rows, height: 1_000, room }, 0)).toEqual(['s0', 's1', 's2'])
 })
@@ -78,6 +79,11 @@ test('the pane counts as shown only while its window has focus and its tab shows
   expect(isPaneShown(undefined, panes, shownTab, null, 'tab1')).toBe(false)
 })
 
+test('the tab of a pane counts as in front whichever pane is zoomed in it', () => {
+  expect(isTabInFront('p-inbox', panes, spacesWith({ active: true, zoomed: true }))).toBe(true)
+  expect(isTabInFront('p-inbox', panes, spacesWith({ active: false, zoomed: false }))).toBe(false)
+})
+
 test('a split panel finds its own pane whichever terminal in the tab it follows', () => {
   const terminals: { address: string; labels: Record<string, string> }[] = [
     { address: 't1', labels: { 'inbox.panel': 'p-inbox' } },
@@ -88,22 +94,28 @@ test('a split panel finds its own pane whichever terminal in the tab it follows'
     { pane: 'p-inbox', tab: 'tab1', mod: 'inbox' },
     { pane: 'p-other', tab: 'tab2', mod: 'inbox' },
   ]
-  expect(ownPaneId(undefined, onePanel, 'tab1', terminals, 't1')).toBe('p-inbox')
-  expect(ownPaneId(undefined, onePanel, 'tab1', terminals, 't2')).toBe('p-inbox')
-  expect(ownPaneId('p-header', onePanel, 'tab1', terminals, 't2')).toBe('p-header')
+  const noProps = { isBeside: false, current: undefined }
+  expect(ownPaneId(undefined, onePanel, 'tab1', terminals, 't1', noProps)).toBe('p-inbox')
+  expect(ownPaneId(undefined, onePanel, 'tab1', terminals, 't2', noProps)).toBe('p-inbox')
+  expect(ownPaneId('p-header', onePanel, 'tab1', terminals, 't2', noProps)).toBe('p-header')
   const twoPanels = [...onePanel, { pane: 'p-second', tab: 'tab1', mod: 'inbox' }]
-  expect(ownPaneId(undefined, twoPanels, 'tab1', terminals, 't1')).toBe('p-inbox')
-  expect(ownPaneId(undefined, twoPanels, 'tab1', terminals, 't2')).toBeUndefined()
+  expect(ownPaneId(undefined, twoPanels, 'tab1', terminals, 't1', noProps)).toBe('p-inbox')
+  expect(ownPaneId(undefined, twoPanels, 'tab1', terminals, 't2', noProps)).toBeUndefined()
 })
 
+const LOOK_PLACE = {
+  appHome: () => '/app',
+  io: { random: () => 0.5, write: async () => null, wake: async () => undefined },
+}
+const hostOf = (sessionId: string) => ({ sessionId, terminal: `t-${sessionId}`, place: LOOK_PLACE })
+
 const drawnOf = (sessionId: string, placed: StatusDrawn['placed'], writtenAt = NOW + 100_000): StatusDrawn => ({
-  sessionId,
-  terminal: `t-${sessionId}`,
+  ...hostOf(sessionId),
   writtenAt,
   placed,
 })
 
-const fitting = { rows: [{ top: 0, subjects: ['a'] }], height: 40, room: 400 }
+const fitting = { rows: [{ top: 0, work: ['a'] }], height: 40, room: 400 }
 
 function checksEverySecond(look: InstanceType<typeof StatusLook>, from: number, to: number) {
   const ended = []
@@ -118,8 +130,7 @@ test('a look at the Status ends at the last check that found it shown, with each
   expect(checksEverySecond(look, NOW, NOW + 6_000)).toEqual([])
   const ended = look.check(false, NOW + 7_000)
   expect(ended).toEqual({
-    sessionId: 's1',
-    terminal: 't-s1',
+    host: hostOf('s1'),
     look: { startedAt: NOW, endedAt: NOW + 6_000, shown: { a: NOW + 6_000 }, drawnWrittenAt: NOW + 100_000 },
   })
   expect(look.check(false, NOW + 8_000)).toBeNull()
@@ -170,7 +181,7 @@ test('rows count only once their places stayed the same for a spring’s settle 
   expect(shownAfter([], [NOW + 7_000])).toEqual({})
   expect(shownAfter([[at, fitting]], [at + HEIGHT_SETTLE_MS])).toEqual({ a: at + HEIGHT_SETTLE_MS })
   expect(shownAfter([[at, fitting]], [at + HEIGHT_SETTLE_MS - 1])).toEqual({})
-  const moved = { ...fitting, rows: [{ top: 8, subjects: ['a'] }] }
+  const moved = { ...fitting, rows: [{ top: 8, work: ['a'] }] }
   const later = at + HEIGHT_SETTLE_MS - 1
   expect(
     shownAfter(
@@ -204,7 +215,7 @@ test('following another session ends the look at the first session’s Status', 
   checksEverySecond(look, NOW, NOW + 6_000)
   look.drew(drawnOf('s2', fitting), NOW + 6_500)
   const ended = look.check(true, NOW + 7_000)
-  expect(ended?.sessionId).toBe('s1')
+  expect(ended?.host.sessionId).toBe('s1')
   expect(ended?.look.endedAt).toBe(NOW + 6_000)
 })
 
@@ -217,15 +228,35 @@ test('an ended look goes to its session’s press folder as a look file the host
     wake: async (terminal: string) => void woken.push(terminal),
   }
   const look = { startedAt: NOW, endedAt: NOW + 6_000, shown: { a: NOW + 6_000 }, drawnWrittenAt: NOW }
-  await writeLook(io, '/app', { sessionId: 's1', terminal: 't1', look })
+  const host = { sessionId: 's1', terminal: 't1', place: { appHome: () => '/app', io } }
+  await writeLook({ host, look })
   expect(written).toHaveLength(1)
   expect(written[0]!.path.startsWith(`${pressFolder('/app', 's1')}/`)).toBe(true)
   const read = pressFile(written[0]!.text)
   expect(read.ok && 'look' in read.file && read.file.look).toEqual(look)
   expect(woken).toEqual(['t1'])
   const failing = { ...io, write: async () => 'disk full' }
-  await writeLook(failing, '/app', { sessionId: 's1', terminal: 't1', look })
+  await writeLook({ host: { ...host, place: { ...host.place, io: failing } }, look })
   expect(woken).toEqual(['t1'])
+  for (const first of ['refused', { unsure: 'no response' }]) {
+    const published: string[] = []
+    let attempted = false
+    const writes = {
+      ...io,
+      write: async (_path: string, text: string) => {
+        if (!attempted) {
+          attempted = true
+          if (typeof first !== 'string') published.push(text)
+          return first
+        }
+        published.push(text)
+        return null
+      },
+    }
+    await writeLook({ host: { ...host, place: { ...host.place, io: writes } }, look })
+    expect(published).toEqual(written.map(f => f.text))
+  }
+  expect(woken).toEqual(['t1', 't1'])
 })
 
 test('the Inbox view reports the Status rows it measured and drew when the person leaves the Status tab or closes the pane', async () => {
@@ -308,7 +339,7 @@ test('the Inbox view counts the Status rows between the edge fades at the list�
   const between = (y: number) =>
     placed.rows
       .filter(r => r.top >= y && r.top + LINE_HEIGHT <= y + room)
-      .flatMap(r => r.subjects)
+      .flatMap(r => r.work)
       .sort()
 
   const atMiddle = await shownWith(scrollY)
@@ -365,20 +396,21 @@ test('the Inbox view tells the host its PRs tab or Status is shown on opening it
 })
 
 test('switching sessions cancels a pending outTimer on Inbox', async () => {
-  const { panel, cx } = await openPanel()
+  const { panel, paint } = await openPanel()
+  const left = panel.page
   let cancelled = 0
-  panel.outTimer = {
+  left.outTimer = {
     cancel() {
       cancelled++
     },
   }
   focusTerminal('t2')
-  panel.track(cx as never)
+  paint()
   expect(cancelled).toBe(1)
-  expect(panel.outTimer).toBeNull()
+  expect(left.outTimer).toBeNull()
 })
 
-test('a panel split beside a terminal reports the pane that terminal’s label names, and lists it for looks with no props', async () => {
+test('a panel split beside a terminal reports the pane that terminal’s label names', async () => {
   const { panel, cx } = await openPanel()
   copyPlace.props = { beside: 't2' }
   copyPlace.panes = [
@@ -388,19 +420,25 @@ test('a panel split beside a terminal reports the pane that terminal’s label n
     { pane: 'p-split', tab: 'tab1', terminal: null, mod: 'inbox' },
   ]
   copyPlace.shellLabels = { [PANEL_LABEL]: 'p-split' }
-  copyPlace.shared.set(BESIDE_PANES_KEY, ['p-gone', 'p-other'])
   panel.track(cx as never)
-  await Promise.resolve()
   expect(panel.pane).toBe('p-split')
-  expect(copyPlace.shared.get(BESIDE_PANES_KEY)).toEqual(['p-other', 'p-split'])
 })
 
-test('a look with no props drops closed panes from the list of panes split beside terminals as it reads it', async () => {
+test('a panel split beside a terminal in a tab with another inbox pane has no pane until that terminal’s label names it, then keeps it while it is open', async () => {
   const { panel, cx } = await openPanel()
-  copyPlace.props = {}
-  copyPlace.shared.set(BESIDE_PANES_KEY, ['p-gone', 'p-inbox'])
-  copyPlace.panes = copyPlace.panes.map(p => (p.pane === 'p-inbox' ? { ...p, mod: 'inbox' } : p))
-  panel.track(cx as never)
-  await Promise.resolve()
-  expect(copyPlace.shared.get(BESIDE_PANES_KEY)).toEqual(['p-inbox'])
+  panel.pane = undefined
+  copyPlace.props = { beside: 't2' }
+  const shell = { pane: 'p-shell', tab: 'tab1', terminal: 't2' }
+  const other = { pane: 'p-other', tab: 'tab1', terminal: null, mod: 'inbox' }
+  const split = { pane: 'p-split', tab: 'tab1', terminal: null, mod: 'inbox' }
+  const paneIn = (panes: typeof copyPlace.panes, labels: Record<string, string>) => {
+    copyPlace.panes = panes
+    copyPlace.shellLabels = labels
+    panel.track(cx as never)
+    return panel.pane
+  }
+  expect(paneIn([shell, other, split], {})).toBeUndefined()
+  expect(paneIn([shell, other, split], { [PANEL_LABEL]: 'p-split' })).toBe('p-split')
+  expect(paneIn([shell, other, split], {})).toBe('p-split')
+  expect(paneIn([shell, other], {})).toBeUndefined()
 })

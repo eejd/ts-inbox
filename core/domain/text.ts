@@ -68,16 +68,22 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function withDrawableText<T>(value: T, isKept: (key: string) => boolean): T {
   if (typeof value === 'string') return drawableText(value) as T
   if (Array.isArray(value)) {
-    const drawn = value.map(v => withDrawableText(v, isKept))
+    let drawn: unknown[] | null = null
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i]
+      const next = withDrawableText(item, isKept)
+      if (next !== item) (drawn ??= value.slice())[i] = next
+    }
 
-    return (drawn.some((v, i) => v !== value[i]) ? drawn : value) as T
+    return (drawn ?? value) as T
   }
   if (!isPlainObject(value)) return value
   let drawn: Record<string, unknown> | null = null
-  for (const [key, v] of Object.entries(value)) {
+  for (const key of Object.keys(value)) {
     if (isKept(key)) continue
-    const d = withDrawableText(v, isKept)
-    if (d !== v) (drawn ??= { ...value })[key] = d
+    const item = value[key]
+    const next = withDrawableText(item, isKept)
+    if (next !== item) (drawn ??= { ...value })[key] = next
   }
 
   return (drawn ?? value) as T
@@ -144,10 +150,13 @@ export function cutAtPhrase(text: string, fits: (text: string) => boolean): stri
   return heads.findLast(fits) ?? heads[0] ?? text
 }
 
+/** What stands in place of the part a cut leaves out. */
+export const CUT = '…[cut]'
+
 export function clipMiddle(text: string, max: number, head: number): string {
   if (text.length <= max) return text
 
-  return `${text.slice(0, head)}${NL}…[cut]${NL}${text.slice(text.length - (max - head))}`
+  return `${text.slice(0, head)}${NL}${CUT}${NL}${text.slice(text.length - (max - head))}`
 }
 
 const segmenter =
@@ -188,8 +197,11 @@ const GRAPHEME = new RegExp(
   'gu',
 )
 
+const SINGLE_CELL_TEXT = /^[ -~·…←↑→↓↵❯\u2500-\u257f]*$/
+
 /** The characters a reader sees in `text`, in order. */
 export function graphemesOf(text: string): string[] {
+  if (SINGLE_CELL_TEXT.test(text)) return text.split('')
   return segmenter ? Array.from(segmenter.segment(text), s => s.segment) : (text.match(GRAPHEME) ?? [])
 }
 const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cc}\p{Cf}]+$/u
@@ -218,6 +230,7 @@ export function countCellsWith(measure: (text: string) => number): () => void {
  * takes, or as the host counts them (`countCellsWith`).
  */
 export function cellWidth(text: string): number {
+  if (cellsOf === graphemeCells && SINGLE_CELL_TEXT.test(text)) return text.length
   let cells = 0
   for (const segment of graphemesOf(text)) cells += cellsOf(segment)
 
@@ -255,6 +268,11 @@ export function duration(ms: number): string {
 
 export function ago(ms: number): string {
   return Math.round(ms / 60000) < 1 ? 'just now' : `${duration(ms)} ago`
+}
+
+/** A count with its singular or plural noun, as "1 session" or "3 sessions". */
+export function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
 }
 
 /** A time of day in the person's locale, as "4:46 PM". */

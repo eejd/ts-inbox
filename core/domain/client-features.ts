@@ -64,13 +64,14 @@ export type FeatureId =
   | 'pr-order'
   | 'pr-rank-again'
   | 'clear-merged-and-closed-prs'
-  | 'pr-closed-list'
   | 'pr-check-rerun'
   | 'pr-fetch-notice'
   | 'help-page'
   | 'status-view-ask'
+  | 'status-view-link'
+  | 'status-waits-on-pr'
   | 'status-goal'
-  | 'status-done-fold'
+  | 'goal-bar'
   | 'status-named-fold'
   | 'status-parent-fold'
   | 'status-faint-text'
@@ -95,6 +96,8 @@ export type FeatureId =
   | 'scoped-inbox'
   | 'resume-all'
   | 'not-taking-presses'
+  | 'fault-report'
+  | 'next-session'
 
 /** The hosts. Terminal and desktop share `claude-code`, since both run the mod. */
 const CLIENT_IDS = ['claude-code', 'codex', 'omp', 'antigravity'] as const
@@ -133,8 +136,8 @@ export type Client = { support: Record<FeatureId, Support> }
 
 /**
  * A look with no host of its own: it draws the session a host publishes, so a host's id never names it. Exact's web and
- * iOS clients join this list as `exact-web` and `exact-ios` (private / not yet publicly announced), each with its own
- * table and Differences on purpose parts named `differences-<id>`.
+ * iOS clients, an early alpha, join this list as `exact-web` and `exact-ios`, each with its own table and Differences on
+ * purpose parts named `differences-<id>`.
  */
 export type PublishedLookId = 'herdr' | 'exact-web' | 'exact-ios'
 

@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 
 import { applyUpdate } from '../../core/domain/ledger-update'
 import { parseReply } from '../../core/domain/reply-parse'
-import { QUEUED_AFTER_MS } from '../../core/view/timing'
+import { QUEUED_AFTER_MS, pendingDeliveryAt } from '../../core/view/timing'
 import { notePrompt, viewOf } from '../src/core'
 import type { View } from '../src/core'
 import { makeServer } from '../src/server'
 import type { Server } from '../src/server'
 import { SETTLE_WINDOW_MS } from '../src/settle'
-import { readState, statePath, updateState } from '../src/state'
-import { removeTempDir, tempDir } from './helpers'
-import { setup } from './server-fixtures'
+import { readState, updateState } from '../src/state'
+import { tempDir } from './helpers'
+import { blockSessionWrites, setup } from './server-fixtures'
 
-test('a row the tab holds keeps its closed record through more closes than the Closed list keeps, from the agent’s tools and the per-reply update, and its reply still sends', async () => {
-  const { dir, calls, call } = await setup(0)
+test('a row the tab holds keeps its closed record through more closes than the ledger keeps, from the agent’s tools and the per-reply update, and its reply still sends', async () => {
+  let at = 100
+  const { dir, calls, call } = await setup(0, () => at)
   const others = Array.from({ length: 13 }, (_, n) => `i${n + 2}`)
   await updateState(dir, 's1', s => ({
     ...s,
@@ -49,13 +48,15 @@ test('a row the tab holds keeps its closed record through more closes than the C
     { thread_id: 's1' },
   )
   assert.equal(r.result.structuredContent.note, null)
+  at += SETTLE_WINDOW_MS
+  await call('inbox_view', holds, { thread_id: 's1' })
   assert.deepEqual(
     calls.filter(c => c[1] === 'queue'),
     [['/apps/codex', 'queue', '--thread', 's1', '--message', 'Re "Ship it?": Ship it anyway']],
   )
 })
 
-test('every row the agent closes while the tab shows its tab keeps its closed record and stays in place, through more closes than the Closed list keeps', async () => {
+test('every row the agent closes while the tab shows its tab keeps its closed record and stays in place, through more closes than the ledger keeps', async () => {
   const { dir, call } = await setup(0)
   const others = Array.from({ length: 13 }, (_, n) => `i${n + 2}`)
   await updateState(dir, 's1', s => ({
@@ -120,7 +121,7 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
   test(`Done notification batches survive ${failure} and retain honest delivery and Undo state`, async t => {
     const dir = tempDir()
     const servers: Server[] = []
-    t.after(() => removeTempDir(dir, ...servers))
+    t.after(() => Promise.all(servers.map(server => server.settled())))
     await updateState(dir, 's1', s => ({
       ...s,
       ledger: {
@@ -144,7 +145,7 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
     let now = 100
     let queues = 0
     let atDispatch: Awaited<ReturnType<typeof readState>> | null = null
-    const temporary = `${statePath(dir, 's1')}.${process.pid}.tmp`
+    let resumeWrites: (() => void) | undefined
     const server = () => {
       const made = makeServer({
         comparePage: '/plugin/dist/compare-page.html',
@@ -159,7 +160,7 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
           if (!argv.includes('queue')) return { code: -1, stdout: '', stderr: 'No external commands' }
           queues++
           atDispatch = await readState(dir, 's1')
-          if (failure === 'completion') mkdirSync(temporary)
+          if (failure === 'completion') resumeWrites = blockSessionWrites(t, dir)
           return failure === 'queue'
             ? { code: 1, stdout: '', stderr: 'Lost queue outcome' }
             : { code: 0, stdout: 'Queued message done-batch', stderr: '' }
@@ -182,9 +183,9 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
       now++
     }
     now += SETTLE_WINDOW_MS
-    if (failure === 'checkpoint') mkdirSync(temporary)
+    if (failure === 'checkpoint') resumeWrites = blockSessionWrites(t, dir)
     await call('inbox_view')
-    await rm(temporary, { recursive: true, force: true })
+    resumeWrites?.()
     let state = await readState(dir, 's1')
     if (failure === 'checkpoint' || failure === 'lookup') {
       assert.equal(queues, 0)
@@ -209,10 +210,9 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
     assert.equal(new Set(['i1', 'i2'].map(id => state.lastActions[id]?.delivery?.state)).size, 1)
     assert.ok(state.ledger.closed.every(c => c.isSentToAgent))
     const expected = failure === 'none' ? 'queued' : 'unconfirmed'
-    assert.deepEqual(
-      viewOf(state, now + QUEUED_AFTER_MS).needsYou.closed.tasks.map(c => c.delivery),
-      [expected, expected],
-    )
+    const deliveries = (at: number) => ['i1', 'i2'].map(id => pendingDeliveryAt(state.lastActions[id], at))
+    assert.deepEqual(deliveries(now + QUEUED_AFTER_MS), [expected, expected])
+    assert.deepEqual(viewOf(state, now + QUEUED_AFTER_MS).needsYou.tasks, [])
     handle = server()
     await call('inbox_view')
     await call('inbox_view')
@@ -222,9 +222,7 @@ for (const failure of ['none', 'checkpoint', 'completion', 'queue', 'lookup'] as
     state = notePrompt(await readState(dir, 's1'), state.sent[0]!.text, now).state
     const isOutcomeLost = failure === 'queue'
     assert.equal(state.sent.length, 0)
-    assert.deepEqual(
-      viewOf(state, now).needsYou.closed.tasks.map(c => c.delivery),
-      isOutcomeLost ? ['unconfirmed', 'unconfirmed'] : [null, null],
-    )
+    assert.deepEqual(deliveries(now), isOutcomeLost ? ['unconfirmed', 'unconfirmed'] : [null, null])
+    assert.deepEqual(viewOf(state, now).needsYou.tasks, [])
   })
 }

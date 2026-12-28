@@ -3,8 +3,46 @@ import { closeSync, openSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Result } from '../app.contract'
+import { makeCode } from '../bridge/access-codes'
+import { HELPER_HEADER, VIEW_SCHEMA } from '../wire-schema'
 
-export async function startFixture(options: { protocol?: '1' | '2'; agent?: string; stopped?: boolean } = {}) {
+export const PRIVATE_HOST = 'mac.tail0000.ts.net:8443'
+export const PRIVATE = { origin: `https://${PRIVATE_HOST}`, user: 'person@example.com' }
+export const SERVE_HEADERS = {
+  host: PRIVATE_HOST,
+  'tailscale-user-login': PRIVATE.user,
+  'x-forwarded-for': '100.64.0.7',
+  'x-forwarded-host': PRIVATE_HOST,
+  'x-forwarded-proto': 'https',
+}
+
+export type FixtureFetch = (
+  path: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<Response>
+
+export async function openedBrowser(origin: string, root: string): Promise<string> {
+  const body = new URLSearchParams({ code: (await makeCode('open', root)).code })
+  const response = await fetch(origin + '/open', { method: 'POST', body, headers: { origin: 'null' } })
+  const cookie = response.headers.get('set-cookie')?.split(';')[0]
+  if (!cookie) throw new Error(`The fixture gave no browser key: ${response.status}`)
+  return cookie
+}
+
+export async function startFixture(
+  options: {
+    protocol?: '1' | '2'
+    agent?: string
+    stopped?: boolean
+    openDialog?: boolean
+    sendHeld?: boolean
+    trimmed?: boolean
+    hooksTrust?: 'modified' | 'removed'
+    longAges?: boolean
+    sharedTab?: boolean
+    privateEntrance?: { origin: string; user: string }
+  } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'inbox-client-fixture-'))
   let child: ReturnType<typeof Bun.spawn> | null = null
   const stop = async () => {
@@ -29,6 +67,16 @@ export async function startFixture(options: { protocol?: '1' | '2'; agent?: stri
           INBOX_DIST: join(root, 'unused-dist'),
           ...(options.agent && { INBOX_FIXTURE_AGENT: options.agent }),
           ...(options.stopped && { INBOX_FIXTURE_STOPPED: '1' }),
+          ...(options.openDialog && { INBOX_FIXTURE_OPEN_DIALOG: '1' }),
+          ...(options.sendHeld && { INBOX_FIXTURE_SEND_HELD: '1' }),
+          ...(options.trimmed && { INBOX_FIXTURE_TRIMMED: '1' }),
+          ...(options.hooksTrust && { INBOX_FIXTURE_HOOKS_TRUST: options.hooksTrust }),
+          ...(options.longAges && { INBOX_FIXTURE_LONG_AGES: '1' }),
+          ...(options.sharedTab && { INBOX_FIXTURE_SHARED_TAB: '1' }),
+          ...(options.privateEntrance && {
+            INBOX_ORIGIN: options.privateEntrance.origin,
+            INBOX_TAILSCALE_USER: options.privateEntrance.user,
+          }),
         },
         stdout: log,
         stderr: log,
@@ -36,9 +84,14 @@ export async function startFixture(options: { protocol?: '1' | '2'; agent?: stri
     } finally {
       closeSync(log)
     }
+    let cookie = ''
+    const fetchAsBrowser: FixtureFetch = (path, init = {}) =>
+      fetch(origin + path, { ...init, headers: { cookie, ...init.headers } })
     let session = ''
     for (let attempt = 0; attempt < 200; attempt++) {
-      const response = await fetch(origin + '/api/sessions').catch(() => null)
+      const isUp = (await fetch(origin).catch(() => null))?.headers.get(HELPER_HEADER) === '1'
+      if (isUp && cookie === '') cookie = await openedBrowser(origin, root)
+      const response = isUp ? await fetchAsBrowser('/api/sessions') : null
       if (response?.ok) {
         const data = (await response.json()) as { defaultId: string }
         if (data.defaultId) {
@@ -50,8 +103,10 @@ export async function startFixture(options: { protocol?: '1' | '2'; agent?: stri
       await Bun.sleep(25)
     }
     if (!session) throw new Error('The isolated fixture did not start.')
-    const view = (await (await fetch(origin + '/api/view?schema=2&session=' + session)).json()) as Result<'loadInbox'>
-    return { root, origin, session, view, stop }
+    const view = (await (
+      await fetchAsBrowser(`/api/view?schema=${VIEW_SCHEMA}&session=${session}`)
+    ).json()) as Result<'loadInbox'>
+    return { root, origin, cookie, session, view, stop, fetch: fetchAsBrowser }
   } catch (error) {
     await stop()
     throw error

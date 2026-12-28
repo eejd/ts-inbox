@@ -147,10 +147,14 @@ export const CODEX: Client = {
     'pr-order': { kind: 'full' },
     'pr-rank-again': { kind: 'full' },
     'clear-merged-and-closed-prs': { kind: 'full' },
-    'pr-closed-list': { kind: 'full' },
     'pr-check-rerun': { kind: 'full' },
     'pr-fetch-notice': { kind: 'full' },
     'help-page': { kind: 'full' },
+    'status-view-link': {
+      kind: 'different',
+      reason: 'View takes clicks only, with no key. The Codex Status has no row selection and is used by clicking.',
+    },
+    'status-waits-on-pr': { kind: 'full' },
     'status-view-ask': {
       kind: 'different',
       reason:
@@ -161,11 +165,7 @@ export const CODEX: Client = {
       reason:
         "The goal's buttons take clicks only, as View does: the Codex Status has no row selection and is used by clicking.",
     },
-    'status-done-fold': {
-      kind: 'different',
-      reason:
-        'A done fold takes clicks only, as View does: the Codex Status has no row selection and is used by clicking.',
-    },
+    'goal-bar': { kind: 'full' },
     'status-named-fold': { kind: 'full' },
     'status-faint-text': { kind: 'full' },
     'supporting-text': { kind: 'full' },
@@ -216,5 +216,10 @@ export const CODEX: Client = {
       reason: 'Draws a single Codex chat tab, and Codex records no stopped-turn state to resume.',
     },
     'not-taking-presses': { kind: 'full' },
+    'fault-report': { kind: 'full' },
+    'next-session': {
+      kind: 'unsupported',
+      reason: 'The tab draws one chat and knows of no other session, so an empty tab points to none.',
+    },
   },
 }

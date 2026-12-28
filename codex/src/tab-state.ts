@@ -8,18 +8,18 @@ import type { Feedback } from '../../core/view/feedback'
 import type { RowPart } from '../../core/view/row-parts'
 import type { ShownTab } from '../../core/view/tabs'
 import type { ShownPress } from '../../core/view/shown-press'
-import type { Draft, Finding, FoldKind, PressKind, Tab } from '../../types'
+import type { Draft, Finding, PressKind, Tab } from '../../types'
 import type { TabView as View } from './core'
 import type { RowTrack } from '../../core/view/row-motion'
 import type { HostContext } from './tab-host'
 import type { DrawnPrs, OpenPrBlock } from './tab-pr-steps'
-import type { DrawnFolds } from './tab-closed-steps'
+import type { ServerNote } from './tab-server-note'
 import type { DrawnStatus } from './tab-status-steps'
 import type { BannerLine } from './tab-line-steps'
 import type { CountLine } from './tab-count-motion'
 import type { HerdrAsk } from '../../core/remote/herdr-ask'
 
-export type Tone = 'needsYou' | 'issue' | 'findings' | 'tasks' | 'done' | 'opportunity' | 'error'
+type Tone = 'needsYou' | 'issue' | 'findings' | 'tasks' | 'done' | 'opportunity' | 'error'
 
 type Emphasis = ActionEmphasis
 
@@ -49,8 +49,6 @@ export type Row = {
   meta?: string
   /** The open subjects an ask holds up, as "Holds up Offline sync, Hotfix release". */
   holdsUp?: string
-  /** Whether the open row draws a tree under its title, which its ?, ◆ or □ in the mark column starts. */
-  hasTree?: boolean
   age?: string
   /** Draws the open row's body at each render, so a decision a draw makes after rendering, such as whether a question's answers fit one line, reaches it. */
   body?: () => JSX.Element
@@ -71,7 +69,12 @@ export type Row = {
 export type Entry = DrawnEntry<Row>
 
 /** The Codex tab's settings for the shared controller: running marks pulse, the page animates title tints, and Undo times from the first read. */
-export const CODEX_LOOK: LookConfig = { runningMarks: 'pulse', titleTint: 'self', undoClock: 'first-read' }
+export const CODEX_LOOK: LookConfig = {
+  runningMarks: 'pulse',
+  titleTint: 'self',
+  undoClock: 'first-read',
+  countsClicks: true,
+}
 
 /**
  * What the tab keeps of each press the controller has out, by its press id: its row, its pending Local result or null
@@ -94,8 +97,11 @@ export const closingFolds = new Set<string>()
  */
 type DrawnRow = { track: RowTrack; openBlock?: OpenPrBlock; left?: Entry }
 export const drawnRows = new Map<string, DrawnRow>()
+export const formHolds = new Map<string, { since: number; ms: number }>()
 
 export type Kept = {
+  thread?: string | null
+  draftGeneration?: number
   /**
    * 2 while a page tab shows. A page before the Status page reads only version 1, so it drops the whole kept state
    * instead of a tab it cannot draw. The fields up to `statusUnfolded` are what pages before `ui` read.
@@ -108,8 +114,8 @@ export type Kept = {
   /** An earlier page kept each draft as its text alone. */
   drafts: [string, Draft | string][]
   optionsShown: string[]
-  /** An earlier page kept 'finding' for the one fold the Finds tab had. */
-  unfolded: (FoldKind | 'finding')[]
+  /** The Closed folds an earlier page had open. It reads the field, so it stays, empty. */
+  unfolded: string[]
   /** Missing on a state an earlier page kept. */
   shownSince?: number
   /** Missing on a state an earlier page kept. */
@@ -155,10 +161,13 @@ export const pending = new Map<
 export type Lists = DrawnLists<Row>
 class TabState {
   view: View | null = null
+  thread: string | null = null
+  draftGeneration = 0
   isDemo = false
   readError: string | null = null
-  serverNote: { text: string; kind: 'server-gone' | 'server-load-failed' | 'server-builds-differ' } | null = null
+  serverNote: ServerNote | null = null
   isConnected = false
+  hostCapabilities: Record<string, unknown> = {}
   stagedHostChanges: HostContext = {}
   pollFailures = 0
   readAt = 0
@@ -175,8 +184,6 @@ class TabState {
   lastLists: Lists | null = null
   /** The PRs tab as the last draw drew it, or null when that draw showed another tab. */
   lastPrs: DrawnPrs | null = null
-  /** The Closed folds of the tab the last draw drew, or null before a view. */
-  lastFolds: DrawnFolds | null = null
   /** The Status page's lists as the last draw drew them, or null when that draw showed another tab. */
   lastStatus: DrawnStatus | null = null
   /** The banners under the tab bar as the last draw drew them, or null before a view. */

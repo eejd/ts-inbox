@@ -15,7 +15,14 @@ export type LastAction = {
   text: string
   /** The words the person typed, on a reply. Missing on a reply saved before the inbox kept them, which reads without them. */
   reply?: string
+  /** A later press can replace a reply before the agent takes it. Keep the receipt without retaining the text. */
+  priorReply?: { id: string; arrived: boolean }
   at: number
+  /**
+   * When the age its row showed before this press counted from, when an earlier press set that age. A row this press
+   * settles keeps that age's room. Missing when no earlier press did, and on a press saved before the inbox kept it.
+   */
+  priorAgeAt?: number
   /** Order of presses in the Claude host while their saves may overlap. */
   pressOrder?: number
   /** The turns started when it was pressed, so a handed-off row folds until the update for a later turn applies. */
@@ -36,12 +43,12 @@ export type LastAction = {
    */
   isUnlinked?: true
   /**
-   * A PR's Dismiss, and the Reopen that reads the PR back: the PR's title, which its line in the PRs tab's Closed list
-   * shows. Missing on a Dismiss saved before the inbox kept it, whose line names the PR by its number.
+   * A PR's Dismiss: the PR's title, which the Status names a merged or closed PR with. Missing on a Dismiss saved before
+   * the inbox kept it.
    */
   prTitle?: string
-  /** A Reopen that reads its PR back: when the Dismiss it undoes was pressed, so its line keeps its place meanwhile. */
-  dismissedAt?: number
+  /** A PR's Dismiss: the ledger turns of the latest messages since it that name the PR. Missing when none did. */
+  namedTurns?: number[]
   /**
    * The row's latest explanation, in Claude Code. `replyId` is the transcript row where its reply's text begins, which
    * Show explanation scrolls to, and a later press on the row keeps it. `isAwaitingReply` marks an Explain press whose
@@ -53,13 +60,14 @@ export type LastAction = {
 }
 
 /**
- * A sent message's way to the agent: held while Undo can still take the press back, so nothing has left yet,
+ * A sent message's way to the agent: held while Cancel can still take the press back, so nothing has left yet,
  * queued after sending, unconfirmed when an identical arrival cannot identify its press, arrived when identified,
- * or failed when it will not enter. `sentAt` is when the host sent a message that waited for Undo; missing, the press
- * sent it, so the press's time is the send's.
+ * or failed when it will not enter. `sentAt` is when the host sent a message that waited for Cancel; missing, the press
+ * sent it, so the press's time is the send's. `previous` is the row's press before this one, which Cancel puts back;
+ * missing when there was none, or when its message had not arrived.
  */
 export type Delivery =
-  | { state: 'held'; message: string; until: number; by: Press | null }
+  | { state: 'held'; message: string; until: number; by: Press | null; previous?: LastAction }
   | { state: 'queued'; message: string; id?: string; sentAt?: number }
   | { state: 'unconfirmed'; message: string; id?: string; sentAt?: number }
   | { state: 'arrived' }
@@ -99,4 +107,35 @@ export type RowNote = { note: 'stale'; at: number }
  * A reply the person began in a row's field and has not sent. `since` is when they began it, as the time of the
  * view that showed the row open, so a close the person could not have seen then holds the row in place.
  */
-export type Draft = { text: string; since: number }
+export type Draft = {
+  text: string
+  since: number
+  /** The text the field opened with, as Edit's goal. A draft that still equals it holds nothing the person typed. */
+  seed?: string
+}
+
+/** A sent reply whose draft waits for the view to say how the reply went. */
+export type SentReply = {
+  pressId: number
+  text: string
+  /** The row's last action's `at` when the reply was pressed, or null when it had none. */
+  atBefore: number | null
+  isConfirmed: boolean
+  deliveryId?: string
+  /** Whether its words left the row's draft while a host held them. They come back when the reply does not arrive. */
+  isDraftCleared?: boolean
+  /** Until when its host may still take it, on a reply that an earlier run of the look sent. */
+  waitsUntil?: number
+}
+
+/**
+ * A sent reply as a session keeps it for the next process. `text` is saved only while the words are in no draft: they
+ * left the field for a host that still holds them. Missing, the row's draft has the same words.
+ */
+export type SavedReply = Omit<SentReply, 'pressId' | 'text'> & { text?: string }
+
+/** What the person typed in a session's fields and the agent has not received, by row id. */
+export type TypedWords = { drafts: Record<string, Draft>; sent: Record<string, SavedReply> }
+
+/** What one look changed in a session's `TypedWords`, by row id, so two looks on a session keep each other's words. */
+export type TypedChanges = Record<string, { draft: Draft | null; sent: SavedReply | null }>

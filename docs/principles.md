@@ -4,7 +4,7 @@ This doc says what the inbox is for and how to decide how it should behave. Read
 
 ## What the inbox is
 
-People now run many agent sessions at once, in the terminal, the Claude app, Codex, omp and Herdr. Each session is a long, noisy thread. The important parts are easy to miss: a question the agent asked an hour ago, a risk it noticed in passing, a PR waiting on review, how far along the work is. The person can't hold all of it in their head.
+People now run many agent sessions at once, in the terminal, the Claude app, Codex, Antigravity, omp and Herdr. Each session is a long, noisy thread. The important parts are easy to miss: a question the agent asked an hour ago, a risk it noticed in passing, a PR waiting on review, how far along the work is. The person can't hold all of it in their head.
 
 The inbox holds it for them. Next to each session it shows what waits on the person, what the agent noticed that deserves their attention, and where the work stands against its goal. The agent keeps it current. The person glances at it, acts in one press when something needs them, and goes back to their other work.
 
@@ -58,9 +58,9 @@ Don't let work stall silently. When the person's input would unblock something, 
 
 The inbox catches problems and opportunities: a bug, a risk, missing tests, a better way to do something. Each thing shows in one place. A finding never repeats an ask, and a row in one list never shows up in another. The inbox is not a dashboard of everything GitHub or the session knows. It shows what deserves the person's attention.
 
-### 5. Handled things settle, and stay reachable
+### 5. Handled things settle, then leave
 
-When something is handled, it collapses. It keeps a short record of what was chosen and when, with Undo where that makes sense. A review thread that was addressed folds away. Nothing is left hanging after the person acts, and nothing they might need is lost: what folds away can be opened again. A dismissed row can be reopened for the rest of the session, and recent closed rows stay in view a moment, then fold where they can be opened again.
+When something is handled, it collapses. It keeps a short record of what was chosen and when, with Undo where that makes sense. A review thread that was addressed folds away. Nothing is left hanging after the person acts. A closed row stays in view a moment with its result and Undo, then leaves the list. After that, the person asks their agent to bring it back. A row whose message is still on its way stays until the agent takes it. A row whose message was refused opens again and says why. Finished work on the Status page leaves once the person has seen it.
 
 ### 6. Every press answers at once, and honestly
 
@@ -101,11 +101,11 @@ Write every label, row, question and explanation in plain, short, spoken words, 
 ## Tradeoffs we have settled
 
 - **Better experience over lower cost.** Between two behaviors, pick the one that serves the person better, even when it costs more model calls or code. Prefer the one that loses less of their information. Thrift belongs in how we verify, not in what the person gets.
-- **Collapse over show-everything.** Fold what's handled, keep it reachable.
+- **Collapse over show-everything.** Fold what's handled. Keep no list of closed rows.
 - **Native look, shared behavior.** The host owns the look; the inbox owns the words, order and states.
 - **Agent first, person when needed.** The agent does what it can. The person sees only what only they can do or decide, with a recommendation. Don't be overly cautious: when the agent is allowed to run a step, it runs it instead of making a task.
 - **Agent-managed, person in control.** The inbox model infers the goal and keeps it current without asking. The person can edit or remove it at any time, and their choice wins.
-- **Each session owns its inbox.** In Herdr a supervisor opens on Group, with its own asks and those of its children. This session opens its own tabs. All includes unrelated sessions. Viewing several sessions keeps their ledgers separate and leaves each child's Status unread. A question's earlier answer can come from any session, project or host, and shows only on the person's own row.
+- **Each session owns its inbox.** In Herdr a coordinator's page opens on its Status, and its Asks, Finds and PRs include those of the sessions under it, each named once its row opens. All sessions is the page above, and includes unrelated sessions. Pressing a session's name in a list opens its inbox, and back leaves it. An open row names its session in plain text, since the person answers it there. Viewing several sessions keeps their ledgers separate and leaves each child's Status unread. A question's earlier answer can come from any session, project or host, and shows only on the person's own row.
 
 ## What we reject
 

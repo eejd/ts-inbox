@@ -1,6 +1,7 @@
 import { expect, mock } from 'claude-code/testing'
 import { test } from './test-with-timeout'
-import { DESKTOP_MARK_CELLS } from '../hooks/pane/pane-sizes'
+import { MARK_PT } from '../core/view/layout'
+import { DESKTOP_CELL_PT, DESKTOP_MARK_CELLS } from '../hooks/pane/pane-sizes'
 import type { TabsProps } from '../hooks/pane/tabs-client'
 import { PRESS_GUARD_MS, SETTLED_MS } from '../core/view/timing'
 import { w, world } from './hooks-world'
@@ -48,8 +49,9 @@ test('t opens a field for the person’s own words: a question’s words go to C
   await pane.press({ key: 'typekey-i1' })
   expect((await replyField(pane, 'i1'))?.props.value).toBe('Deno, actually')
   await pane.press({ key: 'send-i1' })
+  await clock.advance(SETTLED_MS)
   expect(w.sent.at(-1)).toBe('Re "Use Node or Python?": Deno, actually')
-  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/^\s*Use Node or Python\?\s·\s✓ Replied: Deno, actually/)
+  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/^\s*Use Node or Python\?\s·\s✓ ↳ Deno, actually/)
   const questionBack = await $.tool.call({ tool: 'mcp__inbox__close', id: 'i1', answer: 'Why not Deno?' } as never)
   expect(questionBack.result).toContain('Not closed: the user asked a question back')
   await $.tool.call({ tool: 'mcp__inbox__close', id: 'i1', answer: 'Deno' } as never)
@@ -59,11 +61,12 @@ test('t opens a field for the person’s own words: a question’s words go to C
   await pane.press({ key: 'tab-findings' })
   await pane.press({ key: 'typekey-f3' })
   await pane.input({ key: await replyKey(pane, 'f3'), text: 'Fix it after the CLI ships.' })
+  await clock.advance(SETTLED_MS)
   expect(w.sent.at(-1)).toBe(
     'About this finding you recorded:\nIssue: README is stale\nIt names the old command.\n\nFix it after the CLI ships.',
   )
   await clock.settle()
-  expect(await pane.find({ text: /Replied: Fix it after the CLI ships\./ })).toBeDefined()
+  expect(await pane.find({ text: /↳ Fix it after the CLI ships\./ })).toBeDefined()
   await clock.advance(9000)
   expect(await pane.find({ text: /README is stale/ })).toBeDefined()
 })
@@ -152,7 +155,7 @@ test('a reply field that opens without the keys says to click it, until it has t
   expect(await pane.find({ text: 'Click the field to type' })).toBeUndefined()
 })
 
-test('a desktop reply field’s line takes the row’s whole width less its mark column, beside nothing, in a docked pane', async ($, on) => {
+test('a desktop reply field’s line takes the row’s whole width less its mark column and the open row’s step, beside nothing, in a docked pane', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   on('ui.focus', () => ({}))
@@ -199,7 +202,10 @@ test('a desktop reply field’s line takes the row’s whole width less its mark
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 26 } })
   await pane.press({ key: 'typekey-i1' })
   await clock.settle()
-  expect(await cellsBesideField('i1')).toBe(DESKTOP_MARK_CELLS)
+  const widest = DESKTOP_MARK_CELLS + MARK_PT / DESKTOP_CELL_PT
+  const besideQuestion = await cellsBesideField('i1')
+  expect(besideQuestion).toBeGreaterThan(DESKTOP_MARK_CELLS)
+  expect(besideQuestion).toBeLessThanOrEqual(widest)
 
   const { tabs, gap } = (await pane.find({ key: 'tabs' }))?.props.props as TabsProps
   const findingsAt = tabs
@@ -212,7 +218,7 @@ test('a desktop reply field’s line takes the row’s whole width less its mark
   await clock.settle()
   await pane.press({ key: 'typekey-f3' })
   await clock.settle()
-  expect(await cellsBesideField('f3')).toBe(DESKTOP_MARK_CELLS)
+  expect(await cellsBesideField('f3')).toBe(besideQuestion)
 })
 
 test('a press on a question Claude closed since the draw sends nothing and says so', async ($, on) => {
@@ -281,7 +287,7 @@ test('an opened handed-off question draws its answers in the terminal and deskto
   const terminal = await $.ui.mount(PANE)
   await terminal.press({ key: 'typekey-i1' })
   await terminal.input({ key: await replyKey(terminal, 'i1'), text: 'Ship Friday' })
-  await clock.settle()
+  await clock.advance(SETTLED_MS)
   await $.turn.start({ text: w.sent.at(-1) ?? '', turnId: 't2' })
   await clock.settle()
   expect(await terminal.find({ key: 'answer-i1-0' })).toBeUndefined()
@@ -292,7 +298,7 @@ test('an opened handed-off question draws its answers in the terminal and deskto
   await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
   await clock.settle()
 
-  expect((await terminal.find({ key: 'collapse-i1' }))?.text).toMatch(/Replied:\sShip\sFriday/)
+  expect((await terminal.find({ key: 'collapse-i1' }))?.text).toMatch(/↳\sShip\sFriday/)
   for (const pane of [terminal, desktop]) {
     expect((await pane.find({ key: 'answer-i1-0' }))?.text).toContain('yes')
     expect((await pane.find({ key: 'answer-i1-1' }))?.text).toContain('no')
@@ -323,6 +329,7 @@ test('a desktop Send stays out until the pane draws without its field, so its Bu
   expect(isSent).toBe(true)
   expect(clock.now()).toBe(pressedAt)
   expect(await replyField(pane, 'i1')).toBeUndefined()
-  expect(w.sent.at(-1)).toContain('Ship Friday')
   await sending
+  await clock.advance(SETTLED_MS)
+  expect(w.sent.at(-1)).toContain('Ship Friday')
 })

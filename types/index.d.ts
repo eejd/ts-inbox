@@ -129,13 +129,15 @@ export type GoalRefusal = {
     | 'moved'
     /** No open subject is outside the goal, so there is no work for a new one. */
     | 'no-work'
+    /** The only open work the GOAL line gives the new goal is idle, as a leftover from before the last goal was met. */
+    | 'idle-work'
     /** The GOAL line restates the goal, the goal before it or a removed goal. */
     | 'restates'
     /** The GOAL line names under `MILESTONES_MIN` milestones. */
     | 'few-milestones'
   /**
    * For a GOAL line that cut part of the goal, the ids of the open subjects it held that the line neither kept under a
-   * milestone it named again nor sent to Other work.
+   * milestone it named again nor marked as work the goal does not need.
    */
   unplaced?: string[]
 }
@@ -148,6 +150,7 @@ export type GoalRemoved = {
   milestones: Milestone[]
   serves: Record<string, Serves>
   askSubjects: Record<string, string[]>
+  prSubjects: Record<string, string[]>
 }
 
 /** The Status tab's list. The Status call changes it by id; code keeps the order and every time. */
@@ -158,6 +161,8 @@ export type SessionStatus = {
   children: Child[]
   /** The subjects and milestones each ask holds up, by the ask's item id, in the order the Status call linked them. */
   askSubjects: Record<string, string[]>
+  /** The subjects and milestones whose work waits on each open PR, by the PR's ref, in the order the Status call linked them. */
+  prSubjects: Record<string, string[]>
   nextId: number
   nextChildId: number
   goal: StatusGoal | null
@@ -184,8 +189,9 @@ export type SessionStatus = {
   /** When the person last looked: the last time a look ended. Null before the first look. */
   lastLookAt: number | null
   /**
-   * The subjects the last look did not show since they last changed, each with when the person last saw it, or null
-   * for never. Every other subject that changed by `lastLookAt` counts as seen.
+   * The subjects and finished milestones the last look did not show since they last changed, and the finished delegates
+   * it did not show since they finished, each with when the person last saw it, or null for never. All other work that
+   * changed by `lastLookAt` counts as seen.
    */
   missedInLastLook: Record<string, number | null>
   /** The look in progress, while the Status tab is shown. Null otherwise. */
@@ -325,7 +331,7 @@ export type Closed = {
   item?: Item
   /** A Done notification that may have reached the agent, so Undo cannot retract it. */
   isSentToAgent?: true
-  doneNotification?: { id: string; error?: string }
+  doneNotification?: { id: string }
   commandId?: string
 }
 
@@ -346,7 +352,14 @@ export type LastAction = {
   text: string
   /** The words the person typed, on a reply. Missing on a reply saved before the inbox kept them, which reads without them. */
   reply?: string
+  /** A later press can replace a reply before the agent takes it. Keep the receipt without retaining the text. */
+  priorReply?: { id: string; arrived: boolean }
   at: number
+  /**
+   * When the age its row showed before this press counted from, when an earlier press set that age. A row this press
+   * settles keeps that age's room. Missing when no earlier press did, and on a press saved before the inbox kept it.
+   */
+  priorAgeAt?: number
   /** Order of presses in the Claude host while their saves may overlap. */
   pressOrder?: number
   /** The turns started when it was pressed, so a handed-off row folds until the update for a later turn applies. */
@@ -367,12 +380,12 @@ export type LastAction = {
    */
   isUnlinked?: true
   /**
-   * A PR's Dismiss, and the Reopen that reads the PR back: the PR's title, which its line in the PRs tab's Closed list
-   * shows. Missing on a Dismiss saved before the inbox kept it, whose line names the PR by its number.
+   * A PR's Dismiss: the PR's title, which the Status names a merged or closed PR with. Missing on a Dismiss saved before
+   * the inbox kept it.
    */
   prTitle?: string
-  /** A Reopen that reads its PR back: when the Dismiss it undoes was pressed, so its line keeps its place meanwhile. */
-  dismissedAt?: number
+  /** A PR's Dismiss: the ledger turns of the latest messages since it that name the PR. Missing when none did. */
+  namedTurns?: number[]
   /**
    * The row's latest explanation, in Claude Code. `replyId` is the transcript row where its reply's text begins, which
    * Show explanation scrolls to, and a later press on the row keeps it. `isAwaitingReply` marks an Explain press whose
@@ -384,13 +397,14 @@ export type LastAction = {
 }
 
 /**
- * A sent message's way to the agent: held while Undo can still take the press back, so nothing has left yet,
+ * A sent message's way to the agent: held while Cancel can still take the press back, so nothing has left yet,
  * queued after sending, unconfirmed when an identical arrival cannot identify its press, arrived when identified,
- * or failed when it will not enter. `sentAt` is when the host sent a message that waited for Undo; missing, the press
- * sent it, so the press's time is the send's.
+ * or failed when it will not enter. `sentAt` is when the host sent a message that waited for Cancel; missing, the press
+ * sent it, so the press's time is the send's. `previous` is the row's press before this one, which Cancel puts back;
+ * missing when there was none, or when its message had not arrived.
  */
 export type Delivery =
-  | { state: 'held'; message: string; until: number; by: Press | null }
+  | { state: 'held'; message: string; until: number; by: Press | null; previous?: LastAction }
   | { state: 'queued'; message: string; id?: string; sentAt?: number }
   | { state: 'unconfirmed'; message: string; id?: string; sentAt?: number }
   | { state: 'arrived' }
@@ -430,7 +444,38 @@ export type RowNote = { note: 'stale'; at: number }
  * A reply the person began in a row's field and has not sent. `since` is when they began it, as the time of the
  * view that showed the row open, so a close the person could not have seen then holds the row in place.
  */
-export type Draft = { text: string; since: number }
+export type Draft = {
+  text: string
+  since: number
+  /** The text the field opened with, as Edit's goal. A draft that still equals it holds nothing the person typed. */
+  seed?: string
+}
+
+/** A sent reply whose draft waits for the view to say how the reply went. */
+export type SentReply = {
+  pressId: number
+  text: string
+  /** The row's last action's `at` when the reply was pressed, or null when it had none. */
+  atBefore: number | null
+  isConfirmed: boolean
+  deliveryId?: string
+  /** Whether its words left the row's draft while a host held them. They come back when the reply does not arrive. */
+  isDraftCleared?: boolean
+  /** Until when its host may still take it, on a reply that an earlier run of the look sent. */
+  waitsUntil?: number
+}
+
+/**
+ * A sent reply as a session keeps it for the next process. `text` is saved only while the words are in no draft: they
+ * left the field for a host that still holds them. Missing, the row's draft has the same words.
+ */
+export type SavedReply = Omit<SentReply, 'pressId' | 'text'> & { text?: string }
+
+/** What the person typed in a session's fields and the agent has not received, by row id. */
+export type TypedWords = { drafts: Record<string, Draft>; sent: Record<string, SavedReply> }
+
+/** What one look changed in a session's `TypedWords`, by row id, so two looks on a session keep each other's words. */
+export type TypedChanges = Record<string, { draft: Draft | null; sent: SavedReply | null }>
 
 export type Finding = {
   id: string
@@ -444,10 +489,9 @@ export type Finding = {
   askedAs?: string
   /** When the question that had replaced it closed with the work undone, which reopened it. */
   reopenedAt?: number
+  /** The item whose close restored this finding. Null if an old save had no unique match before Undo or pruning. */
+  reopenedBy?: string | null
 }
-
-/** A Closed fold: a group's on Asks or Finds, or `pr`, the PRs tab's. */
-export type FoldKind = Item['kind'] | Finding['kind'] | 'pr'
 
 export type ClosedFinding = Finding & Pick<Closed, 'how' | 'outcome'> & { closedAt: number }
 
@@ -560,8 +604,10 @@ export type Ledger = {
   /** The order the agent set for the PRs tab with `order_prs`, or null for the tab's own order. The tab also shows the PRs it ranks, which are not in `prs` unless the session linked them. */
   prOrder: PrOrder | null
   nextId: number
-  /** How many prompts the person has sent this session. */
+  /** How many prompts the session has recorded, from the person or from another agent. */
   turn: number
+  /** The turns the person started, by typing or by a press, oldest first. Holds only the newest ones. */
+  personTurns: number[]
   /** The turn whose reply added the newest items; 0 when none. */
   batchTurn: number
   /** How many answers of the inbox model have been applied, including answers that changed nothing. */
@@ -693,6 +739,8 @@ export type Exchange = {
   screen: string
   /** The agent's own task list when the reply was written. */
   tasks: HostTask[]
+  /** When the person last sent words that this exchange or an earlier one holds. Missing when the host did not say. */
+  heardAt?: number
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }
@@ -796,6 +844,7 @@ export type RemoteViewerRecord = {
   expiresAt: number
   released: boolean
   replies: Record<string, number>
+  drafted?: string[]
   shownSince: number | null
   tab: string
   shownRows: Record<string, number>
@@ -928,6 +977,11 @@ export type Session = {
    * the saved session back and finds its number or a later one, which proves its write was saved.
    */
   commandWrite?: { id: string; seq: number } | null
+  /**
+   * What the person typed in this session's fields and has not sent, for the look to show again after a restart. Null
+   * when they typed nothing. It stays on this machine: `presentedSession` leaves it out of what looks elsewhere read.
+   */
+  typed: TypedWords | null
   /** The rows the person's replies in progress held at the latest view or press. Every write keeps their closed records. */
   heldRows: string[]
   /**
@@ -984,6 +1038,8 @@ export type LookConfig = {
   titleTint: 'steps' | 'end' | 'self'
   /** Undo timed from the session's close, or from the look's first read of the settled row. */
   undoClock: 'session' | 'first-read'
+  /** Whether the look's clicks carry the system's click count, so it drops a second click itself and no click needs the press guard. */
+  countsClicks: boolean
 }
 
 /** What the host last said about itself. */
@@ -992,6 +1048,8 @@ export type HostFacts = {
   /** Something in the Asks tab's place waits on the person: a stop, an unreadable conversation, a host not heard. */
   hasAsksBlocker: boolean
   lastTypedMessageAt: number | null
+  /** No read moves the person to another tab, as on a coordinator's page, whose tabs hold other sessions' rows too. */
+  keepsTab?: boolean
 }
 
 export type InputKind = 'click' | 'key'
@@ -1000,9 +1058,15 @@ export type InputKind = 'click' | 'key'
  * A row tab's cursor. `id: null` means no row was picked, so the first waiting row opens. `index` is the row's place
  * among the tab's rows at the last read, or -1 for an id that is not a row, such as a fold line a look selects.
  * `guard` is the input that opened the row, which a second press by the same input cannot land on for
- * `PRESS_GUARD_MS`.
+ * `PRESS_GUARD_MS`. `pressMovedAt` is when the person's own press closed or replied on the row the cursor was on and so
+ * moved it here, which holds off keys for as long. A cursor the person moved has none.
  */
-export type UiCursor = { id: string | null; index: number; guard: { by: InputKind; at: number } | null }
+export type UiCursor = {
+  id: string | null
+  index: number
+  guard: { by: InputKind; at: number } | null
+  pressMovedAt?: number
+}
 
 export type PressOut = {
   pressId: number
@@ -1011,19 +1075,12 @@ export type PressOut = {
   action: string
   isReply: boolean
   at: number
+  /** The `at` of the row's last action when it was pressed, or null when it had none. Missing on a press an older version saved. */
+  atBefore?: number | null
   /** The row's last action when it was pressed, as `lastActionKey` gives it, so a look can tell when a view shows the press. */
   lastBefore: string
   /** The input that pressed. A click that closes its row guards the row the cursor moves to. */
   by: InputKind
-}
-
-/** A sent reply whose draft waits for the view to say how the reply went. */
-export type SentReply = {
-  pressId: number
-  text: string
-  /** The row's last action's `at` when the reply was pressed, or null when it had none. */
-  atBefore: number | null
-  isConfirmed: boolean
 }
 
 /** A look's interaction state, which the shared controller in `core/view/ui-controller.ts` keeps. */
@@ -1034,6 +1091,8 @@ export type UiState = {
   tab: Tab | PageTab
   isHelpShown: boolean
   shownSince: number | null
+  /** The times since `shownSince` when the person could not see the tab. The last one has no end while they cannot. */
+  timesAway: { from: number; to: number | null }[]
   isVisible: boolean
   isOpening: boolean
   opensOnAsks: boolean
@@ -1043,31 +1102,36 @@ export type UiState = {
   heldArrivals: Partial<Record<Tab, string[]>>
   /** Each new row's tab, and when its tab first showed it, or null until then. */
   newRows: Record<string, { tab: string; shownAt: number | null }>
+  /** When the look first saw each closed row and each done press result, for their tints. */
   closedSeen: Record<string, number>
+  /** The press results the look saw before they were done, so a tint starts once one is. */
+  pendingResults: string[]
 
   selection: Record<Tab, UiCursor>
   statusSelection: string | null
   waitingSeen: Partial<Record<Tab, string[]>>
   heldClose: Partial<Record<Tab, string>>
   /** The row an Undo brings back, which the cursor selects once it waits again, guarded when a click pressed Undo. */
-  restoring: { id: string; at: number; by: InputKind } | null
+  restoring: { id: string; at: number; by: InputKind; reply?: string } | null
   collapses: Record<string, { isCollapsed: boolean; at: number }>
   /**
    * The row whose reply waits on the agent that the person opened on `tab`. Such a row draws collapsed until they open
    * it, and folds again once the cursor leaves it.
    */
   handOffOpened: { tab: Tab; id: string } | null
-  unfolded: FoldKind[]
-  /** One entry for each Show earlier press under a fold's Closed list, which lists `CLOSED_PAGE` more lines for each. */
-  closedAll: FoldKind[]
+  /**
+   * The row with the cursor that the person last replied on, and the reply's press. The cursor moves on once the host
+   * takes the reply. Null once the cursor leaves the row, a field opens, another press goes out or the reply is refused.
+   */
+  repliedOn: { tab: Tab; id: string; pressId: number; by: InputKind } | null
   statusUnfolded: string[]
-  /** How many times the person pressed Show earlier in each open done fold, by the fold's id. */
-  statusEarlier: Record<string, number>
   optionsShown: string[]
 
   typing: string | null
   drafts: Record<string, Draft>
   discarded: Record<string, number>
+  /** While the sample shows, what the person typed in the real inbox. The rows of both can share an id. */
+  beforeDemo?: Pick<UiState, 'drafts' | 'discarded' | 'sentReplies'> | null
   pressesOut: Record<number, PressOut>
   nextPressId: number
   sentReplies: Record<string, SentReply>
@@ -1127,8 +1191,6 @@ declare module 'claude-code' {
       discarded: Record<string, number>
       shown: { tab: Tab | PageTab; isDemo: boolean; since: number } | null
       notes: Record<string, RowNote>
-      unfolded: FoldKind[]
-      closedAll: FoldKind[]
       statusUnfolded: string[]
       optionsShown: string[]
       isHelpShown: boolean

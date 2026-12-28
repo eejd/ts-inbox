@@ -1,7 +1,7 @@
 import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 
-import { delegatesSettled } from '../core/domain/children'
+import { delegatesRan, delegatesSettled, delegatesStarted } from '../core/domain/children'
 import { childEnded, lookEnded, lookStarted, LOOK_MIN_MS, withChild } from '../core/domain/status-children'
 import { startHerdrFile } from '../core/remote/herdr-app'
 import type { HerdrFileHost } from '../core/remote/herdr-app'
@@ -75,6 +75,28 @@ test('a delegate listed under an hc terminal ends finished once hc shows it read
   expect(again!.children.map(c => [c.endedAt === null, c.delegateState])).toEqual([[true, 'working']])
 })
 
+test('a wait on a delegate that ended keeps its link whatever its subject says, and a new prompt keeps it only while its subject is working', () => {
+  const started = delegatesStarted(after(null, 'NEW: working | Export | layout next', 10), 'herdr agent start pdf', 20)
+  const waiting = after(
+    delegatesRan(after(started, 'LINK: c1 | s1', 30), 'herdr agent wait pdf', 40),
+    'SET: s1 | waits-on-other | with the reviewer',
+    50,
+  )
+  const linkAfter = (command: string) => delegatesStarted(waiting, command, 60)?.children.map(c => c.subjectId)
+
+  expect(linkAfter('herdr agent wait pdf --until idle')).toEqual(['s1'])
+  expect(linkAfter('herdr agent prompt pdf "Fix the margins"')).toEqual([null])
+})
+
+test('a wait with a time limit leaves its delegate running, since it can return before the delegate stops', () => {
+  const started = delegatesStarted(after(null, 'NEW: working | Export | layout next', 10), 'herdr agent start pdf', 20)
+  const isRunningAfter = (command: string) => delegatesRan(started, command, 40)?.children.map(c => c.endedAt === null)
+
+  expect(isRunningAfter('herdr agent wait pdf --until idle --timeout 60000')).toEqual([true])
+  expect(isRunningAfter('herdr agent wait pdf --timeout=60000')).toEqual([true])
+  expect(isRunningAfter('herdr agent wait pdf --until idle')).toEqual([false])
+})
+
 test('inside a Herdr app terminal, nothing asks herdr, and hc is asked while the Status holds no delegate', async () => {
   const asked: string[] = []
   const run: Run = async argv => {
@@ -105,7 +127,7 @@ test('a delegate whose inbox.parent names this restarted coordinator shows among
   expect([...(oldCoordinator ?? [])].map(([name]) => name)).toEqual(['notes'])
 })
 
-test('a lone finished delegate no subject holds draws as its own row at once, seen or not, with a line under its name', () => {
+test('a lone finished delegate no subject holds draws as its own row with a line under its name until the person has seen it', () => {
   const now = 100 * MIN
   const base = after(null, 'NEW: working | Export | layout next', 10 * MIN)
   const started = withChild(
@@ -129,7 +151,7 @@ test('a lone finished delegate no subject holds draws as its own row at once, se
   ])
 
   const looked = lookEnded(lookStarted(finished, 50 * MIN), 50 * MIN + LOOK_MIN_MS, 'all')
-  expect(shape(page(looked, now).rows)).toEqual(['◐ Export: layout next', '✓ pdf layout'])
+  expect(shape(page(looked, now).rows)).toEqual(['◐ Export: layout next'])
 })
 
 test("a running hc delegate takes its terminal's focus as its name and last note as its line, which stay once it finishes, from one list call each time", async () => {

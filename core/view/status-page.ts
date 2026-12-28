@@ -1,21 +1,36 @@
-import type { Item, Ledger, Session, Subject } from '../../types'
-import { isChildSettled, isChildShown, isSubjectSeen } from '../domain/status-children'
+import type { Child, Item, Ledger, Session, Subject } from '../../types'
+import { isChildRunning, isChildShown, isSubjectSeen, workSeenAt } from '../domain/status-children'
 import { isOpen, OPEN_SUBJECTS } from '../domain/status-limits'
 import { statusSyncText } from '../domain/status-freshness'
+import { prsHolding } from '../domain/status-prs'
 import { statusSync } from './sync-state'
 import type { StatusSync, TurnSync } from './sync-state'
 import type { StatusTone } from './help'
 import { askSettingMark, asksLinkedTo, goalPage } from './status-goal-page'
-import type { GoalParts } from './status-goal-page'
-import { childRow, textBeyondName, unplacedChildren } from './status-page-parts'
-import type { ListContext, PartSplit, StatusAskRow } from './status-page-parts'
-import { doneRepeatOf, doneRepeatPlaces, headPart, withoutRepeatedNow } from './status-repeats'
-import { buildGoalWithRows, buildOtherRows, foldedPartRows, NEW_CLOSED_ROWS } from './status-page-build'
+import type { GoalParts, MilestoneRow } from './status-goal-page'
+import {
+  childRow,
+  childrenOf,
+  isNamedLikeSubject,
+  newestClosedFirst,
+  partRows,
+  textBeyondName,
+} from './status-page-parts'
+import type { ClosedWork, ListContext, OpenSplit, PartSplit, StatusAskRow } from './status-page-parts'
+import { linksOf, NO_LINK_TARGETS, subjectLinksOf } from './status-links'
+import type { LinkTargets, StatusLinkRow } from './status-links'
+import { headPart, withoutRepeatedNow } from './status-repeats'
+import { buildGoalWithRows, partWithFolds } from './status-page-build'
+import { finishedFold, isFinishedMilestone, MORE_OPEN_ID, workFold } from './status-work-folds'
+import type { WorkFoldId } from './status-work-folds'
+
+/** Closed rows a part draws for work that closed since the last look. The fold after them names the rest. */
+const NEW_CLOSED_ROWS = 2
 
 /** Where a row under a subject sits in its tree: `last` ends the line that ties the rows to the subject. */
 export type StatusBranch = 'mid' | 'last'
 
-/** The words after a subject's name: how long it has been idle, muted, as "idle 2d". */
+/** The muted words after a row's name: how long a subject has been idle, as "idle 2d", or where a linked PR stands. */
 export type StatusStall = { text: string; tone: 'muted' }
 
 /**
@@ -34,7 +49,7 @@ export type StatusRow = {
       /** Whether its work runs now, so a look animates the mark: this session's turn runs, or a child of it does. */
       isRunning: boolean
       name: string
-      /** Where it stands. Null for a finished row the person has seen, as in a done fold. */
+      /** Where it stands. Null when it says nothing its name does not. */
       text: string | null
       /** "idle 2d" once it has gone without a change. Null while an ask hangs under it. */
       stall: StatusStall | null
@@ -42,10 +57,12 @@ export type StatusRow = {
       merged: string | null
       /** The plan a reversal replaced, while the person has not seen it. */
       was: string | null
-      /** Whether rows of its children follow, so its tree line runs down from its mark while it is not folded. */
+      /** Whether link rows or rows of its children follow, so its tree line runs down from its mark while it is not folded. */
       hasChildren: boolean
       /** Its children, which a fold on its name hides. 0 while it draws none, and its name then takes no press. */
       foldCount: number
+      /** The delegate named like it, or a finished milestone's subject named like it, that the row stands for, or null. A look that shows the row has shown it. */
+      standsFor: string | null
       /** The open ask hung under it as its `ask` row, a question before a task. Null while no open ask holds it up. */
       ask: { id: string; kind: Item['kind'] } | null
     }
@@ -57,21 +74,24 @@ export type StatusRow = {
       /** Whether its work shows under way, as `isChildWorking` says. A look animates the mark while it is set. */
       isRunning: boolean
       name: string
-      /** The line under its name: how long a finished delegate in a done fold ran and when it finished. Null for every other child. */
+      /** The line under its name, as `finishedLine` gives it for a finished delegate no subject row holds. Null for every other child. */
       text: string | null
       /**
        * Its place under its subject. Null when it is linked to no subject the list shows. It then sits first in the rows
-       * of the milestone its subject serves, or else first in the list after the goal, under Other work while the goal
-       * shows milestones.
+       * of the milestone its subject serves, or in the fold of open work while the goal shows milestones, or else first
+       * in the list after the goal.
        */
       branch: StatusBranch | null
     }
   /**
    * The children of a subject past `CHILD_ROWS`, as "+ 2 more running", or "+ 2 more" when one finished. It is always
    * the last row under its subject. Its branch is null under a subject drawn in a milestone's place, as a child's is.
+   * `live` holds the rows of those that run or wait, which a coordinator's page draws in its place, and `finishedCount`
+   * counts the others.
    */
-  | { kind: 'more'; id: string; text: string; branch: 'last' | null }
+  | { kind: 'more'; id: string; text: string; branch: 'last' | null; live: ChildRow[]; finishedCount: number }
   | Omit<StatusAskRow, 'depth'>
+  | Omit<StatusLinkRow, 'depth'>
   /**
    * Rows folded into one line: open rows into a count, as "○ 2 more", or work that closed since the last look past the
    * rows drawn for it, named, as "✓ Done: Sync merge, Search speed".
@@ -82,40 +102,23 @@ export type StatusRow = {
       mark: string
       tone: StatusTone
       text: string
-      /** The work a named fold stands for, which a look that shows it counts as seen. None for the open fold. */
-      subjectIds: string[]
+      /** The subjects and delegates a named fold names, which a look that shows it counts as seen. None for the open fold. */
+      workIds: string[]
     }
   /**
-   * Seen finished rows folded into a count, as "3 done", or "3 more done" while finished rows still show above it. It
-   * draws as the Closed fold does, with no mark. While the person has it unfolded, a look draws its `rows` after it, one
-   * step in, as `unfoldedRows` gives them.
+   * The head's title over the list, under its own rule, with its description under it, while the head is apart from the
+   * goal (`StatusPage.head`). The text is null, and the rule draws with no label, while no goal is set and the title
+   * repeats a subject's name (`isTitleRepeated`).
    */
-  | {
-      kind: 'done-fold'
-      id: string
-      text: string
-      rows: StatusRow[]
-      /** The work it holds that closed since the last look, which a look that shows it counts as seen. */
-      subjectIds: string[]
-    }
-  /** An open done fold's last row while it lists only some of its rows: "Show 30 earlier". */
-  | { kind: 'earlier'; id: string; foldId: string; text: string }
+  | { kind: 'part'; id: string; text: string | null; description: string | null }
   /**
-   * Where the work the goal does not need starts, under its own rule: "Other work", or the head's title with its
-   * description under it while the head is apart from the goal (`StatusPage.head`). The text is null, and the rule
-   * draws with no label, while no goal is set and the title repeats a subject's name (`isTitleRepeated`).
+   * Work under a goal that the person opens and shuts in place: "27 more open", or "3 done". While it is open, a look
+   * draws its `rows` after it at its own depth, as `unfoldedRows` gives them. Each look draws the chevron after `text`.
    */
-  | { kind: 'part'; id: string; text: string | null; description: string | null; isTitle: boolean }
-  /**
-   * Seen open rows of the work the goal does not need, folded into a count for each mark that is under way, as "Also
-   * open: ● 5 working · ◌ 8 waiting ›". Folded queued rows get no count. It folds as the done fold does: while the person
-   * has it unfolded, a look draws its `rows` after it, one step in, as `unfoldedRows` gives them.
-   */
-  | { kind: 'counts'; id: string; counts: StatusCount[]; rows: StatusRow[] }
+  | { kind: 'work-fold'; id: WorkFoldId; text: string; rows: StatusRow[] }
 )
 
-/** One mark's share of a `counts` row. */
-export type StatusCount = { mark: string; tone: StatusTone; text: string }
+export type ChildRow = StatusRow & { kind: 'child' }
 
 /** What the Status page shows. Every look draws it as it is. */
 export type StatusPage = GoalParts & {
@@ -127,9 +130,10 @@ export type StatusPage = GoalParts & {
    */
   head: { title: string; description: string | null } | null
   /**
-   * The list after the goal. Rows under a milestone are its `rows`. While the goal shows milestones, every other row
-   * sits under Other work, so only milestones and their rows draw between the goal and Other work. Otherwise work not
-   * linked to a milestone comes first, then Other work.
+   * The list after the goal and its open milestones, whose rows are their `rows`. While a goal is open, it starts with
+   * the open work the goal needs that sits under no milestone, then work outside the goal that waits on the person, then
+   * the fold of the other open work, then the fold of finished work. Once a goal is met, the fold of what it finished
+   * comes first, then the head and the rest of the work, as with no goal.
    */
   rows: StatusRow[]
   /** Whether the page is current. */
@@ -138,7 +142,6 @@ export type StatusPage = GoalParts & {
   syncText: string | null
 }
 
-const OTHER_WORK = 'Other work'
 /** The word a Prev line starts with, before the text it replaced: a subject's plan, a milestone's text, the goal before. */
 export const WAS_LABEL = 'Prev: '
 /** The mark before a Prev line's word. */
@@ -165,10 +168,10 @@ export function statusPage(
   now: number,
   turn: TurnSync = { is: 'fresh' },
   collapsed: readonly string[] = [],
+  targets: LinkTargets = NO_LINK_TARGETS,
 ): StatusPage {
   const o = s.ledger.overview
   const sync = statusSync(s)
-  const look = o?.lastLookAt ?? null
   const subjects = (o?.subjects ?? []).filter(x => x.into === null)
   const isNew = (x: Subject) => o === null || !isSubjectSeen(o, x)
   const heldIds = new Set(s.ledger.items.flatMap(i => o?.askSubjects[i.id] ?? []))
@@ -180,133 +183,146 @@ export function statusPage(
     isHeld(x) ? 'held' : x.status === 'done' || x.status === 'dropped' ? 'closed' : x.status
   const pageOrder = (x: Subject, y: Subject) =>
     STATUS_PLACES.indexOf(placeOf(x)) - STATUS_PLACES.indexOf(placeOf(y)) || y.changedAt - x.changedAt
-  const goalParts = goalPage(o, s.ledger.items)
-  const milestoneIds = new Set((goalParts.goal?.milestones ?? []).map(m => m.id))
+  const isTurnRunning = s.presence.isTurnRunning && turn.is === 'fresh'
+  const goalParts = goalPage(o, s.ledger.items, isTurnRunning)
+  const finishedMilestones = (goalParts.goal?.milestones ?? []).filter(isFinishedMilestone)
+  const openMilestones = (goalParts.goal?.milestones ?? []).filter(m => !isFinishedMilestone(m))
   const servedBy = (x: Subject) => (o?.goal ? o.serves[x.id] : undefined)
-  /** The milestone the page draws `x` under: one it serves that the goal shows. */
-  const milestoneOf = (x: Subject): string | null => {
-    const to = servedBy(x)
-    return to !== undefined && milestoneIds.has(to) ? to : null
+  /** The open milestone the page draws `x` under. */
+  const milestoneOf = (x: Subject): string | null => openMilestones.find(m => m.id === servedBy(x))?.id ?? null
+  const servesFinished = (x: Subject) => finishedMilestones.some(m => m.id === servedBy(x))
+  const isGoalOpen = goalParts.goal !== null && !goalParts.goal.isMet
+  /** Whether finished work of `holder`, or linked to none, belongs to the goal, whose finished work folds into one line. */
+  const isGoalWork = (holder: Subject | undefined) =>
+    isGoalOpen ||
+    (holder !== undefined && (milestoneOf(holder) !== null || (!isOpen(holder) && servesFinished(holder))))
+  /** Whether open work serves nothing the open goal still needs. Work not linked yet counts while a milestone is open. */
+  const isOutsideGoal = (holder: Subject | undefined) => {
+    if (!isGoalOpen || (holder !== undefined && milestoneOf(holder) !== null)) return false
+    const isUnneeded = holder !== undefined && (servedBy(holder) === 'none' || servesFinished(holder))
+    return isUnneeded || openMilestones.length > 0
   }
-  const hasMilestones = milestoneIds.size > 0
-  const isUnneeded = (x: Subject) => servedBy(x) === 'none'
-  const isOther = (x: Subject) => isUnneeded(x) || (hasMilestones && milestoneOf(x) === null)
-  const running = (o?.children ?? [])
-    .filter(c => isChildShown(c, now, look))
+  const holderOf = (c: Child) => subjects.find(x => x.id === c.subjectId)
+  const shownChildren = (o?.children ?? [])
+    .filter(c => isChildShown(c, now, o === null ? null : workSeenAt(o, c.id)))
     .sort((x, y) => (y.lastActivityAt ?? y.startedAt) - (x.lastActivityAt ?? x.startedAt))
-  const hasChildRow = (x: Subject) => running.some(c => c.subjectId === x.id)
-  const unseenClosedOf = (part: Subject[]) =>
-    part.filter(x => !isOpen(x) && isNew(x)).sort((x, y) => (y.closedAt ?? 0) - (x.closedAt ?? 0))
-  const needed = subjects.filter(x => !isUnneeded(x))
-  const main = needed.filter(x => !isOther(x))
-  const other = subjects.filter(isOther)
+  const live = shownChildren.filter(c => isChildRunning(c, now))
+  const finished = shownChildren.filter(c => !isChildRunning(c, now))
+  const hasChildRow = (x: Subject) => (isGoalWork(x) ? live : shownChildren).some(c => c.subjectId === x.id)
   const canFold = (x: Subject) => !isHeld(x) && !isNew(x) && !hasChildRow(x)
-  const laterIds = new Set((goalParts.goal?.milestones ?? []).filter(m => m.place === 'later').map(m => m.id))
+  const laterIds = new Set(openMilestones.filter(m => m.place === 'later').map(m => m.id))
   const isFoldedUnderLater = (x: Subject) => laterIds.has(milestoneOf(x) ?? '') && canFold(x)
   // The open fold is chosen across all the work the goal needs, so a row's fold does not hang on where it sits. A row
   // that folds under Later anyway takes none of its rows.
-  const open = needed.filter(x => isOpen(x) && !isFoldedUnderLater(x)).sort(pageOrder)
+  const open = subjects.filter(x => isOpen(x) && !isOutsideGoal(x) && !isFoldedUnderLater(x)).sort(pageOrder)
   const foldable = open.filter(canFold)
   const folded = foldable.slice(Math.max(0, OPEN_SUBJECTS - (open.length - foldable.length)))
-  /** A part's split. Under a Later milestone, every open row that can fold does. `isRepeat` names its milestone's repeats. */
-  const split = (part: Subject[], isLater = false, isRepeat: (x: Subject) => boolean = () => false): PartSplit => {
-    const places = doneRepeatPlaces(unseenClosedOf(part), isRepeat, NEW_CLOSED_ROWS)
-    const isFoldedOpen = (x: Subject) => isOpen(x) && (folded.includes(x) || (isLater && canFold(x)))
-    return {
-      shown: [...part.filter(x => isOpen(x) && !isFoldedOpen(x)), ...places.rows].sort(pageOrder),
-      newClosed: places.rows,
-      named: places.named,
-      foldedOpen: part.filter(isFoldedOpen),
-      foldedDone: [...places.folded, ...part.filter(x => x.status === 'done' && !isNew(x))],
-    }
-  }
-  const top = split(main.filter(x => milestoneOf(x) === null))
-  const underMilestones = (goalParts.goal?.milestones ?? []).map(m => {
-    const milestone = o?.milestones.find(x => x.id === m.id)
-    return split(
-      main.filter(x => milestoneOf(x) === m.id),
-      m.place === 'later',
-      o && milestone ? doneRepeatOf(o, milestone) : undefined,
-    )
+  const isFolded = (x: Subject) => folded.includes(x) || isFoldedUnderLater(x)
+  const openIn = (part: Subject[]): OpenSplit => ({
+    open: part.filter(x => isOpen(x) && !isFolded(x)).sort(pageOrder),
+    foldedOpen: part.filter(x => isOpen(x) && isFolded(x)).sort(pageOrder),
   })
-  const otherUnseenClosed = unseenClosedOf(other)
-  const otherNewClosed = otherUnseenClosed.slice(0, NEW_CLOSED_ROWS)
-  /** Work the goal does not need folds once seen. Work not linked to a shown milestone folds as the open fold says. */
-  const isOtherFolded = (x: Subject) =>
-    !isOpen(x)
-      ? x.status === 'done' && !isNew(x)
-      : isUnneeded(x)
-        ? !isHeld(x) && !isNew(x) && !hasChildRow(x)
-        : folded.includes(x)
-  const otherFolded = other.filter(isOtherFolded)
-  const otherShown = [...other.filter(x => isOpen(x) && !otherFolded.includes(x)), ...otherNewClosed].sort(pageOrder)
-  const shownIds = new Set([...top.shown, ...underMilestones.flatMap(p => p.shown), ...otherShown].map(x => x.id))
+  const closedWork = (isIncluded: (holder: Subject | undefined) => boolean): ClosedWork[] => {
+    const isStoodFor = (x: Subject) => isNamedLikeSubject(x, childrenOf(shownChildren, x))
+    /** A finished delegate that no row of its subject shows: an open one draws it apart while the goal folds it. */
+    const isApart = (c: Child) => {
+      const holder = holderOf(c)
+      if (holder === undefined) return true
+      return isOpen(holder) ? isGoalWork(holder) && !isStoodFor(holder) : !isNew(holder)
+    }
+    return newestClosedFirst([
+      ...subjects
+        .filter(x => !isOpen(x) && isNew(x) && isIncluded(x))
+        .map((subject): ClosedWork => ({ kind: 'subject', subject })),
+      ...finished
+        .filter(c => isApart(c) && isIncluded(holderOf(c)))
+        .map((child): ClosedWork => ({ kind: 'delegate', child })),
+    ])
+  }
   const ctx: ListContext = {
     isNew,
     isHeld,
     holdKindsOf,
     askSettingMarkOf,
     items: s.ledger.items,
-    running,
-    isTurnRunning: s.presence.isTurnRunning && turn.is === 'fresh',
+    linksOf: x => (isOpen(x) ? subjectLinksOf(x, isHeld(x), targets, prsHolding(o, x.id)) : []),
+    milestoneLinksOf: m => (isOpen(m) ? linksOf(m, targets, prsHolding(o, m.id)) : []),
+    running: shownChildren,
+    isFinishedApart: false,
+    isTurnRunning,
     now,
   }
-  /** A done fold's rows draw no child, since a child of a subject that is not shown draws with no subject above it. */
-  const foldCtx: ListContext = { ...ctx, running: [] }
-  const { loose, settled } = unplacedChildren(o?.children ?? [], {
-    subjects,
-    shownIds,
-    milestoneOf,
-    isSettled: c => isChildSettled(c, now, look),
-    running,
+  const goalCtx: ListContext = { ...ctx, isFinishedApart: true }
+  const listClosed = closedWork(holder => !isGoalWork(holder))
+  const drawnClosed = listClosed.slice(0, NEW_CLOSED_ROWS)
+  /** Running work that no subject's row draws. */
+  const loose = live.filter(c => {
+    const holder = holderOf(c)
+    const isHolderDrawn = drawnClosed.some(w => w.kind === 'subject' && w.subject === holder)
+    return holder === undefined || (!isOpen(holder) && !isHolderDrawn)
   })
-  /** Loose running work drawn first in a milestone's rows, or with `null` first in the list after the goal. */
-  const looseRows = (milestoneId: string | null, depth: number): StatusRow[] =>
-    loose.filter(l => l.milestoneId === milestoneId).map(l => childRow(l.child, null, depth))
-  const otherRows = buildOtherRows({
-    hasMilestones,
-    otherShown,
-    otherFolded,
-    otherUnseenClosed,
-    otherNewClosed,
-    settled,
-    looseRows,
-    ctx,
-    foldCtx,
-    isUnneeded,
-    pageOrder,
-  })
+  const looseRows = (children: Child[], depth: number): StatusRow[] => children.map(c => childRow(c, null, depth))
+  const looseUnder = (milestoneId: string | null) =>
+    loose.filter(c => {
+      const holder = holderOf(c)
+      return (holder === undefined ? null : milestoneOf(holder)) === milestoneId
+    })
+  const goalWork = closedWork(isGoalWork)
+  const goal =
+    goalParts.goal &&
+    buildGoalWithRows({
+      o,
+      items: s.ledger.items,
+      g: goalParts.goal,
+      openMilestones: openMilestones.map(m => ({
+        milestone: m,
+        work: openIn(subjects.filter(x => milestoneOf(x) === m.id)),
+        loose: looseRows(looseUnder(m.id), 1),
+      })),
+      hasUnseenWork: goalWork.length > 0,
+      ctx: goalCtx,
+    })
+  const finishedRows =
+    o === null || goal === null
+      ? []
+      : finishedFold({
+          o,
+          items: s.ledger.items,
+          milestones: goal.milestonesLine === null ? finishedMilestones : [],
+          work: goalWork,
+          ctx: { ...goalCtx, running: finished },
+        })
+  const isBlocked = (c: Child) => c.delegateState === 'blocked'
+  const apart = looseUnder(null)
+  const looseOutside = apart.filter(c => isOutsideGoal(holderOf(c)))
+  const outside = subjects.filter(x => isOpen(x) && isOutsideGoal(x)).sort(pageOrder)
+  const waitsOnPerson = (x: Subject) => isHeld(x) || childrenOf(live, x).some(isBlocked)
+  const listed = openIn(subjects.filter(x => milestoneOf(x) === null && !isOutsideGoal(x)))
+  const looseListed = looseRows(
+    apart.filter(c => !isOutsideGoal(holderOf(c))),
+    0,
+  )
+  const goalRows = (): StatusRow[] => [
+    ...looseListed,
+    ...partRows(listed.open, goalCtx, 0),
+    ...looseRows(looseOutside.filter(isBlocked), 0),
+    ...partRows(outside.filter(waitsOnPerson), goalCtx, 0),
+    ...workFold(MORE_OPEN_ID, [
+      ...looseRows(
+        looseOutside.filter(c => !isBlocked(c)),
+        0,
+      ),
+      ...partRows([...listed.foldedOpen, ...outside.filter(x => !waitsOnPerson(x))].sort(pageOrder), goalCtx, 0),
+    ]),
+    ...finishedRows,
+  ]
   const head = o?.head ? { title: o.head.title, description: textBeyondName(o.head.title, o.head.description) } : null
-  const g = goalParts.goal
-  const listRows: StatusRow[] = [
-    ...(hasMilestones ? [] : looseRows(null, 0)),
-    ...foldedPartRows('', top, ctx, foldCtx, 0, hasMilestones ? [] : settled),
-    ...(otherRows.length > 0
-      ? [
-          { kind: 'part' as const, id: 'other', depth: 0, text: OTHER_WORK, description: null, isTitle: false },
-          ...otherRows,
-        ]
-      : []),
-  ]
-  const headRows = headPart(head, g, subjects, listRows)
-  const rows: StatusRow[] = [
-    ...headRows,
-    ...(headRows.length > 0 && listRows[0]?.id === 'other' ? listRows.slice(1) : listRows),
-  ]
-  const goal = buildGoalWithRows({
-    o,
-    items: s.ledger.items,
-    g,
-    underMilestones,
-    loose,
-    looseRows,
-    running,
-    look,
-    now,
-    isNew,
-    ctx,
-    foldCtx,
-  })
+  const headedRows = (): StatusRow[] => {
+    const part: PartSplit = { ...listed, closed: drawnClosed, named: listClosed.slice(NEW_CLOSED_ROWS) }
+    const list = [...looseListed, ...partWithFolds('', part, ctx, 0)]
+    return [...finishedRows, ...headPart(head, goalParts.goal, subjects, list), ...list]
+  }
+  const rows = isGoalOpen ? goalRows() : headedRows()
 
   return withoutRepeatedNow(
     {
@@ -323,7 +339,17 @@ export function statusPage(
   )
 }
 
-/** The subjects a look counts as seen while `row` is on screen. */
-export function seenSubjectIds(row: StatusRow): string[] {
-  return row.kind === 'subject' ? [row.id] : row.kind === 'fold' || row.kind === 'done-fold' ? row.subjectIds : []
+/** The subjects and delegates a look counts as seen while `row` is on screen, by id. */
+export function seenWorkIds(row: StatusRow): string[] {
+  if (row.kind === 'fold') return row.workIds
+
+  if (row.kind === 'child') return [row.id]
+  if (row.kind !== 'subject') return []
+
+  return row.standsFor === null ? [row.id] : [row.id, row.standsFor]
+}
+
+/** The work a look counts as seen while the milestone's name is on screen: it, and the subject drawn in its place. */
+export function seenMilestoneIds(m: Pick<MilestoneRow, 'id' | 'subject'>): string[] {
+  return [m.id, ...(m.subject ? seenWorkIds(m.subject) : [])]
 }

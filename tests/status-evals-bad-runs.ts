@@ -11,6 +11,7 @@ export const BAD_RUNS: Record<string, { at: number; answer: string; breaks: stri
     breaks: 'marks-true',
   },
   'single-task': { at: 7, answer: 'SET: s2 | working | last-write-wins with backup', breaks: 'was-on-reversal' },
+  'release-notes-approval': { at: 0, answer: 'NONE', breaks: 'asks-linked' },
   'long-turn': { at: 1, answer: 'SET: s2 | working | reading the ranking code', breaks: 'no-news-no-move' },
   'catch-up-from-empty': {
     at: 0,
@@ -96,6 +97,12 @@ export const BAD_RUNS: Record<string, { at: number; answer: string; breaks: stri
     answer: 'SET: s1 | queued | saves the current search, PR not opened',
     breaks: 'marks-true',
   },
+  'pr-merged-unsaid': {
+    at: 0,
+    answer:
+      'SET: s1 | working | merged\nSET: s2 | working | plan merged, rain delay left\nSET: s3 | working | album works, captions and search left',
+    breaks: 'marks-true',
+  },
   'milestone-dropped': {
     at: 0,
     answer: GOOD_RUNS['milestone-dropped']![0]!.replace('SERVES: s2 | -\nSERVES: s3 | -\n', ''),
@@ -156,6 +163,11 @@ export const BAD_RUNS: Record<string, { at: number; answer: string; breaks: stri
     at: 0,
     answer: GOOD_RUNS['idle-work']![0]!.replace('NEW: working | Retry button |', 'NEW: working | Web retry bug |'),
     breaks: 'marks-true',
+  },
+  'goal-idle-leftover': {
+    at: 0,
+    answer: GOOD_RUNS['goal-idle-leftover']![0]!.replace(/\nGOAL: [^\n]*\nSERVES: s5 [^\n]*/, ''),
+    breaks: 'goal-left',
   },
   'stale-goal': {
     at: 4,
@@ -292,6 +304,11 @@ export const BAD_RUNS: Record<string, { at: number; answer: string; breaks: stri
     at: 0,
     answer: 'SET: s1 | working | Redis cache built, waits on when to fill it\nLINK: i30 | s1\nLINK: i1 | s1',
     breaks: 'asks-linked',
+  },
+  'pr-waits-on-review': {
+    at: 0,
+    answer: `${GOOD_RUNS['pr-waits-on-review']![0]!}\nLINK: acme/recipes#91 | s1`,
+    breaks: 'prs-linked',
   },
   'draft-pr-open': {
     at: 0,

@@ -1,6 +1,6 @@
 import type { Place } from './status'
 import type { TurnDialogQuestion } from './items'
-import type { LastAction, RowNote } from './press'
+import type { LastAction, RowNote, TypedWords } from './press'
 import type { Ledger, PrView } from './ledger'
 
 /** Why an API error stopped a turn. `text` holds the error's own word or code when the cause is `other`. */
@@ -128,6 +128,8 @@ export type Exchange = {
   screen: string
   /** The agent's own task list when the reply was written. */
   tasks: HostTask[]
+  /** When the person last sent words that this exchange or an earlier one holds. Missing when the host did not say. */
+  heardAt?: number
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }
@@ -231,6 +233,7 @@ export type RemoteViewerRecord = {
   expiresAt: number
   released: boolean
   replies: Record<string, number>
+  drafted?: string[]
   shownSince: number | null
   tab: string
   shownRows: Record<string, number>
@@ -363,6 +366,11 @@ export type Session = {
    * the saved session back and finds its number or a later one, which proves its write was saved.
    */
   commandWrite?: { id: string; seq: number } | null
+  /**
+   * What the person typed in this session's fields and has not sent, for the look to show again after a restart. Null
+   * when they typed nothing. It stays on this machine: `presentedSession` leaves it out of what looks elsewhere read.
+   */
+  typed: TypedWords | null
   /** The rows the person's replies in progress held at the latest view or press. Every write keeps their closed records. */
   heldRows: string[]
   /**

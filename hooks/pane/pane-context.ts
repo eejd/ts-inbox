@@ -8,8 +8,9 @@ import type {
   UiPressArgument,
 } from 'claude-code'
 import type { Tab } from '../../types'
-import type { Draft, FoldKind, LastAction, PressKind, PrViews, RowNote, Stop, Turns } from '../../types'
+import type { Draft, LastAction, PressKind, PrViews, RowNote, Stop, Turns } from '../../types'
 import type { AnswerRow, DrawnEntry, DrawnLists } from '../../core/view/action-plan'
+import type { GoalEdit } from '../../core/view/goal-bar'
 import type { statusSelected } from '../../core/view/status-keys'
 import type { PressState } from '../../core/view/feedback'
 import type { helpKeys } from '../../core/view/help'
@@ -87,13 +88,15 @@ export type PaneBase = {
   Markdown: PaneElements['Markdown']
   Input: ElementConstructor<InputProps> | null
   look: ModLook
+  /** The Claude Code release the session runs, or '' when it cannot be told. */
+  release: string
   isNarrowDesktop: boolean
   isAgeInSide: boolean
   isAgeDropped: boolean
   glued: (after: string) => string
   isInline: boolean
   blankLine: 0 | 1
-  space: { rowPad: number; settledPad: number; buttonGap: number; isFoldGapped: boolean }
+  space: { rowPad: number; settledPad: number; buttonGap: number }
   prState: PrViews
   lastActions: Record<string, LastAction>
   notes: Record<string, RowNote>
@@ -105,13 +108,9 @@ export type PaneBase = {
   isUnread: boolean
   now: number
   typing: string | null
+  goalEdit: GoalEdit
   drafts: Record<string, Draft>
-  unfolded: FoldKind[]
-  /** The Closed folds whose earlier lines the person opened. */
-  closedAll: FoldKind[]
   statusUnfolded: string[]
-  /** How many times the person pressed Show earlier in each open done fold, by the fold's id. */
-  statusEarlier: Record<string, number>
   isHelpShown: boolean
   optionsShown: string[]
   termProgram: string | undefined
@@ -174,16 +173,13 @@ export type PaneHandlers = {
   runPress: (p: RowPress | PrPress, via: PressVia, kind?: PressKind) => Promise<void>
   readAgain: () => Promise<void>
   resume: () => Promise<void>
-  showAsk: (askId: string) => Promise<void>
+  /** Shows `tab` with its row `id` selected and in view, as a Status row's View button does. */
+  showRow: (tab: Tab, id: string) => Promise<void>
   /** Closes row `id`'s field and keeps its draft, as Cancel does. */
   closeField: (id: string) => Promise<void>
   editDraft: (id: string, text: string) => Promise<void>
   toggleHelp: () => Promise<void>
-  setFold: (kind: FoldKind, isOpen: boolean) => Promise<void>
-  /** Opens the Closed fold `kind`'s earlier lines. */
-  showEarlier: (kind: FoldKind) => Promise<void>
   setStatusFold: (id: string, isOpen: boolean) => Promise<void>
-  showStatusEarlier: (id: string) => Promise<void>
   /** Folds the Status parent `id` by its name, or opens it. */
   toggleParent: (id: string) => Promise<void>
 }
@@ -201,4 +197,4 @@ export type PaneStatusGoalCtx = PaneBase & PaneStatusLines & PaneRowLines & Pane
 export type PaneStatusCtx = PaneClient &
   PaneStatusGoalCtx &
   Pick<PaneAskTabs, 'emptyState'> &
-  Pick<PaneRowParts, 'sections' | 'section' | 'foldRow' | 'foldButton' | 'desktopFoldLines' | 'desktopFoldLinesOf'>
+  Pick<PaneRowParts, 'sections' | 'section' | 'foldRow' | 'foldButton'>

@@ -1,10 +1,9 @@
 import { describe, expect, expectTypeOf, test } from 'bun:test'
 import { closeItem } from '../../core/domain/ledger-close'
 import { REMOTE_ACTIONS, remoteRowDigest } from '../../core/remote/remote-commands'
-import { NEEDS_YOU_MARKS } from '../../core/view/help'
 import { feedbackTone } from '../../core/view/feedback'
 import { HEAD_GAP_PT, LIST_GAP_PT, SECTION_GAP_PT } from '../../core/view/layout'
-import { rowMark, settledTone } from '../../core/view/rows'
+import { rowMark } from '../../core/view/rows'
 import { sessionView } from '../../core/view/session-view'
 import { milestoneRowPads, statusRowPads } from '../../core/view/status-gaps'
 import { textLevelOf } from '../../core/view/status-page-parts'
@@ -12,6 +11,7 @@ import { workJoints } from '../../core/view/status-path'
 import { NO_HOLDS } from '../../core/view/timing'
 import { toneColors } from '../../core/view/tones'
 import type { Result } from '../app.contract'
+import { VIEW_SCHEMA } from '../wire-schema'
 import { clientSnapshot } from '../bridge/client-schema'
 import { NO_VIEW_PREFERENCES } from '../bridge/collapse-view'
 import { projectInbox } from '../bridge/inbox-projection'
@@ -70,8 +70,8 @@ async function makeFullSnapshot(now: number) {
   return { state, projected, full }
 }
 
-describe('schema=2 view projections', () => {
-  test('projectRowGroups populates rowMark, hasTree, feedbackTone, button emphasis/out, and closed rows', async () => {
+describe('schema=5 view projections', () => {
+  test('projectRowGroups populates rowMark, hasTree, feedbackTone and button emphasis/out', async () => {
     const now = 1_700_000_000_000
     const base = fixtureSession(now)
     const questionWithTree = base.ledger.items.find(item => item.id === 'i11')!
@@ -79,19 +79,7 @@ describe('schema=2 view projections', () => {
     questionWithoutTree.context = undefined
     questionWithoutTree.earlier = undefined
     const settledTask = base.ledger.items.find(item => item.kind === 'task')!
-    const settledQuestion = base.ledger.items.find(item => item.id === 'i12')!
-    let ledger = closeItem(base.ledger, settledTask.id, { how: 'done', outcome: 'done' }, now - 5_000)
-    ledger = closeItem(ledger, settledQuestion.id, { how: 'done', outcome: 'Pinch' }, now - 4_000)
-    ledger = {
-      ...ledger,
-      closed: ledger.closed.map(c =>
-        c.id === settledQuestion.id
-          ? { ...c, doneNotification: { id: 'n1', error: 'Host refused delivery' } }
-          : c.id === 'i6'
-            ? { ...c, doneNotification: { id: 'n2', error: 'Rejected' } }
-            : c,
-      ),
-    }
+    const ledger = closeItem(base.ledger, settledTask.id, { how: 'done', outcome: 'done' }, now - 5_000)
     const state = {
       ...base,
       ledger,
@@ -115,14 +103,12 @@ describe('schema=2 view projections', () => {
     const qTree = askRows.find(r => r.id === questionWithTree.id)!
     const qBare = askRows.find(r => r.id === questionWithoutTree.id)!
     const settledOk = askRows.find(r => r.id === settledTask.id)!
-    const settledErr = askRows.find(r => r.id === settledQuestion.id)!
     const discussed = askRows.find(r => r.id === 'i13')!
     const openFinding = groups.findingGroups.flatMap(g => g.rows)[0]!
 
     const qTreeSource = view.needsYou.questions.find(r => r.id === questionWithTree.id)!
     const qBareSource = view.needsYou.questions.find(r => r.id === questionWithoutTree.id)!
     const openTask = askRows.find(r => r.kind === 'task' && r.state === 'open')!
-    expect(groups.askGroups[0]!.mark).toBe(NEEDS_YOU_MARKS.question.mark)
     expect(qTree.mark).toBe(rowMark(qTreeSource)!.text)
     expect(qTree.mark).toBe('?')
     expect(qTree.hasTree).toBe(true)
@@ -130,18 +116,12 @@ describe('schema=2 view projections', () => {
     expect(openTask.markTone).toBe('tasks')
     expect(qBare.mark).toBe(rowMark(qBareSource)!.text)
     expect(qBare.hasTree).toBe(false)
-    expect(openFinding.mark).toBe('')
+    expect([openFinding.mark, openFinding.markTone]).toEqual(['▲', 'issue'])
     expect(openFinding.hasTree).toBe(false)
 
     expect(settledOk.hasTree).toBe(false)
-    expect(settledOk.feedbackTone).toBe(
-      settledTone(view.needsYou.tasks.find(r => r.id === settledTask.id)!.state as never),
-    )
+    expect(settledOk.feedbackTone).toBe('muted')
     expect(settledOk.mark).toBe('✓')
-
-    expect(settledErr.feedbackTone).toBe('error')
-    expect(settledErr.markTone).toBe('errorMark')
-    expect(settledErr.markColor).toContain(toneColors('errorMark').dark)
 
     const discussedSource = view.needsYou.questions.find(r => r.id === 'i13')!
     expect(discussed.feedbackTone).toBe(feedbackTone(discussedSource.feedback))
@@ -157,22 +137,6 @@ describe('schema=2 view projections', () => {
     expect(normalOption.button.emphasis).toBe('normal')
     expect(normalOption.button.primary).toBe(false)
     expect(qTree.shownActions.find(b => b.label === 'Dismiss')?.emphasis).toBe('quiet')
-
-    const reopenClosed = groups.askGroups.flatMap(g => g.closedAll).find(c => c.actions.length > 0)!
-    expect(reopenClosed.mark).toBe('✕')
-    expect(reopenClosed.tone).toBe('')
-    expect(reopenClosed.color).toBe('-exact-secondary-label')
-    expect(reopenClosed.actions[0]).toMatchObject({ emphasis: 'quiet', out: false, label: 'Reopen' })
-
-    const doneClosed = groups.askGroups.flatMap(g => g.closedAll).find(c => c.id === 'i5')!
-    expect(doneClosed.mark).toBe('✓')
-    expect(doneClosed.tone).toBe('')
-    expect(doneClosed.color).toBe('-exact-secondary-label')
-
-    const errorClosed = groups.askGroups.flatMap(g => g.closedAll).find(c => c.id === 'i6')!
-    expect(errorClosed.mark).toBe('')
-    expect(errorClosed.tone).toBe('')
-    expect(errorClosed.outcome).toContain('Not sent: Rejected')
   })
 
   test('projectStatus lists the Now line before the goal it replaced', () => {
@@ -204,6 +168,10 @@ describe('schema=2 view projections', () => {
     expect(open.statusHeadingActions.length).toBeGreaterThan(0)
     expect(open.statusActions).toEqual(open.statusHeadingActions)
     expect(open.statusHeadingActions.every(a => ['primary', 'normal', 'quiet'].includes(a.emphasis))).toBe(true)
+    const viewedBy = (id: string) =>
+      open.statusRows.find(r => r.id === id)?.actions.map(a => ({ action: a.action, tab: a.tab, target: a.target }))
+    expect(viewedBy('s1-pr:acme/visor#31')).toEqual([{ action: 'show-row', tab: 'prs', target: 'pr:acme/visor#31' }])
+    expect(viewedBy('s2-ask')).toEqual([{ action: 'show-row', tab: 'asks', target: 'i17' }])
 
     const metState = structuredClone(state)
     metState.ledger.overview!.goal!.metAt = now - 1_000
@@ -226,9 +194,10 @@ describe('schema=2 view projections', () => {
     expect(headPart!.padBottom).toBeLessThanOrEqual(HEAD_GAP_PT)
     expect(headPart!.spaceAbove).toBe(0)
 
-    const laterPart = open.statusRows.find(r => r.kind === 'part')!
-    expect(laterPart.spaceAbove).toBeGreaterThanOrEqual(0)
-    expect(laterPart.spaceAbove).toBeLessThanOrEqual(SECTION_GAP_PT)
+    const doneFold = open.statusRows.find(r => r.id === 'finished-work')!
+    expect(doneFold.title).toMatch(/^\d+ done$/)
+    expect(doneFold.spaceAbove).toBeGreaterThanOrEqual(0)
+    expect(doneFold.spaceAbove).toBeLessThanOrEqual(SECTION_GAP_PT)
 
     const parent = open.statusRows.find(r => r.kind === 'subject' && r.hasChildren)!
     const sourceParent = [
@@ -242,10 +211,11 @@ describe('schema=2 view projections', () => {
     const m2 = open.statusRows.find(r => r.kind === 'milestone' && r.id === 'm2')!
     expect(m2.pathLine).not.toBe('')
     expect(m2.isMutedName).toBe(false)
-    const doneMilestone = view.statusPage.goal!.milestones.find(m => m.id === 'm2')!
-    const expectedJoints = workJoints(doneMilestone.rows, doneMilestone.line)
+    expect(m2.seen).toContain(m2.id)
+    const openMilestone = view.statusPage.goal!.milestones.find(m => m.id === 'm2')!
+    const expectedJoints = workJoints(openMilestone.rows, openMilestone.line)
     const m2Child = open.statusRows.find(r => r.kind === 'subject' && r.id === 's1')!
-    const mPads = milestoneRowPads(doneMilestone, doneMilestone.rows)
+    const mPads = milestoneRowPads(openMilestone, openMilestone.rows)
     expect(m2Child.padTop).toBe(mPads[0]?.above ?? LIST_GAP_PT / 2)
     expect(m2Child.jointArm).toBe(expectedJoints[0]?.arm ?? '')
     expect(m2Child.jointBeside).toBe(expectedJoints[0]?.beside ?? '')
@@ -342,25 +312,25 @@ describe('schema=2 view projections', () => {
     expect(fixButton!.out).toBe(false)
   })
 
-  test('clientSnapshot preserves schema=2 fields and strips them for schema=1 or null while isSnapshot accepts schema=2', async () => {
+  test('clientSnapshot preserves current schema fields and strips them for schema=1 or null while isSnapshot accepts current schema', async () => {
     const now = 1_700_000_000_000
     const { full } = await makeFullSnapshot(now)
 
     expect(isSnapshot(full)).toBe(true)
     expectTypeOf(full).toEqualTypeOf<Result<'loadInbox'>>()
 
-    const v2 = clientSnapshot(full, '2')
-    expect(v2).toBe(full)
+    const current = clientSnapshot(full, VIEW_SCHEMA)
+    expect(current).toBe(full)
 
-    const v1 = clientSnapshot(full, '1') as Record<string, unknown>
+    const v1 = clientSnapshot(full, 1) as Record<string, unknown>
     const legacy = clientSnapshot(full, null) as Record<string, unknown>
     expect(v1).toEqual(legacy)
 
     expect('askGroups' in v1).toBe(false)
     expect('findingGroups' in v1).toBe(false)
     expect('prLines' in v1).toBe(false)
+    expect('prClosed' in v1).toBe(false)
     expect('statusHeadingActions' in v1).toBe(false)
-    expect('statusOfferActions' in v1).toBe(false)
     expect('statusActions' in v1).toBe(false)
 
     const v1Asks = v1.asks as Record<string, unknown>[]
@@ -404,18 +374,15 @@ test('row and Resume versions hash the session as its host published it, not as 
   expect(versions.get(rowId)).toBe(await remoteRowDigest(published, rowId))
 })
 
-test('projectStatus gives a done fold the unseen subjects it holds as seen', () => {
-  const work = [
-    'NEW: working | CSV import | bad rows skipped',
-    'NEW: queued | Demo script | outline not started',
-    'NEW: working | Dark mode | toggle drawn',
-    'GOAL: Import ready to demo | done Parsing works; working Errors explained; queued Demo script',
-  ].join('\n')
-  const o = {
-    ...after(after(null, work, 10), 'SERVES: s2 | m3\nSERVES: s3 | m3\nDONE: s2 | Demo script', 30),
-    lastLookAt: 20,
-  }
-  const { statusRows } = projectStatus(page(o, 50))
+test('projectStatus reports the subjects a named line stands for as seen, and draws no finished work already seen', () => {
+  const names = ['CSV import', 'Dark mode', 'Demo script', 'Export', 'Login']
+  const started = after(null, names.map(n => `NEW: working | ${n} | under way`).join('\n'), 10)
+  const done = after(started, 'DONE: s1 | shipped\nDONE: s2 | shipped\nDONE: s3 | shipped\nDONE: s4 | shipped', 30)
+  const seenIn = (lastLookAt: number) =>
+    projectStatus(page({ ...done, lastLookAt }, 50)).statusRows.flatMap(r => (r.kind === 'fold' ? [r.seen] : []))
 
-  expect(statusRows.find(r => r.kind === 'done-fold' && r.id === 'm3-done')?.seen).toEqual(['s2'])
+  expect(seenIn(20).map(ids => ids.length)).toEqual([2])
+  expect(seenIn(40)).toEqual([])
+  const drawn = projectStatus(page({ ...done, lastLookAt: 40 }, 50)).statusRows
+  expect(drawn.filter(r => names.includes(r.title)).map(r => r.title)).toEqual(['Login'])
 })

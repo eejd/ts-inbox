@@ -12,6 +12,7 @@ import type { ViewPreferences } from './collapse-view'
 import type { CurrentView } from './view'
 import type { Result } from '../app.contract'
 import { entryAttention } from './local-sessions'
+import { sessionDisplayName } from '../../core/domain/session-tree'
 
 export type DesktopBinding = { source: 'codex'; socket: string; profile: string; session: string }
 type Endpoint = { socket: string; profile: string; name: string }
@@ -70,8 +71,9 @@ export async function desktopRequest(
     throw new Error('The desktop connection is not private.')
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(binding.socket)
-    let bytes = Buffer.alloc(0),
-      settled = false
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
     const finish = (error: Error | null, value?: unknown) => {
       if (settled) return
       settled = true
@@ -90,12 +92,17 @@ export async function desktopRequest(
       if (!settled) finish(new Error('The desktop host closed without an answer.'))
     })
     socket.on('data', chunk => {
-      bytes = Buffer.concat([bytes, typeof chunk === 'string' ? Buffer.from(chunk) : chunk])
-      if (bytes.length > 4 * 1024 * 1024 + 1024) return finish(new Error('The desktop response is too large.'))
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      size += bytes.length
+      if (size > 4 * 1024 * 1024 + 1024) return finish(new Error('The desktop response is too large.'))
       const end = bytes.indexOf(10)
-      if (end < 0) return
+      if (end < 0) {
+        chunks.push(bytes)
+        return
+      }
+      chunks.push(bytes.subarray(0, end))
       try {
-        const response = JSON.parse(bytes.subarray(0, end).toString('utf8'))
+        const response = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         if (!response || response.ok !== true)
           throw new Error(
             typeof response?.error === 'string' ? response.error : 'The desktop host refused the request.',
@@ -191,7 +198,7 @@ async function discoverDesktop(): Promise<{ entries: Entry[]; error: string }> {
               entry: {
                 id,
                 session: row.id,
-                name: row.name,
+                name: sessionDisplayName(row.name),
                 project: previous?.project ?? '',
                 location: previous?.location ?? '',
                 host: host.name || hostname(),
@@ -212,7 +219,7 @@ async function discoverDesktop(): Promise<{ entries: Entry[]; error: string }> {
             entry: {
               id,
               session: row.id,
-              name: row.name,
+              name: sessionDisplayName(row.name),
               project: basename(row.project),
               location: row.project,
               host: host.name || hostname(),
@@ -305,7 +312,13 @@ export async function desktopView(
   const viewer = read.viewers?.[viewerId]
   const active = viewer && !viewer.released && viewer.expiresAt > read.serverNow
   const holds = active
-    ? { ...NO_HOLDS, replies: viewer.replies, shownSince: viewer.shownSince, listInput: viewer.listInput }
+    ? {
+        ...NO_HOLDS,
+        replies: viewer.replies,
+        ...(viewer.drafted !== undefined ? { drafted: viewer.drafted } : {}),
+        shownSince: viewer.shownSince,
+        listInput: viewer.listInput,
+      }
     : { ...NO_HOLDS, shownSince }
   const durable = process.env.INBOX_EXPERIMENTAL_PROTOCOL === '2'
   const projected = await projectInbox(
@@ -316,7 +329,7 @@ export async function desktopView(
       published: read.session,
       agent: 'Codex',
       signInHost: 'codex',
-      name: read.name,
+      name: sessionDisplayName(read.name),
       connected: true,
       waiting: false,
       writtenAt: read.writtenAt,

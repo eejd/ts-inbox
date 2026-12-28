@@ -7,9 +7,10 @@ import { emptySession } from '../../core/view/session-files'
 import { drawScopedScreen } from '../src/draw-scoped'
 import { HerdrProvider } from '../src/herdr-provider'
 import { placesOn } from '../src/place'
+import { RowClock } from '../src/row-clock'
 import { NO_WAIT } from './host-tasks'
 
-test('Group and All name each session, child sessions included, whose host is not reading presses, send you to it for the fix, and redraw without it once it reads them again', async () => {
+test('a coordinator’s page and All name each session, child sessions included, whose host is not reading presses, send you to it for the fix, and redraw without it once it reads them again', async () => {
   const now = 1_700_000_000_000
   const envelope = (sid: string, isNotTakingPresses: boolean) =>
     JSON.stringify({
@@ -65,9 +66,16 @@ test('Group and All name each session, child sessions included, whose host is no
   await provider.refresh(NO_WAIT, false, now)
   const view = buildScopedView({ summaries: provider.list(now).summaries, scope: { kind: 'all' } })
   expect(view.status.nodes.map(n => n.sessionKey)).toEqual(['herdr:local:lead'])
-  const draw = drawScopedScreen({ view, tab: 'needsYou', selectedKey: null, now, lookup: k => provider.entryOf(k) })
+  const draw = drawScopedScreen({
+    view,
+    tab: 'needsYou',
+    selectedKey: null,
+    clock: new RowClock(now),
+    lookup: k => provider.entryOf(k),
+  })
   expect(draw.banners).toEqual([
     {
+      id: 'not-taking-presses',
       kind: 'not-taking-presses',
       tone: 'warning',
       lead: "Helper isn't picking up what you press here.",
@@ -78,14 +86,14 @@ test('Group and All name each session, child sessions included, whose host is no
   const later = now + 3_000
   files.set('/app/inbox/sessions/helper.json', envelope('helper', false).replace(`${now}`, `${later}`))
   let redraws = 0
-  await provider.refresh(NO_WAIT, false, later, () => (redraws += 1))
+  await provider.refresh(NO_WAIT, false, later, { changed: () => (redraws += 1) })
   expect(redraws).toBeGreaterThan(0)
   const laterView = buildScopedView({ summaries: provider.list(later).summaries, scope: { kind: 'all' } })
   const laterDraw = drawScopedScreen({
     view: laterView,
     tab: 'needsYou',
     selectedKey: null,
-    now: later,
+    clock: new RowClock(later),
     lookup: k => provider.entryOf(k),
   })
   expect(laterDraw.banners).toEqual([])

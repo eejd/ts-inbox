@@ -56,6 +56,7 @@ shape Row
   replyHint: string
   fileLabel: string
   fileName: string
+  source: string
   age: string
   markTone: string
   markColor: string
@@ -63,17 +64,6 @@ shape Row
   hasTree: bool
   waiting: bool
   running: bool
-
-shape ClosedRow
-  id: string
-  version: string
-  title: InlineSpan[]
-  outcome: string
-  mark: string
-  tone: string
-  color: string
-  age: string
-  actions: Button[]
 
 shape RowGroup
   id: string
@@ -84,10 +74,6 @@ shape RowGroup
   count: number
   empty: string
   rows: Row[]
-  closed: ClosedRow[]
-  closedAll: ClosedRow[]
-  closedLabel: string
-  earlierLabel: string
   actions: Button[]
   result: GroupResult[]
 
@@ -99,6 +85,7 @@ shape StatusAction
   collapse: string
   key: string
   action: string
+  tab: string
   target: string
   label: string
   text: string
@@ -108,6 +95,17 @@ shape StatusAction
 shape StatusNote
   kind: string
   text: string
+
+shape StatusSegment
+  id: string
+  state: string
+  color: string
+
+shape StatusCountUnit
+  id: string
+  text: string
+  color: string
+  isMark: bool
 
 shape StatusLine
   seen: string[]
@@ -135,6 +133,7 @@ shape StatusLine
   jointBeside: string
   foldOpen: bool
   foldCount: number
+  countMarks: StatusCountUnit[]
   actions: StatusAction[]
   id: string
   title: string
@@ -172,6 +171,8 @@ shape PrLine
   isFirstBlock: bool
   title: string
   detail: string
+  unlisted: string
+  age: string
   quote: InlineSpan[]
   reply: InlineSpan[]
   mark: string
@@ -223,6 +224,7 @@ shape Inbox
   findsEmptyHint: string
   prLines: PrLine[]
   prNotice: string
+  prNoticeTone: string
   prEmptyTitle: string
   prEmptyHint: string
   asksBadge: string
@@ -239,10 +241,10 @@ shape Inbox
   statusMarkColor: string
   statusHasGoal: bool
   statusIsMet: bool
+  statusSegments: StatusSegment[]
+  statusBarLabel: string
   statusNotes: StatusNote[]
-  statusOffer: string
   statusHeadingActions: StatusAction[]
-  statusOfferActions: StatusAction[]
   statusActions: StatusAction[]
   statusTitle: string
   statusDetail: string
@@ -257,16 +259,19 @@ shape Receipt
   error: string
 
 shape Draft
+  revision: number
   id: string
   row: string
   session: string
   title: string
   key: string
   version: string
+  start: string
   text: string
 
+fn hasText(d: Draft): bool = d.text.trim() != ""
 fn firstId(rows: Row[]): string = match first(rows) { case some(r) => r.id, case none => "" }
-fn draftFor(drafts: Draft[], id: string): Draft = match first(drafts.filter(d => d.id == id)) { case some(d) => d, case none => Draft(id="", row="", session="", title="", key="", version="", text="") }
+fn draftFor(drafts: Draft[], id: string): Draft = match first(drafts.filter(d => d.id == id)) { case some(d) => d, case none => Draft(revision=0, id="", row="", session="", title="", key="", version="", start="", text="") }
 fn rowVersionOf(rows: Row[], id: string): string = match first(rows.filter(r => r.id == id)) { case some(r) => r.version, case none => "" }
 fn rowTitleOf(rows: Row[], id: string): string = match first(rows.filter(r => r.id == id)) { case some(r) => r.title, case none => "" }
 fn replyAction(rows: Row[], id: string): string = match first(rows.filter(r => r.id == id)) { case some(r) => match first(r.actions.filter(a => a.input)) { case some(a) => a.key, case none => "" }, case none => "" }
@@ -306,7 +311,6 @@ shape Place
   reply: string
   options: string[]
   folds: string[]
-  earlier: string[]
   collapsed: string[]
   collapses: CollapseEntry[]
 
@@ -319,6 +323,9 @@ shape Navigation
 
 shape Viewport
   width: number
+  height: number
+  keyboardHeight: number
+  pointer: string
   prefersReducedMotion: bool
 
 shape Page
@@ -326,13 +333,11 @@ shape Page
   visibilityState: string
   onLine: bool
 
-fn placeFor(places: Place[], id: string): Place = match first(places.filter(p => p.id == id)) { case some(p) => p, case none => Place(id=id, name="Agent session", tab="asks", asksExpanded="", findsExpanded="", prsExpanded="", asksTop=0, findsTop=0, statusTop=0, prsTop=0, reply="", options=[], folds=[], earlier=[], collapsed=[], collapses=[]) }
+fn placeFor(places: Place[], id: string): Place = match first(places.filter(p => p.id == id)) { case some(p) => p, case none => Place(id=id, name="Agent session", tab="asks", asksExpanded="", findsExpanded="", prsExpanded="", asksTop=0, findsTop=0, statusTop=0, prsTop=0, reply="", options=[], folds=[], collapsed=[], collapses=[]) }
 fn sessionName(rows: SessionEntry[], id: string): string = match first(rows.filter(r => r.id == id)) { case some(r) => r.name, case none => "Agent session" }
 fn sessionLabel(s: SessionEntry): string = (s.state == "active" or s.state == "working" or s.state == "waiting") ? (not s.fresh ? "May be out of date" : s.attention != "" ? `${s.attention}${s.state == "working" ? " · Working…" : ""}` : s.state == "working" ? "Working…" : s.state == "waiting" ? "Waiting for input" : "Nothing needed") : s.state == "ended" ? "Ended" : s.state == "disconnected" ? "Disconnected" : s.state == "unsupported" ? "Unsupported" : "Unavailable"
 
 
-
-fn connectionText(inbox: Inbox, disconnected: bool): string = disconnected ? (inbox.connectionState == "ended" ? "Ended" : inbox.connectionState == "unsupported" ? "Unsupported" : inbox.connectionState == "unavailable" ? "Unavailable" : "Disconnected") : inbox.connectionState == "waiting" ? "Waiting for input" : inbox.running ? "Working…" : "Connected"
 
 fn containsAction(inbox: Inbox, row: string, key: string): bool = (row == "session" and inbox.banners.map(b => b.key).includes(key)) or (row == "goal" and inbox.statusActions.map(a => a.key).includes(key)) or inbox.asks.concat(inbox.findings).filter(r => r.id == row).map(r => r.actions.concat(r.shownActions).map(a => a.key).includes(key)).includes(true) or inbox.prLines.map(r => r.controls.filter(c => c.row == row).map(c => c.key).includes(key)).includes(true) or inbox.statusRows.map(r => r.actions.filter(a => a.target == row).map(a => a.key).includes(key)).includes(true)
 
@@ -340,9 +345,104 @@ fn matchingSessions(entries: SessionEntry[], selected: string, drafts: string[],
 
 fn urlTab(url: string): string = url.startsWith("/status") ? "status" : url.startsWith("/findings") ? "findings" : url.startsWith("/prs") ? "prs" : "asks"
 
-fn readProblem(draftFailed: bool, inboxFailed: bool, failure: string): string = draftFailed ? "Can’t read your saved replies. Try refreshing." : inboxFailed ? "Can’t reach your agent. Check the connection and try again." : failure
+shape ApiOrigin
+  origin: string
+  local: bool
+  known: bool
+
+shape ConnectionInput
+  selectedSession: string
+  pageCurrent: bool
+  pageVisible: bool
+  pageOnLine: bool
+  originKnown: bool
+  localApi: bool
+  matchingInbox: bool
+  inboxConnected: bool
+  inboxConnectionState: string
+  inboxRunning: bool
+  inboxFailureText: string
+  inboxPending: bool
+  inboxFailed: bool
+  inboxFailReason: string
+  inboxFailMessage: string
+  lastInboxReason: string
+  lastInboxMessage: string
+  dirCurrent: bool
+  dirEmpty: bool
+  dirPending: bool
+  dirFailed: bool
+  dirError: string
+  dirFailReason: string
+  dirFailMessage: string
+  lastDirReason: string
+  lastDirMessage: string
+  repliesFailed: bool
+  verifiedSession: string
+  foregroundReconnecting: bool
+  retryStep: number
+  receiptId: string
+  receiptPending: bool
+
+shape ConnectionView
+  isOffline: bool
+  isVisible: bool
+  isOnline: bool
+  isCachedFailure: bool
+  helperAnswered: bool
+  helperFailed: bool
+  disconnected: bool
+  label: string
+  readError: string
+  dirError: string
+  canRetry: bool
+  pageReportsOutage: bool
+  isSessionListUnread: bool
+  pollLive: bool
+  retryFast: bool
+  retryMedium: bool
+  retrySlow: bool
+  pollReceipt: bool
+  heartbeatActive: bool
+
+shape QueuedReply
+  revision: number
+  id: string
+  draft: string
+  text: string
+
+shape SavedReplies
+  drafts: Draft[]
+  sent: QueuedReply[]
+
+shape SavedReplyLine
+  id: string
+  draft: string
+  title: string
+  text: string
+  isSent: bool
+
+shape SettledRow
+  id: string
+  feedback: string
+
+shape ReplyInput
+  drafts: Draft[]
+  sent: QueuedReply[]
+  session: string
+  openDraft: string
+  isDeliveryStuck: bool
+  settled: SettledRow[]
+
+shape ReplyPlan
+  lines: SavedReplyLine[]
+  sessions: string[]
 
 shape Recovery
+  revision: number
+  queued: QueuedReply[]
+  ready: bool
+  hasOthers: bool
   id: string
   session: string
   key: string
@@ -435,14 +535,13 @@ shape VisualGroup
   tone: string
   color: string
   count: number
-  empty: string
   rows: VisualRow[]
-  closed: ClosedRow[]
-  closedAll: ClosedRow[]
-  closedLabel: string
-  earlierLabel: string
   actions: Button[]
   result: GroupResult[]
+
+fn isGroupLeaving(group: VisualGroup): bool = group.result.length == 0 and group.rows.filter(r => r.target != "gone").length == 0
+fn isGroupNew(group: VisualGroup): bool = group.rows.length > 0 and group.rows.filter(r => not r.arriving).length == 0
+fn firstStaying(groups: VisualGroup[]): string = match first(groups.filter(g => not isGroupLeaving(g))) { case some(g) => g.id, case none => "" }
 
 shape VisualPr
   guarded: bool
@@ -467,6 +566,8 @@ shape VisualFrame
 
 fn expandedRow(rows: Row[], picked: string, collapsed: string[]): string = collapsed.includes(picked) ? "" : picked != "" ? picked : firstId(rows.filter(r => r.waiting and not collapsed.includes(r.id)))
 fn hasOpenRow(inbox: Inbox, id: string): bool = inbox.asks.concat(inbox.findings).filter(r => r.id == id and r.state != "settled").length > 0
+fn settledFeedback(inbox: Inbox): SettledRow[] = inbox.asks.concat(inbox.findings).filter(r => r.state == "settled").map(r => SettledRow(id=r.id, feedback=r.feedback))
+fn settledRows(inbox: Inbox): string[] = inbox.asks.concat(inbox.findings).filter(r => r.state == "settled").map(r => r.id)
 
 shape LegendLine
   id: string
@@ -516,7 +617,6 @@ fn isUndoAction(inbox: Inbox, key: string): bool = inbox.asks.concat(inbox.findi
 
 shape FoldPlan
   tab: string
-  closed: string[]
   statusFolds: string[]
   parents: string[]
   rows: string[]

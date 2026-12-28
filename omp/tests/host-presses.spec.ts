@@ -59,6 +59,25 @@ test('only what the person submits in the editor counts as a typed message, not 
   expect(typedAt()).toBeGreaterThan(first!)
 })
 
+test('a press’s message and a message submitted in the editor start a turn of the person’s, and another extension’s message does not', async () => {
+  const { inbox, id } = await withQuestion()
+  const personTurns = () => state().ledger.personTurns
+  expect(personTurns()).toEqual([])
+  await inbox.press(makeCtx(), { action: 'answer', id, option: 'Node' }, NO_HOLDS)
+  await afterSettle()
+  const [answer] = w.sent
+  if (!answer) throw new Error('the press sent no message')
+  await prompt(answer.text)
+  await endAgent('Using Node.')
+  expect(personTurns()).toEqual([2])
+
+  await call('input', { type: 'input', text: 'what next?', source: 'interactive' })
+  await prompt('what next?')
+  await endAgent('The docs.')
+  await prompt('Check the build')
+  expect([state().ledger.turn, personTurns()]).toEqual([4, [2, 3]])
+})
+
 async function afterSettle() {
   w.clock += 5000
   w.timers.at(-1)!.fn()
@@ -88,18 +107,21 @@ test('an answer press sends one follow-up once Undo ends, and the arriving promp
   expect(screen.view.lastActions[id]?.delivery?.state).toBe('arrived')
 })
 
-test('Escape before omp delivers a queued answer marks it Not sent, reopens the question and takes it out of the editor', async () => {
+test.each(['before', 'after', 'separate'])('Escape reopens the question and preserves edits (%s)', async edit => {
   const { inbox, id } = await withQuestion()
   await inbox.press(makeCtx(), { action: 'answer', id, option: 'Node' }, NO_HOLDS)
   await afterSettle()
   const [sent] = w.sent
   if (!sent) throw new Error('the press sent no message')
-  w.editorText = sent.text
+  const draft = '  keep this indentation\n'
+  const restored =
+    edit === 'before' ? 'Also: ' + sent.text : edit === 'after' ? sent.text + ' and more' : sent.text + '\n\n' + draft
+  w.editorText = restored
   await prompt('Go on')
   await endAgent('', { messages: [{ role: 'assistant', content: [], stopReason: 'aborted' }] })
   await settle()
 
-  expect(w.editorText).toBe('')
+  expect(w.editorText).toBe(edit === 'separate' ? draft : restored)
   expect(state().sent).toEqual([])
   expect(state().ledger.items.map((i: { id: string }) => i.id)).toContain(id)
   const screen = await inbox.screen(makeCtx())

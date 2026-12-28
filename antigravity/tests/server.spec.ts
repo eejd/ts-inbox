@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { StartedFile } from '../../core/remote/herdr-app'
-import type { HerdrFile } from '../../core/remote/herdr-press-file'
+import { rowVersion } from '../../core/domain/preconditions'
+import type { ApplyPress } from '../../core/remote/herdr-app'
 import { startTurn, turnStarted } from '../../core/runtime/session-turns'
 import { NO_HOLDS } from '../../core/view/timing'
 import type { Activation } from '../src/activation'
@@ -17,7 +17,7 @@ import { agyStore } from '../src/state'
 
 const AGY_PID = 4242
 const NOW = 1_800_000_000_000
-const HOST: Activation = { isHost: true, terminal: 't1', process: '4242-start', agyPath: null }
+const HOST: Activation = { isHost: true, mode: 'herdr', terminal: 't1', process: '4242-start', agyPath: null }
 const ROOT_META = 'antigravity.google/root_conversation_id'
 const QUESTION = { kind: 'question', ask: 'Ship the fix today?', context: 'The fix is ready.', options: ['Yes', 'No'] }
 
@@ -28,7 +28,7 @@ afterEach(async () => {
 
 type Captured = {
   tick?: () => void
-  applyHerdr?: (sessionId: string, file: HerdrFile) => Promise<StartedFile>
+  applyHerdr?: ApplyPress
   heard?: (sessionId: string) => void
   activations: number
   herdrStarts: number
@@ -76,6 +76,7 @@ async function harness(options: Options = {}) {
   const timers: { at: number; fn: () => void }[] = []
   const deps: ServerDeps = {
     dir,
+    startedAt: NOW,
     now: () => clock.now,
     run: async (args, opts) => {
       runs.push(args)
@@ -267,7 +268,7 @@ test('types a press message into its terminal with hc send, and settles it once 
     press: { action: 'explain', id: row.id },
     holds: NO_HOLDS,
   })
-  const finishing = started.waiting?.()
+  const finishing = started?.waiting?.()
   await eventually(() => runs.some(args => args[1] === 'send'))
   await agyStore.updateState(
     dir,
@@ -328,7 +329,8 @@ async function draftAfterReply(root: string, open: readonly string[], pendingSen
   replied.resolve()
   await h.server.ready
   await eventually(async () => (await agyStore.readState(h.dir, root)).conversationUnknownSince === NOW - 1_000)
-  const row = (await agyStore.readState(h.dir, root)).ledger.items[0]
+  const asked = await agyStore.readState(h.dir, root)
+  const row = asked.ledger.items[0]
   const { applyHerdr, heard } = h.captured
   if (!row || !applyHerdr || !heard) throw new Error('the server did not follow presses and saves')
   const started = await applyHerdr(root, {
@@ -336,10 +338,11 @@ async function draftAfterReply(root: string, open: readonly string[], pendingSen
     id: 'p1',
     pressedAt: NOW,
     press: { action: 'answer', id: row.id, option: 'Yes' },
+    when: [{ kind: 'row-version', row: row.id, version: rowVersion(asked, row.id) }],
     holds: NO_HOLDS,
   })
 
-  const finishing = started.waiting?.()
+  const finishing = started?.waiting?.()
   h.later(UNDO_WAIT_MS)
 
   return { ...h, row, heard, finishing }

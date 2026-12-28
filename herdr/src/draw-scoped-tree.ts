@@ -1,37 +1,64 @@
 import type { SessionKey } from '../../core/domain/session-tree'
 import type { BannerView } from '../../core/view/banners'
 import { emptyTab } from '../../core/view/empty-tab'
-import { shortAgo } from '../../core/view/rows'
-import { degradedNotice, scopedNodeTitle, type ScopedStatusNode, type ScopedView } from '../../core/view/scoped-view'
+import { degradedNotices } from '../../core/view/degraded'
+import type { TreePlace } from '../../core/view/scoped-cards'
+import { scopedNodeTitle, type ScopedStatusNode, type ScopedView } from '../../core/view/scoped-view'
 import { scopedAskId } from '../../core/view/scoped-plan'
 import { SCOPED_QUIET_FOLD_ID, scopedStatusRows, scopedTreeRows } from '../../core/view/scoped-status'
 import { emptySession } from '../../core/view/session-files'
 import { sessionView, type SessionView } from '../../core/view/session-view'
 import type { ShownTab } from '../../core/view/tabs'
 import { NO_HOLDS } from '../../core/view/timing'
-import type { Block, Button, TreeStroke } from './blocks'
+import type { Block, TreeStroke } from './blocks'
 import { button, emptyBlock } from './blocks'
 import type { ScopedActionTarget } from './draw-scoped'
 import { askRowBlock, type ScopedRowUi } from './draw-scoped-ask'
-import type { CachedSession } from './herdr-provider'
+import type { RowClock } from './row-clock'
+import type { RowSession } from './row-inputs'
 
 const pastStrokes = (ancestors: readonly boolean[]): TreeStroke[] =>
   ancestors.flatMap((hasMore, depth) => (hasMore ? [{ depth, is: 'past' as const }] : []))
+
+/** The connectors beside a session's own line: past it, to it, and down to the lines under it. */
+export const treeStrokes = ({ depth, branch, ancestorHasMore }: TreePlace, hasUnder: boolean): TreeStroke[] => [
+  ...pastStrokes(ancestorHasMore),
+  ...(branch === null ? [] : [{ depth: depth - 1, is: branch }]),
+  ...(hasUnder ? [{ depth, is: 'down' as const }] : []),
+]
 
 /** What a Status tree draws its asks' rows with, as the Asks tab draws them. */
 type TreeAsks = {
   ui: ScopedRowUi
   actions: Map<string, ScopedActionTarget>
-  lookup: (k: SessionKey) => CachedSession | undefined
-  now: number
+  lookup: (k: SessionKey) => RowSession | undefined
+  clock: RowClock
   section?: readonly ScopedStatusNode[]
 }
 
-export function degradedBanners(view: ScopedView): BannerView[] {
-  if (view.degradedSources.length === 0) return []
-  const { lead, body } = degradedNotice(view.degradedSources)
-  return [{ kind: 'update-failed', tone: 'warning', lead, body }]
+/**
+ * A notice on a page of several sessions. Its `id` holds while its text changes and other notices come and go. `cause`
+ * is its block's, for a text with a passing time.
+ */
+export type PageBanner = BannerView & { id: string; cause?: string }
+
+/** A page's notices as the first blocks of its list, so a tall stack of them scrolls with the rows and the bar stays. */
+export const bannerBlocks = (banners: readonly PageBanner[]): Block[] =>
+  banners.map(banner => ({
+    kind: 'banner',
+    id: `page-banner-${banner.id}`,
+    banner,
+    ...(banner.cause !== undefined && { cause: banner.cause }),
+    buttons: [],
+    feedback: null,
+  }))
+
+export function degradedBanners(view: ScopedView): PageBanner[] {
+  return degradedNotices(view.degradedSources).map(notice => ({ kind: 'update-failed', tone: 'warning', ...notice }))
 }
+
+/** A banner whose kind the page shows once, which its kind identifies. */
+export const onlyOfItsKind = (banner: BannerView): PageBanner => ({ ...banner, id: banner.kind })
 
 function emptyScopedSessionView(view: ScopedView, now: number): SessionView {
   const base = sessionView(emptySession(), now, 5_000, NO_HOLDS)
@@ -102,7 +129,7 @@ export function drawScopedStatus(view: ScopedView, showQuietStatus: boolean, ask
         isSelected: asks.ui.selectedKey === scopedAskId(askRow),
         actions: asks.actions,
         entry: asks.lookup(askRow.sessionKey),
-        age: shortAgo(Math.max(0, asks.now - askRow.ask.at)),
+        age: asks.clock.ageOf(askRow.ask.at),
         context: null,
         depth,
         tree,
@@ -125,19 +152,6 @@ export function drawScopedStatus(view: ScopedView, showQuietStatus: boolean, ask
       }
     }
     const { node } = row
-    const terminal = asks.section ? asks.lookup(node.sessionKey)?.terminal : null
-    let click: Button | undefined
-    if (terminal) {
-      const id = `scoped-node-focus:${node.sessionKey}`
-      asks.actions.set(id, {
-        id,
-        sessionKey: node.sessionKey,
-        label: 'Go to session',
-        preconditions: [],
-        focusTerminal: terminal,
-      })
-      click = button(id, 'Go to session', 'quiet', { is: 'focusTerminal' })
-    }
     if (row.childCount > 0) tree.push({ depth, is: 'down' })
     const under: { text: string; level: 'muted' | 'faint' }[] = []
     if (node.orphanedUnder) {
@@ -162,7 +176,7 @@ export function drawScopedStatus(view: ScopedView, showQuietStatus: boolean, ask
             : null,
       under,
       buttons: [],
-      ...(click ? { click } : {}),
+      ...(asks.section ? { opens: node.sessionKey } : {}),
       ...(tree.length > 0 ? { tree } : {}),
     }
   })

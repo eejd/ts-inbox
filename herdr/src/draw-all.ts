@@ -1,155 +1,97 @@
-import { showsResumeResult } from '../../core/view/scoped-resume'
 import type { ResumeAllDraw } from './resume-all'
 import type { LocalResult } from '../../types'
 import type { SessionKey } from '../../core/domain/session-tree'
-import { bannerOf } from '../../core/view/banners'
-import { HOOKS_TRUST_TEXT, isHooksTrust } from '../../core/view/hooks-trust'
-import { groupScopedAsks, groupScopedFindings } from '../../core/view/scoped-groups'
-import { partitionStatusNodes, type ScopedView } from '../../core/view/scoped-view'
+import type { ShownOrder } from '../../core/view/scoped-cards'
+import { groupScopedFindings } from '../../core/view/scoped-groups'
+import type { ScopedStatusNode, ScopedView } from '../../core/view/scoped-view'
 import { SCOPED_QUIET_FOLD_ID } from '../../core/view/scoped-status'
-import { footerError } from '../../core/view/view'
+import { ALL_FORM } from './all-form'
 import type { Block } from './blocks'
 import { button } from './blocks'
-import {
-  drawScopedScreen,
-  type ScopedActionTarget,
-  type ScopedDrawResult,
-  type ScopedReplyTarget,
-  type ZoomedHeader,
-  type ZoomedJump,
-} from './draw-scoped'
-import { degradedBanners, emptyTabBlock, drawScopedStatus } from './draw-scoped-tree'
-import type { CachedSession } from './herdr-provider'
+import { cardsForm } from './draw-all-cards'
+import { listForm } from './draw-all-list'
+import { drawScopedScreen, type ScopedActionTarget, type ScopedDrawResult, type ScopedReplyTarget } from './draw-scoped'
+import { degradedBanners, emptyTabBlock, drawScopedStatus, onlyOfItsKind } from './draw-scoped-tree'
 import { notTakingPressesBanners } from './draw-press-reading'
+import type { RowClock } from './row-clock'
+import type { RowSession } from './row-inputs'
 
-export function drawAllScreen(o: {
+/** What a list of several sessions' rows draws from. */
+export type ListScreen = {
   view: ScopedView
-  pageTitle?: string | null
-  canEscapeToSession?: boolean
   selectedKey: string | null
+  /** The session on the terminal the look follows, whose card offers no way to its terminal. */
+  followedKey?: SessionKey | null
   localResults?: ReadonlyMap<string, LocalResult>
   resumeAll?: ResumeAllDraw
   expandedFolds: ReadonlySet<string>
+  /** The order the last draw showed, which this one keeps. */
+  shownOrder?: ShownOrder
+  isOpening?: boolean
+  /** Whether a coordinator's page has a row of its own on the tab, which the cursor is on until the person moves it. */
+  hasOwnRow?: boolean
   collapsedRows?: ReadonlySet<string>
+  optionsShown?: ReadonlySet<string>
   pressErrors?: ReadonlyMap<string, string>
   typing?: string | null
   drafts?: ReadonlyMap<string, string>
-  now: number
-  lookup: (key: SessionKey) => CachedSession | undefined
-}): ScopedDrawResult {
-  const { view, pageTitle, canEscapeToSession = false, selectedKey, expandedFolds, now, lookup } = o
+  /** The rows an Undo opened again since the list came on screen. */
+  broughtBack?: ReadonlySet<string>
+  clock: RowClock
+  lookup: (key: SessionKey) => RowSession | undefined
+}
+
+export function drawAllScreen(o: ListScreen): ScopedDrawResult {
+  const { view, selectedKey, expandedFolds, clock, lookup } = o
+  const followedKey = o.followedKey ?? null
   const collapsedRows = o.collapsedRows ?? new Set<string>()
+  const optionsShown = o.optionsShown ?? new Set<string>()
   const pressErrors = o.pressErrors ?? new Map<string, string>()
   const typing = o.typing ?? null
   const drafts = o.drafts
   const actions = new Map<string, ScopedActionTarget>()
   const replyTargets = new Map<string, ScopedReplyTarget>()
-  const banners = [...degradedBanners(view), ...notTakingPressesBanners(view.status.nodes, lookup)]
-  const fleetRootKey = view.scope.kind === 'fleet' ? view.scope.rootKey : null
-  if (fleetRootKey) {
-    const rootEntry = lookup(fleetRootKey)
-    const rootRead = rootEntry?.readable ?? null
-    const ovFail = rootEntry?.view ? footerError('overview', rootEntry.view.status, rootEntry.view.statusPage) : null
-    if (ovFail) {
-      const b = bannerOf('update-failed', ovFail)
-      if (!banners.some(x => x.kind === b.kind && x.body === b.body)) banners.push(b)
-    }
-    const trust = rootRead?.envelope.hooksTrust
-    if (isHooksTrust(trust)) {
-      const b = bannerOf('hooks-trust', HOOKS_TRUST_TEXT[trust])
-      if (!banners.some(x => x.kind === b.kind && x.body === b.body)) banners.push(b)
-    }
-  }
+  const banners = [...degradedBanners(view), ...notTakingPressesBanners(view.status.nodes, lookup).map(onlyOfItsKind)]
 
   const showPrs = expandedFolds.has('all-prs')
   const showFinds = expandedFolds.has('all-finds')
   const showQuiet = expandedFolds.has(SCOPED_QUIET_FOLD_ID)
 
-  const { active, quiet } = partitionStatusNodes(view.status.nodes, view.scope)
-  const rootNode = fleetRootKey ? view.status.nodes.find(n => n.sessionKey === fleetRootKey) : undefined
-  const rootSummary = fleetRootKey ? lookup(fleetRootKey)?.summary : undefined
-  const subtitle = fleetRootKey
-    ? (rootNode?.goal ?? rootNode?.head?.title ?? rootSummary?.goal ?? rootSummary?.head?.title ?? null)
-    : null
+  const form = (ALL_FORM.shown === 'cards' ? cardsForm : listForm)(o)
+  const { stopIds, quiet } = form
 
-  const askRowIds =
-    view.asks.length > 0 ? groupScopedAsks(view.asks, view.scope).flatMap(g => g.rows.map(r => `scoped:${r.key}`)) : []
-  const findingRowIds =
-    view.findings.length > 0
-      ? groupScopedFindings(view.findings, view.scope).flatMap(g => g.rows.map(r => `scoped:${r.key}`))
-      : []
-  const selectableIds = showFinds ? [...askRowIds, ...findingRowIds] : askRowIds
-  const effectiveSelected =
-    selectedKey && selectableIds.includes(selectedKey) ? selectedKey : (selectableIds[0] ?? null)
+  const findings = showFinds ? [...view.findings, ...view.settled.findings] : view.findings
+  const shownFindingIds = showFinds
+    ? groupScopedFindings(findings, view.scope).flatMap(g => g.rows.filter(r => !r.settled).map(r => `scoped:${r.key}`))
+    : []
+  const firstRowId = form.firstRowId ?? shownFindingIds[0] ?? null
+  const isShown = selectedKey !== null && [...stopIds, ...shownFindingIds].includes(selectedKey)
+  const effectiveSelected = isShown ? selectedKey : form.order.length > 0 ? firstRowId : null
 
-  const ui = { selectedKey: effectiveSelected, collapsedRows, typing, drafts, pressErrors }
-  const section = (tab: 'needsYou' | 'findings' | 'prs') =>
+  const ui = { selectedKey: effectiveSelected, followedKey, collapsedRows, optionsShown, typing, drafts, pressErrors }
+  const section = (tab: 'findings' | 'prs') =>
     drawScopedScreen({
       ...ui,
-      view,
+      view: { ...view, findings },
       tab,
-      now,
+      clock,
       lookup,
       section: { actions, replyTargets },
-      resumeAll: o.resumeAll,
       localResults: o.localResults,
     })
-  const tree = (nodes: typeof active) => drawScopedStatus(view, showQuiet, { ui, actions, lookup, now, section: nodes })
-  const showAsks = view.asks.length > 0 || showsResumeResult(o.resumeAll?.press ?? null, now)
-  const asks = showAsks ? section('needsYou') : null
-  const askBlocks = asks?.blocks ?? []
+  const tree = (nodes: readonly ScopedStatusNode[]) =>
+    drawScopedStatus(view, showQuiet, { ui, actions, lookup, clock, section: nodes })
+  const drawn = form.draw({ ui, actions, replyTargets, lookup, clock })
+  const isTopEmpty = drawn.blocks.length === 0
 
-  const jumps: ZoomedJump[] = []
-  if (view.asks.length > 0 && askBlocks[0]) {
-    jumps.push({
-      id: 'jump-asks',
-      label: 'Asks',
-      count: view.asks.length,
-      targetBlockId: askBlocks[0].id,
-      selectRow: askRowIds[0],
-      foldId: null,
-    })
-  }
-  if (active.length > 0) {
-    jumps.push({ id: 'jump-active', label: 'Active', count: active.length, targetBlockId: 'all-active', foldId: null })
-  }
-  if (view.prs.length > 0) {
-    jumps.push({ id: 'jump-prs', label: 'PRs', count: view.prs.length, targetBlockId: 'all-prs', foldId: 'all-prs' })
-  }
-  if (view.findings.length > 0) {
-    jumps.push({
-      id: 'jump-finds',
-      label: 'Finds',
-      count: view.findings.length,
-      targetBlockId: 'all-finds',
-      selectRow: findingRowIds[0],
-      foldId: 'all-finds',
-    })
+  if (isTopEmpty && view.prs.length === 0 && findings.length === 0 && quiet.length === 0) {
+    const empty = emptyTabBlock(view, 'needsYou', clock.now())
+    return { tabs: [], banners, actions, replyTargets, selectedKey: null, blocks: empty ? [empty] : [] }
   }
 
-  const header: ZoomedHeader | null = pageTitle ? { title: pageTitle, subtitle, canEscapeToSession, jumps } : null
+  const blocks: Block[] = [...drawn.blocks]
 
-  if (!showAsks && active.length === 0 && view.prs.length === 0 && view.findings.length === 0 && quiet.length === 0) {
-    const empty = emptyTabBlock(view, 'needsYou', now)
-    return { tabs: [], banners, header, actions, replyTargets, selectedKey: null, blocks: empty ? [empty] : [] }
-  }
-
-  const blocks: Block[] = [...askBlocks]
-
-  if (active.length > 0) {
-    blocks.push({
-      kind: 'heading',
-      id: 'all-active',
-      text: 'Active',
-      count: active.length,
-      mark: null,
-      buttons: [],
-      isLabel: true,
-    })
-    blocks.push(...tree(active))
-  }
-
-  if (!showAsks && active.length === 0 && view.canSayNothingNeeded) {
+  if (isTopEmpty && view.canSayNothingNeeded) {
     blocks.push({
       kind: 'note',
       id: 'all-clear',
@@ -185,12 +127,12 @@ export function drawAllScreen(o: {
     }
   }
 
-  if (view.findings.length > 0) {
+  if (findings.length > 0) {
     blocks.push({
       kind: 'heading',
       id: 'all-finds',
       text: 'Finds',
-      count: view.findings.length,
+      count: view.findings.length || null,
       mark: null,
       buttons: [
         button('all-finds-toggle', showFinds ? 'Hide' : 'Show', 'quiet', {
@@ -224,11 +166,11 @@ export function drawAllScreen(o: {
   return {
     tabs: [],
     banners,
-    header,
     blocks,
     actions,
     replyTargets,
     selectedKey: effectiveSelected,
-    resumeAll: asks?.resumeAll,
+    resumeAll: drawn.resumeAll,
+    order: form.order,
   }
 }
