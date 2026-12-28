@@ -3,6 +3,7 @@ import { isBlankLedger } from '../domain/ledger'
 import { reopenItem } from '../domain/ledger-close'
 import { answersInFlight } from '../domain/last-actions'
 import { applyCatchUp, withoutNewAsks } from '../domain/ledger-update'
+import { heardAt } from './session-turns'
 import { conversationRead } from '../domain/conversation'
 import type { Update } from '../domain/reply-parse'
 import type { AskBelow } from '../domain/ask-match'
@@ -236,12 +237,13 @@ export function appliedCatchUp<S extends Session>(
   const update = (a: CatchUpAnswer) => (isDelegate ? withoutNewAsks(a.update) : a.update)
   const read = (a: CatchUpAnswer) =>
     a.conversation === null ? begun.pending.map(p => p.ex) : conversationRead(a.conversation)
+  const heard = { turn: begun.ledger.turn, at: heardAt(begun) }
   const { cutOff } = s.turn
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted
 
   return linkDialogs({
     ...s,
-    ledger: answer ? applyCatchUp(s.ledger, update(answer), read(answer), now, answer.askedAt, below) : s.ledger,
+    ledger: answer ? applyCatchUp(s.ledger, update(answer), read(answer), heard, now, answer.askedAt, below) : s.ledger,
     pending: s.pending.filter(p => !covered.has(pendingKey(p))),
     turn: cutOff && isCutOffTurnRead ? { ...s.turn, cutOff: { ...cutOff, isRead: true } } : s.turn,
     presence: {

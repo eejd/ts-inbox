@@ -739,6 +739,8 @@ export type Exchange = {
   screen: string
   /** The agent's own task list when the reply was written. */
   tasks: HostTask[]
+  /** When the person last sent words that this exchange or an earlier one holds. Missing when the host did not say. */
+  heardAt?: number
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }

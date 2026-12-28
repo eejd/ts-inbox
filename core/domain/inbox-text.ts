@@ -1,3 +1,4 @@
+import { isPersonsAnswer } from './ledger-update-checks'
 import type { Closed, Finding, Item, Ledger, Told } from '../../types'
 import type { DelegateRead, DelegateSession } from '../remote/hc-terminals'
 import { NL, outcomeText } from './ledger-prompt'
@@ -208,7 +209,9 @@ export function closedText(closed: Closed[], readBefore: Closed[] = []): string 
       ? '. Do not record it again unless the user asks for it back.'
       : d.how === 'expired'
         ? '. Ask it again if it still matters.'
-        : ''
+        : d.how === 'update' && d.kind === 'question' && isPersonsAnswer(d.outcome)
+          ? " (the inbox read this answer in the user's message, so check it against that message)"
+          : ''
   const lines = (list: Closed[], header: string) =>
     list.length === 0 ? [] : [header, ...list.map(d => `- "${d.ask}" → ${outcomeText(d)}${advice(d)}`)]
 
