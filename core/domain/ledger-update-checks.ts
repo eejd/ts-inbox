@@ -1,4 +1,4 @@
-import type { Closed, Exchange, Item, Ledger } from '../../types'
+import type { Closed, Exchange, HeardAt, Item, Ledger } from '../../types'
 import { recommendedOption } from './ask-match'
 import { keyWords, words } from './ask-words'
 import { namesThing } from './ask-subject'
@@ -77,27 +77,28 @@ export function isPersonsAnswer(outcome: string): boolean {
   return outcome.trim() !== '' && !isWorkOutcome(outcome)
 }
 
-/**
- * How far the person has been heard: the turn of the last prompt an update read, and when they last sent words, where
- * a host says so.
- */
-export type Heard = { turn: number; at?: number }
+/** How far the person has been heard: the turn of the last prompt an update read, and when they wrote, if known. */
+export type Heard = { turn: number; last?: HeardAt }
 
 /**
  * Whether the person has sent something since `item` was asked, or was last changed by the agent. Until then no answer
  * to it can be theirs, whatever the model says: it may have read the agent's own recommendation as one. Every prompt
- * counts a turn, and a message sent while a turn runs is known only by its time.
+ * counts a turn, but one that waited in the host's queue can be older than a question its turn comes after.
  */
 function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'reportedAt'>, heard: Heard): boolean {
   const askedAt = item.reportedAt ?? item.at
-  if (heard.at !== undefined && askedAt !== null && askedAt <= heard.at) return true
+  const { last } = heard
+  if (last && askedAt !== null) {
+    if (askedAt <= last.at) return true
+    if (last.isExact || item.reportedAt !== undefined) return false
+  }
 
-  return item.turn < heard.turn && (item.reportedAt === undefined || heard.at === undefined)
+  return item.turn < heard.turn
 }
 
 /**
  * `update` without what the exchanges it read cannot support: answers when every person's message since the question
- * came from another agent or there was none, as `isHeardSince` says, and for questions the agent recorded, options, recommendations and asks nobody said. Its `unsaidRecs` name the
+ * came from another agent or there was none, as `isHeardSince` says for a known `heard`, and for questions the agent recorded, options, recommendations and asks nobody said. Its `unsaidRecs` name the
  * NEW lines whose recommendation nobody said. A catch-up reads several exchanges, so `exchanges` holds each one's
  * person's message and reply. With none to read, the update is kept as it is.
  */
@@ -105,12 +106,12 @@ export function exchangeChecked(
   ledger: Ledger,
   update: Update,
   exchanges: readonly Pick<Exchange, 'person' | 'reply'>[],
-  heard: Heard,
+  heard: Heard | null,
 ): Update {
   const isAnswerable = (item: Item) => {
-    const since = exchanges.slice(-Math.max(1, heard.turn - item.turn))
+    const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges
 
-    return isHeardSince(item, heard) && !(since.length > 0 && since.every(ex => isAgentMessage(ex.person)))
+    return (!heard || isHeardSince(item, heard)) && !(since.length > 0 && since.every(ex => isAgentMessage(ex.person)))
   }
   const closed = update.closed.filter(c => {
     const item = ledger.items.find(i => i.id === c.id)
