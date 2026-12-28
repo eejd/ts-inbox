@@ -18,6 +18,7 @@ import { namesSubject } from './ask-subject'
 import { asksAbout, closedRecord, closeFinding, reopenAskedFindings } from './ledger-close'
 import { expireOpen } from './ledger-expiry'
 import { exchangeChecked, isAnswerForOther, isPersonsAnswer, repeatsEarlierOutcome } from './ledger-update-checks'
+import type { Heard } from './ledger-update-checks'
 import { changesDialogQuestion, withOptions } from './record-update'
 import { todoAsk, withdrawsRec, withHelp, withRecordedHelps } from './reply-parse'
 import type { Update } from './reply-parse'
@@ -67,7 +68,7 @@ export function applyExchangeUpdate(
 ): Ledger {
   const press = exchange.press
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === 'talk' ? press.id : null
-  const checked = exchangeChecked(ledger, update, [exchange])
+  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, at: exchange.heardAt })
   const closed = checked.closed.filter(c => c.id !== talkedAboutId)
 
   return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below)
@@ -75,17 +76,18 @@ export function applyExchangeUpdate(
 
 /**
  * Applies a catch-up's answer, checked against `read`: the conversation it covers, as `conversationRead` gives it, or
- * the exchanges it covers when there is no conversation to read. `promptAt` is when the catch-up began.
+ * the exchanges it covers when there is no conversation to read. `heard` and `promptAt` are of when the catch-up began.
  */
 export function applyCatchUp(
   ledger: Ledger,
   update: Update,
   read: readonly Pick<Exchange, 'person' | 'reply'>[],
+  heard: Heard,
   now: number,
   promptAt: number,
   below: readonly AskBelow[] = [],
 ): Ledger {
-  return applyUpdate(ledger, exchangeChecked(ledger, update, read), now, ledger.turn, promptAt, below)
+  return applyUpdate(ledger, exchangeChecked(ledger, update, read, heard), now, ledger.turn, promptAt, below)
 }
 
 /**

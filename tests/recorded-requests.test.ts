@@ -109,6 +109,7 @@ describe('requests on a prompt where the agent recorded a question', () => {
       base,
       change,
       [{ person: 'Send', reply: 'Also publish the release notes to the customer?' }],
+      { turn: 2 },
       6,
       3,
     )

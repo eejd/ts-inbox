@@ -269,7 +269,7 @@ test('parseReply("NEW: -") records droppedLines while parseReply("NONE") omits i
   const answer = 'CLOSED: i1 | yes\nNEW: -'
   const upd = parseReply(answer, EX)
   if (!upd) throw new Error('expected parsed update')
-  const after = applyExchangeUpdate(before, upd, EX, 300, 300)
+  const after = applyExchangeUpdate(before, upd, { ...EX, turn: 2 }, 300, 300)
 
   expect(
     modelFailures(
@@ -292,7 +292,7 @@ test('parseReply("NEW: -") records droppedLines while parseReply("NONE") omits i
 
   const updBoth = parseReply('CLOSED: i1 | yes\nCLOSED: i2 | done', EX)
   if (!updBoth) throw new Error('expected parsed update')
-  const afterBoth = applyExchangeUpdate(before, updBoth, EX, 300, 300)
+  const afterBoth = applyExchangeUpdate(before, updBoth, { ...EX, turn: 2 }, 300, 300)
   const fails = modelFailures(before, afterBoth, [{ delta: { closed: { i1: 'yes' }, added: 0 } }], [])
   expect(fails.some(f => f.includes('untouched item i2'))).toBe(true)
 

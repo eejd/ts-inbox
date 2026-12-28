@@ -400,12 +400,13 @@ describe('a delegate session', () => {
     )
     const ended = (s: Session) =>
       turnEnded(endTurn(CLAUDE_CODE, notePrompt(CLAUDE_CODE, s, 'go', false, null).state, 'Done.', false), 2)
+    const prompted = notePrompt(CLAUDE_CODE, asked.state, 'I signed in', false, null).state
     const answer = parsed('CLOSED: i1 | signed in\nNEW: decide | 1 | Use Redis for the session cache? | yes / no | yes')
     const asks = (s: Session) => [s.ledger.items.map(i => i.ask), s.ledger.closed.map(c => c.id)]
 
     expect(asks(applied(ended(asked.state), answer, 3, 3, true))).toEqual([[], ['i1']])
     expect(
-      asks(appliedCatchUp(asked.state, asked.state, { update: answer, conversation: null, askedAt: 3 }, 3, true)),
+      asks(appliedCatchUp(prompted, prompted, { update: answer, conversation: null, askedAt: 3 }, 3, true)),
     ).toEqual([[], ['i1']])
     expect(asks(applied(ended(asked.state), answer, 3, 3, false))).toEqual([
       ['Use Redis for the session cache?'],

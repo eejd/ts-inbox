@@ -353,6 +353,14 @@ export function noteCommandOutput<S extends Session>(s: S, command: string, outp
   return ledger === noted.ledger ? noted : { ...noted, ledger }
 }
 
+/** When the person last sent words the session holds: a message they typed, or the prompt that started the turn. */
+export function heardAt(s: Session): number | undefined {
+  const { lastTypedMessageAt, turnStartedAt } = s.presence
+  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter(t => t !== null)
+
+  return times.length > 0 ? Math.max(...times) : undefined
+}
+
 /**
  * Links each PR the reply names, by `replyPrRefs`, except one the person or a fetch dismissed, so a merged PR an agent
  * mentions stays off the PRs tab. One the person dismissed comes back as `withPrsAskedBack` says. Queues the turn's
@@ -392,6 +400,7 @@ export function endTurn<S extends Session>(
     press: s.turn.press,
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
+    heardAt: heardAt(s),
   }
 
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] }
