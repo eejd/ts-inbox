@@ -164,7 +164,7 @@ export function regradeModelReceipts(receipts: ModelReceipt[], cases: ModelCase[
           const applied =
             c.catchUp === undefined
               ? applyExchangeUpdate(ledger, parsed, ex, NOW, NOW)
-              : applyCatchUp(ledger, parsed, conversationRead(c.catchUp), NOW, NOW)
+              : applyCatchUp(ledger, parsed, conversationRead(c.catchUp), null, NOW, NOW)
           afterFailed = failures(
             ledger,
             applied,

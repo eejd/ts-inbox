@@ -170,17 +170,19 @@ test('a turn counts as the person’s when Codex says they started it, and not w
 })
 
 test('a turn a schedule started tells the update that the person wrote nothing, and any other turn does not', async () => {
-  const heard = async (turn_trigger: string) => {
+  const heard = async (turn_trigger: string, steered?: string) => {
     const dir = tempDir()
     const transcript_path = join(tempDir(), 'rollout.jsonl')
     const payload = { type: 'task_started', turn_id: 't1', turn_attribution: { turn_trigger, parent_turn_id: null } }
     writeFileSync(transcript_path, JSON.stringify({ type: 'event_msg', payload }))
     const deps = hookDeps(dir)
     await handleHook(input('UserPromptSubmit', { prompt: 'Check the build', turn_id: 't1', transcript_path }), deps)
+    if (steered) await handleHook(input('UserPromptSubmit', { prompt: steered, turn_id: 't1', transcript_path }), deps)
     await handleHook(input('Stop', { last_assistant_message: 'Done.', turn_id: 't1', transcript_path }), deps)
     return (await readState(dir, 's1')).pending[0]?.ex.heard
   }
   assert.deepEqual(await heard('automation_heartbeat_scheduled'), { at: 0, isExact: true })
+  assert.equal((await heard('automation_heartbeat_scheduled', 'Blue'))?.isExact, false)
   for (const trigger of ['composer', 'queue']) assert.equal((await heard(trigger))?.isExact, false)
 })
 

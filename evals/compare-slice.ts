@@ -164,7 +164,7 @@ export function exportControlSlice(): ControlSlice {
       const applied =
         c.catchUp === undefined
           ? applyExchangeUpdate(base, parsed, ex, now, now)
-          : applyCatchUp(base, parsed, conversationRead(c.catchUp), now, now)
+          : applyCatchUp(base, parsed, conversationRead(c.catchUp), null, now, now)
       return { parsed, applied }
     },
     agentGuidance: agent => guidanceText(AGENT_HOSTS[agent]),

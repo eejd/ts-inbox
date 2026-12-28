@@ -70,7 +70,7 @@ export function turnHandlers(
    * The text of each assistant message in this run since the turn's prompt, in order, whether the last one finished
    * a reply, and whether it failed, which ends the turn with no reply, as at agent_end.
    */
-  let agentTexts: { id: string; texts: string[]; isFinished: boolean; isFailed: boolean } | null = null
+  let agentTexts: { id: string; texts: string[]; isFinished: boolean; isFailed: boolean; at: number } | null = null
 
   /** The session whose run omp has open in this process. omp 19.2 drops an open run at `/new` or a switch with no `agent_end`. */
   let running: string | null = null
@@ -108,11 +108,16 @@ export function turnHandlers(
 
   /**
    * Counts a prompt that reached the agent: matches it to a press and returns the notes the agent is told.
-   * `finishedReply` is the reply the agent finished in this run since the turn's prompt, if any. omp runs a queued
+   * `finishedReply` is what the agent finished in this run since the turn's prompt. omp runs a queued
    * follow-up in the same run as the turn before it and fires agent_end once for both. So a prompt that comes after a
    * finished reply first ends the running turn with that reply, and starts a turn of its own.
    */
-  async function arrive(ctx: OmpContext, id: string, text: string, finishedReply: string | null): Promise<string[]> {
+  async function arrive(
+    ctx: OmpContext,
+    id: string,
+    text: string,
+    finishedReply: typeof agentTexts,
+  ): Promise<string[]> {
     const at = deps.now()
     const update = finishedReply === null ? null : updateHostFor(ctx)
     const hostTasks = finishedReply === null ? [] : ompTodoFromBranch(ctx.sessionManager.getBranch())
@@ -121,7 +126,10 @@ export function turnHandlers(
     const delegate = await context.delegate(id).catch(() => DELEGATE_UNREAD)
     const isTyped = typedIds.has(id)
     const written = await change(id, s => {
-      const before = finishedReply === null ? s : turnStarted(endedTurn(id, s, finishedReply, at, { hostTasks }), at)
+      const before =
+        finishedReply === null
+          ? s
+          : turnStarted(endedTurn(id, s, replyOf(finishedReply), finishedReply.at, { hostTasks }), at)
       const r = notePrompt(OMP, before, text, openPanels.has(id), delegate, isTyped)
       notes = r.notes
       arrival = r.sentBy?.deliveryId
@@ -139,12 +147,12 @@ export function turnHandlers(
   }
 
   /** Takes the reply the agent finished in this run since the turn's prompt, if any. */
-  function takeFinishedReply(id: string): string | null {
+  function takeFinishedReply(id: string) {
     if (agentTexts?.id !== id || !agentTexts.isFinished) return null
     const finished = agentTexts
     agentTexts = null
 
-    return replyOf(finished)
+    return finished
   }
 
   const replyOf = ({ texts, isFailed }: { texts: string[]; isFailed: boolean }) => (isFailed ? '' : turnReply(texts))
@@ -318,7 +326,7 @@ export function turnHandlers(
     const texts = agentTexts?.id === id ? agentTexts.texts : []
     const isFailed = message.stopReason === 'error'
     const isFinished = isFailed || !message.content.some((b: { type?: unknown }) => b.type === 'toolCall')
-    agentTexts = { id, texts: [...texts, textOfBlocks(message.content)], isFinished, isFailed }
+    agentTexts = { id, texts: [...texts, textOfBlocks(message.content)], isFinished, isFailed, at: deps.now() }
   }
 
   /**
@@ -340,7 +348,7 @@ export function turnHandlers(
       if (agentTexts === finished) agentTexts = null
       else if (finished && agentTexts?.id === id)
         agentTexts = { ...agentTexts, texts: agentTexts.texts.slice(finished.texts.length) }
-      const notes = await arrive(ctx, id, text, finished ? replyOf(finished) : null)
+      const notes = await arrive(ctx, id, text, finished)
       if (!isCurrent()) return
       noted = { id, prompt: text, notes }
       if (notes.length > 0) {

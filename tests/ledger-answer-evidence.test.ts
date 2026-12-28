@@ -61,6 +61,25 @@ describe('what shows that the person answered a question', () => {
     expect(retried.presence.hasMissedTurns).toBe(false)
   })
 
+  test('a catch-up over missed turns counts answers from the last time the agent changed the question', () => {
+    const base = emptySession()
+    const s: Session = {
+      ...base,
+      ledger: recorded('Use blue?', ['Yes', 'No'], 'Yes'),
+      presence: { ...base.presence, ledgerState: 'behind' },
+    }
+    const changed = { ...s, ledger: { ...s.ledger, items: s.ledger.items.map(i => ({ ...i, reportedAt: 5 })) } }
+    const open = (from: Session, conversation: string) => {
+      const answer = { update: update('CLOSED: i1 | Yes'), conversation, askedAt: 9 }
+      return appliedCatchUp(from, from, answer, 9, false).ledger.items.length
+    }
+    const answered = 'Person: Go on\nAgent: Use blue?\nPerson: Yes\n'
+    expect(open(s, `${answered}Agent: You said yes to "Use blue?"`)).toBe(0)
+    expect(open(changed, `${answered}Agent: That was wrong. Use blue?`)).toBe(1)
+    expect(open(changed, `${answered}Agent: That was wrong. Use blue?\nPerson: Yes`)).toBe(0)
+    expect(open(s, 'Person: Yes\nAgent: Paint it?\nPerson: Yes\nAgent ran: grep "Use blue?" README.md')).toBe(0)
+  })
+
   test('a prompt a schedule sent is not the person’s answer', () => {
     const base = emptySession()
     const s: Session = { ...base, ledger: { ...recorded('Use blue?', ['Yes', 'No'], 'Yes', 50), turn: 2 } }
@@ -72,6 +91,8 @@ describe('what shows that the person answered a question', () => {
     }
     expect(read(true)).toBe(1)
     expect(read(false)).toBe(0)
+    s.ledger.items = s.ledger.items.map(i => ({ ...i, at: null }))
+    expect(read(true)).toBe(1)
     const answer = { update: update('CLOSED: i1 | Yes'), conversation: 'Person: Check the build', askedAt: 70 }
     expect(appliedCatchUp(s, s, answer, 80, false).ledger.items).toHaveLength(1)
   })
@@ -125,6 +146,8 @@ describe('what shows that the person answered a question', () => {
     expect(open(['Yes', 'No'], 'Yes', 'The user said Yes', 'Check the logs')).toBe(1)
     expect(open(['C++', 'C#'], 'C#', 'C#.', 'Go on')).toBe(1)
     expect(open(['C++', 'C#'], 'C#', 'C#.', 'C# please')).toBe(0)
+    expect(open(['No', 'Node'], 'No', 'Node', 'Node')).toBe(0)
+    expect(open(['No', 'Node'], 'No', 'No', 'Node')).toBe(1)
     expect(open(['👍', '👎'], '👍', '👍', '👍')).toBe(0)
     expect(open(['👍', '👎'], '👍', '👍', 'Go on')).toBe(1)
     expect(open(['Sí', 'No'], 'Sí', 'Sí', 'Sí'.normalize('NFD'))).toBe(0)

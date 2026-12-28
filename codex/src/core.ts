@@ -53,6 +53,10 @@ export function notePrompt(
 /** The `turn_trigger` values of a turn the person started: in the composer, by editing a message, or from a phone. */
 const PERSON_TRIGGERS = new Set(['composer', 'edit_user_message', 'remote_ios'])
 
+/** Whether a turn's `turn_trigger` says a schedule started it. */
+export const isScheduledTrigger = (trigger: string | null | undefined): boolean =>
+  trigger?.startsWith('automation_') === true
+
 /** `s` with its current ledger turn noted as a prompt of the turn `turnId` that no press and no other agent sent. */
 export function withUntaggedPrompt(s: SessionState, turnId: string): SessionState {
   const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn }].slice(-KEPT_PERSON_TURNS)
@@ -70,9 +74,13 @@ export function withTypedPrompts(s: SessionState, triggers: ReadonlyMap<string, 
   const untaggedPrompts = s.untaggedPrompts.filter(({ turnId }) => !triggers.has(turnId))
   const typed = s.untaggedPrompts.filter(({ turnId }) => PERSON_TRIGGERS.has(triggers.get(turnId) ?? ''))
 
-  const known = s.untaggedPrompts.flatMap(({ turnId }) => (triggers.has(turnId) ? [triggers.get(turnId) ?? ''] : []))
+  const ids = s.untaggedPrompts.map(p => p.turnId).filter(id => triggers.has(id))
+  // A second prompt of one turn was steered into it, which only the person does.
   const isScheduled =
-    s.turn.press === null && known.length > 0 && known.every(trigger => trigger.startsWith('automation_'))
+    s.turn.press === null &&
+    ids.length > 0 &&
+    new Set(ids).size === ids.length &&
+    ids.every(id => isScheduledTrigger(triggers.get(id)))
 
   return {
     ...s,

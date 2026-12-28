@@ -369,3 +369,22 @@ test('a message typed before a question, and queued until after it, does not clo
   await settle()
   expect(state().ledger.closed.at(-1)).toMatchObject({ id, outcome: 'Node' })
 })
+
+test('an answer typed after a reply finished, and queued behind it, closes the question that reply asked', async () => {
+  createInbox(pi(), deps())
+  const finish = (text: string) =>
+    call('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+  w.reply = 'NEW: decide | 1 | Paint it blue or green? | Blue / Green | -'
+  await prompt('Paint it')
+  await call('agent_start', { type: 'agent_start' })
+  await finish('Blue or green?')
+  await call('input', { type: 'input', text: 'Blue', source: 'interactive' })
+  await prompt('Blue')
+  await settle()
+  expect(state().ledger.items.map((i: { ask: string }) => i.ask)).toEqual(['Paint it blue or green?'])
+  w.reply = 'CLOSED: i1 | Blue'
+  await finish('Painting it blue.')
+  await endAgent('Painting it blue.')
+  await settle()
+  expect(state().ledger.closed.at(-1)).toMatchObject({ id: 'i1', outcome: 'Blue' })
+})

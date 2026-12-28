@@ -91,6 +91,7 @@ export type Heard = { turn: number; last?: HeardAt; startedAt?: number; isWhole?
 function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'askedAt' | 'reportedAt'>, heard: Heard): boolean {
   const askedAt = item.reportedAt ?? item.askedAt ?? item.at
   const { last } = heard
+  if (last?.at === 0) return false
   if (last && askedAt !== null) {
     if (askedAt <= last.at) return true
     if (last.isExact || item.reportedAt !== undefined) return false
@@ -99,18 +100,34 @@ function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'askedAt' | 'reportedAt'>
   return item.turn < heard.turn
 }
 
-/** The exchanges after the one whose reply asks `ask`, or all of them when none does. */
-function sinceAsked<E extends Pick<Exchange, 'reply'>>(exchanges: readonly E[], ask: string): readonly E[] {
-  const plain = (text: string) => ` ${words(text).join(' ')} `
+/** A command the agent ran, as a conversation shows it, to the next thing the agent said or did. */
+const COMMAND_RUN = /(?:^|\n)Agent (?:ran|started in background): [^]*?(?=\nAgent|$)/g
 
-  return exchanges.slice(exchanges.findIndex(ex => plain(ex.reply).includes(plain(ask))) + 1)
+/**
+ * The exchanges after the one whose reply asks the question, or all of them when none does. A reply that says it again
+ * later does not count, unless the agent changed the question. A command the agent ran does not ask it.
+ */
+function sinceAsked<E extends Pick<Exchange, 'reply'>>(
+  exchanges: readonly E[],
+  { ask, reportedAt }: Pick<Item, 'ask' | 'reportedAt'>,
+): readonly E[] {
+  const plain = (text: string) => ` ${words(text).join(' ')} `
+  const isAsked = ({ reply }: E) => plain(reply.replace(COMMAND_RUN, '')).includes(plain(ask))
+  const at = reportedAt === undefined ? exchanges.findIndex(isAsked) : exchanges.findLastIndex(isAsked)
+
+  return exchanges.slice(at + 1)
 }
 
 /** Whether `answer` is the option the agent recommended, or has it in its words, as "The user said Yes" does. */
 function isOwnAdvice({ options, rec }: Pick<Item, 'options' | 'rec'>, answer: string): boolean {
   if (rec === null) return false
+  const same = options.find(option => sameText(option, answer))
+  if (same !== undefined) return same === rec
+  const at = answer.toLowerCase().indexOf(rec.toLowerCase())
+  const isPart = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char)
+  const isNamed = at !== -1 && !isPart(answer[at - 1]) && !isPart(answer[at + rec.length])
 
-  return recommendedOption(options, answer) === rec || answer.toLowerCase().includes(rec.toLowerCase())
+  return isNamed || recommendedOption(options, answer) === rec
 }
 
 /**
@@ -138,7 +155,7 @@ export function exchangeChecked(
       const isTurnAfterChange = item.reportedAt === undefined || item.reportedAt <= (heard.startedAt ?? 0)
       if (!heard.isWhole && item.turn < heard.turn && isTurnAfterChange) return true
     }
-    const persons = (heard ? exchanges : sinceAsked(exchanges, item.ask)).filter(isPersons)
+    const persons = (heard ? exchanges : sinceAsked(exchanges, item)).filter(isPersons)
     if (!heard && persons.length === 0) return false
 
     const isSaidByPerson = saidIn(persons.map(({ person }) => ({ person, reply: '' })))
