@@ -90,23 +90,18 @@ export function isAgentMessage(person: string | null): boolean {
 }
 
 /**
- * The person's messages in a conversation `flattenConversation` wrote. A message runs from its "Person: " line to the
- * next line that starts a message or the agent's activity, and through every line of an agent's message it carries.
+ * A conversation `flattenConversation` wrote, as exchanges: each of the person's messages with what the agent wrote and
+ * did after it. A message runs from its "Person: " line to the next line that starts a message or the agent's activity,
+ * and through every line of an agent's message it carries. What comes before the first message is an exchange of its own.
  */
-function personMessages(conversation: string): string[] {
-  const [, ...messages] = `${NL}${conversation}`.split(`${NL}Person: `)
-
-  return messages.map(text => {
+export function conversationRead(conversation: string): Pick<Exchange, 'person' | 'reply'>[] {
+  const [before = '', ...messages] = `${NL}${conversation}`.split(`${NL}Person: `)
+  const exchanges = messages.map(text => {
     const typed = withoutAgentMessages(text, true)
     const agentAt = typed.indexOf(`${NL}Agent`)
 
-    return agentAt === -1 ? text : text.slice(0, agentAt)
+    return agentAt === -1 ? { person: text, reply: '' } : { person: text.slice(0, agentAt), reply: text.slice(agentAt) }
   })
-}
 
-/** A conversation `flattenConversation` wrote, as exchanges: each of the person's messages, and the whole text once. */
-export function conversationRead(conversation: string): Pick<Exchange, 'person' | 'reply'>[] {
-  const [first = null, ...rest] = personMessages(conversation)
-
-  return [{ person: first, reply: conversation }, ...rest.map(person => ({ person, reply: '' }))]
+  return before.trim() === '' && exchanges.length > 0 ? exchanges : [{ person: null, reply: before }, ...exchanges]
 }

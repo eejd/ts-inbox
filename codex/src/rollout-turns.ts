@@ -7,6 +7,7 @@ import { callCommand, callLines, commandText, outputText, shellLines } from './r
 import { contentText, isText, jsonRecord, record, textOf } from './rollout-rows'
 import type { RolloutRow, TranscriptLine } from './rollout-rows'
 import { isUnranOutput, UNRAN_MARKERS, unranCalls } from './rollout-unran'
+import { isScheduledTrigger, scheduledLine } from './core'
 import { dialogLines } from './dialogs'
 import { DIALOG_TOOL, dialogAnswersOf } from './dialog-reply'
 
@@ -237,9 +238,14 @@ function recordDialogAnswers(answers: DialogAnswers, row: RolloutRow): void {
 
 /**
  * The conversation of one turn's rows. Codex 0.163 writes each message twice, as an item and as a `response_item`,
- * so the `response_item` copy is read only when the turn has no item rows.
+ * so the `response_item` copy is read only when the turn has no item rows. The first message of a turn a schedule
+ * started is not the person's, so it reads as something that happened to the agent.
  */
-function turnsOf(rows: RolloutRow[], cwd: string, answers: DialogAnswers, isInterrupted: boolean): Turn[] {
+function turnsOf(
+  { rows, isInterrupted, isScheduled }: Omit<RowGroup, 'id' | 'isComplete'>,
+  cwd: string,
+  answers: DialogAnswers,
+): Turn[] {
   const hasMessageRows = rows.some(row => isItem(row, 'UserMessage', 'AgentMessage'))
   const hasCommandRows = rows.some(row => isItem(row, 'CommandExecution'))
   const unran = new Set(unranCalls(rows).lines)
@@ -252,8 +258,12 @@ function turnsOf(rows: RolloutRow[], cwd: string, answers: DialogAnswers, isInte
 
     return turn
   }
+  let isScheduledNext = isScheduled
   const person = (text: string) => {
-    if (text && !text.startsWith('<')) turns.push({ role: 'person', text, activity: [] })
+    if (!text || text.startsWith('<')) return
+    if (isScheduledNext) agentTurn().activity.push(scheduledLine(text))
+    else turns.push({ role: 'person', text, activity: [] })
+    isScheduledNext = false
   }
   const act = (all: string[]) => {
     const lines = all.filter(line => !unran.has(line))
@@ -282,12 +292,19 @@ function turnsOf(rows: RolloutRow[], cwd: string, answers: DialogAnswers, isInte
   return turns
 }
 
+type RowGroup = {
+  id: string
+  isComplete: boolean
+  isInterrupted: boolean
+  isScheduled: boolean
+  rows: RolloutRow[]
+}
 type RolloutTurn = { id: string; isComplete: boolean; turns: Turn[] }
 
 /** Splits the rollout into its turns, each from a `task_started` row to the next. Rows that are not JSON are skipped. */
 function rolloutTurns(lines: string[], cwd: string): RolloutTurn[] {
   const answers: DialogAnswers = new Map()
-  const groups: { id: string; isComplete: boolean; isInterrupted: boolean; rows: RolloutRow[] }[] = []
+  const groups: RowGroup[] = []
   for (const line of lines) {
     let row: RolloutRow
     try {
@@ -297,10 +314,12 @@ function rolloutTurns(lines: string[], cwd: string): RolloutTurn[] {
     }
     const event = turnEventOfRow(row)
     if (event?.kind === 'started') {
-      groups.push({ id: event.id, isComplete: false, isInterrupted: false, rows: [] })
+      const isScheduled = isScheduledTrigger(triggerOf(row))
+      groups.push({ id: event.id, isComplete: false, isInterrupted: false, isScheduled, rows: [] })
       continue
     }
-    if (groups.length === 0) groups.push({ id: '', isComplete: false, isInterrupted: false, rows: [] })
+    if (groups.length === 0)
+      groups.push({ id: '', isComplete: false, isInterrupted: false, isScheduled: false, rows: [] })
     const group = groups.at(-1)!
     if (event?.kind === 'completed') group.isComplete = true
     else if (event?.kind === 'aborted') group.isInterrupted = true
@@ -313,7 +332,7 @@ function rolloutTurns(lines: string[], cwd: string): RolloutTurn[] {
   return groups.map(g => ({
     id: g.id,
     isComplete: g.isComplete,
-    turns: turnsOf(g.rows, cwd, answers, g.isInterrupted),
+    turns: turnsOf(g, cwd, answers),
   }))
 }
 

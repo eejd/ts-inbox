@@ -353,9 +353,13 @@ export function noteCommandOutput<S extends Session>(s: S, command: string, outp
   return ledger === noted.ledger ? noted : { ...noted, ledger }
 }
 
-/** When the person last wrote, or else when the words that started the turn reached the agent. */
+/**
+ * When the person last wrote, or else when the words that started the turn reached the agent. In a turn a schedule
+ * started, 0 says they wrote nothing.
+ */
 export function lastHeard(s: Session): HeardAt | undefined {
   const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence
+  if (s.turn.isScheduled) return { at: 0, isExact: true }
   if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true }
   const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter(t => t !== null)
 
@@ -374,7 +378,11 @@ export function endTurn<S extends Session>(
   ended: S,
   reply: string,
   isOpen: boolean,
-  { tab = null, queuesEmptyReply = false }: { tab?: ScreenTab | null; queuesEmptyReply?: boolean } = {},
+  {
+    tab = null,
+    queuesEmptyReply = false,
+    at,
+  }: { tab?: ScreenTab | null; queuesEmptyReply?: boolean; at?: number } = {},
 ): S {
   const s = withPrsAskedBack(ended, reply)
   const { tracked, repo } = sessionPrs(s)
@@ -402,6 +410,8 @@ export function endTurn<S extends Session>(
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
     heard: lastHeard(s),
+    startedAt: s.presence.turnStartedAt ?? undefined,
+    endedAt: at,
   }
 
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] }

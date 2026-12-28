@@ -7359,11 +7359,16 @@ function noteCommandOutput(s, command, output) {
 }
 function lastHeard(s) {
   const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (s.turn.isScheduled) return { at: 0, isExact: true };
   if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true };
   const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
   return times.length > 0 ? { at: Math.max(...times), isExact: false } : void 0;
 }
-function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
+function endTurn(host, ended, reply, isOpen2, {
+  tab = null,
+  queuesEmptyReply = false,
+  at: at2
+} = {}) {
   const s = withPrsAskedBack(ended, reply);
   const { tracked, repo } = sessionPrs(s);
   const named = replyPrRefs(
@@ -7389,7 +7394,9 @@ function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = f
     press: s.turn.press,
     screen: screenText(host, isOpen2, tab),
     tasks: s.hostTasks,
-    heard: lastHeard(s)
+    heard: lastHeard(s),
+    startedAt: s.presence.turnStartedAt ?? void 0,
+    endedAt: at2
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
@@ -7940,16 +7947,36 @@ function notePrompt2(s, text3, now, delegate = null) {
   return notePrompt(CODEX2, s, text3, isTabOpen2(s, now), delegate, false);
 }
 var PERSON_TRIGGERS = /* @__PURE__ */ new Set(["composer", "edit_user_message", "remote_ios"]);
-function withUntaggedPrompt(s, turnId) {
-  const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn }].slice(-KEPT_PERSON_TURNS);
+var scheduledLine = (text3) => `got a scheduled prompt: ${text3.replace(/\s+/g, " ").slice(0, 500)}`;
+var isScheduledTrigger = (trigger) => trigger?.startsWith("automation_") === true;
+function withUntaggedPrompt(s, turnId, text3) {
+  const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn, text: text3 }].slice(-KEPT_PERSON_TURNS);
   return { ...s, untaggedPrompts };
+}
+function withoutScheduled(turn, texts) {
+  const found = texts.filter((text3) => turn.person?.includes(text3));
+  if (turn.person === null || found.length === 0) return turn;
+  const person = found.reduce((rest, text3) => rest.replace(text3, () => ""), turn.person).trim();
+  if (person === "") return { ...turn, isScheduled: true };
+  return {
+    ...turn,
+    person,
+    activity: found.reduce((all, text3) => addActivity(all, scheduledLine(text3)), turn.activity)
+  };
 }
 function withTypedPrompts(s, triggers) {
   const untaggedPrompts = s.untaggedPrompts.filter(({ turnId }) => !triggers.has(turnId));
   const typed = s.untaggedPrompts.filter(({ turnId }) => PERSON_TRIGGERS.has(triggers.get(turnId) ?? ""));
+  const scheduled = s.untaggedPrompts.filter(
+    ({ turnId }, at2, all) => isScheduledTrigger(triggers.get(turnId)) && all.findIndex((p) => p.turnId === turnId) === at2
+  );
   return {
     ...s,
     untaggedPrompts,
+    turn: withoutScheduled(
+      s.turn,
+      scheduled.flatMap((p) => p.text ?? [])
+    ),
     ledger: typed.reduce((ledger, { ledgerTurn }) => withPersonTurn(ledger, ledgerTurn), s.ledger)
   };
 }
@@ -7957,7 +7984,7 @@ function patchFiles(patch) {
   return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => (m[1] ?? "").trim()).filter(Boolean);
 }
 function endTurn2(s, reply, now) {
-  return endTurn(CODEX2, s, reply, isTabOpen2(s, now), { tab: screenTabOf(s.shownTab) });
+  return endTurn(CODEX2, s, reply, isTabOpen2(s, now), { tab: screenTabOf(s.shownTab), at: now });
 }
 var MAX_PROMPT_TURNS = 10;
 function noteHook(s, hook, now, turnId) {
@@ -9285,7 +9312,7 @@ function recordDialogAnswers(answers, row) {
   for (const reply of dialogAnswersOf(text3))
     answers.set(reply.callId, { ...answers.get(reply.callId), [reply.index]: reply.answer });
 }
-function turnsOf(rows, cwd, answers, isInterrupted) {
+function turnsOf({ rows, isInterrupted, isScheduled }, cwd, answers) {
   const hasMessageRows = rows.some((row) => isItem(row, "UserMessage", "AgentMessage"));
   const hasCommandRows2 = rows.some((row) => isItem(row, "CommandExecution"));
   const unran = new Set(unranCalls(rows).lines);
@@ -9297,8 +9324,12 @@ function turnsOf(rows, cwd, answers, isInterrupted) {
     turns.push(turn);
     return turn;
   };
+  let isScheduledNext = isScheduled;
   const person = (text3) => {
-    if (text3 && !text3.startsWith("<")) turns.push({ role: "person", text: text3, activity: [] });
+    if (!text3 || text3.startsWith("<")) return;
+    if (isScheduledNext) agentTurn().activity.push(scheduledLine(text3));
+    else turns.push({ role: "person", text: text3, activity: [] });
+    isScheduledNext = false;
   };
   const act = (all) => {
     const lines = all.filter((line) => !unran.has(line));
@@ -9337,10 +9368,12 @@ function rolloutTurns(lines, cwd) {
     }
     const event = turnEventOfRow(row);
     if (event?.kind === "started") {
-      groups.push({ id: event.id, isComplete: false, isInterrupted: false, rows: [] });
+      const isScheduled = isScheduledTrigger(triggerOf(row));
+      groups.push({ id: event.id, isComplete: false, isInterrupted: false, isScheduled, rows: [] });
       continue;
     }
-    if (groups.length === 0) groups.push({ id: "", isComplete: false, isInterrupted: false, rows: [] });
+    if (groups.length === 0)
+      groups.push({ id: "", isComplete: false, isInterrupted: false, isScheduled: false, rows: [] });
     const group = groups.at(-1);
     if (event?.kind === "completed") group.isComplete = true;
     else if (event?.kind === "aborted") group.isInterrupted = true;
@@ -9352,7 +9385,7 @@ function rolloutTurns(lines, cwd) {
   return groups.map((g) => ({
     id: g.id,
     isComplete: g.isComplete,
-    turns: turnsOf(g.rows, cwd, answers, g.isInterrupted)
+    turns: turnsOf(g, cwd, answers)
   }));
 }
 function turnRowsOf(lines, isWindow) {
@@ -9632,7 +9665,7 @@ async function handleHook(input, deps) {
         const isTyped = r.sentBy === null;
         if (!isTyped) return started;
         const isUntagged = !isAgentMessage(input.prompt ?? "");
-        const noted = isUntagged && input.turn_id !== void 0 ? withUntaggedPrompt(started, input.turn_id) : started;
+        const noted = isUntagged && input.turn_id !== void 0 ? withUntaggedPrompt(started, input.turn_id, input.prompt ?? "") : started;
         return messageTyped(noted, now());
       });
       await markArrived(

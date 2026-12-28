@@ -133,6 +133,9 @@ export type Exchange = {
   tasks: HostTask[]
   /** When the person last wrote before the reply ended. Missing when the host did not say. */
   heard?: HeardAt
+  /** When the turn started and when its reply ended, on a host that says. */
+  startedAt?: number
+  endedAt?: number
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }
@@ -286,6 +289,8 @@ export type Session = {
     press: Press | null
     /** The person typed the turn's last prompt, on a host that notes `lastTypedMessageAt` before a prompt is queued. */
     isTimed?: boolean
+    /** The host says a schedule sent every prompt of the turn. */
+    isScheduled?: boolean
     /**
      * Set when the turn ended with no end event, as at a quit or a crash, with the session's `turnsStarted` then.
      * `isRead` says a catch-up that began after the cut-off applied. The turn keeps its words and activity for a run
@@ -307,6 +312,8 @@ export type Session = {
      * keeps `failed` until a catch-up covers it.
      */
     hasDroppedReply: boolean
+    /** A catch-up over turns the inbox missed failed, so the next one must still read them. */
+    hasMissedTurns?: boolean
     /** Update attempts in a row whose model answer failed since the ledger was last current, retries included. */
     failedAttempts: number
     /** The last catch-up could not read the conversation. The next update tries again, and a catch-up that reads it clears this. */

@@ -68,10 +68,19 @@ export function applyExchangeUpdate(
 ): Ledger {
   const press = exchange.press
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === 'talk' ? press.id : null
-  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, last: exchange.heard })
+  const { turn, heard: last, startedAt, endedAt } = exchange
+  const checked = exchangeChecked(ledger, update, [exchange], { turn, last, startedAt })
   const closed = checked.closed.filter(c => c.id !== talkedAboutId)
 
-  return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below)
+  return askedBy(ledger, applyUpdate(ledger, { ...checked, closed }, now, turn, promptAt, below), endedAt)
+}
+
+/** `next` with the items it adds to `ledger` marked as asked `at`, when the host said when. */
+function askedBy(ledger: Ledger, next: Ledger, at: number | undefined): Ledger {
+  if (at === undefined) return next
+  const known = new Set(ledger.items.map(i => i.id))
+
+  return { ...next, items: next.items.map(i => (known.has(i.id) ? i : { ...i, askedAt: at })) }
 }
 
 /**
@@ -88,7 +97,9 @@ export function applyCatchUp(
   promptAt: number,
   below: readonly AskBelow[] = [],
 ): Ledger {
-  return applyUpdate(ledger, exchangeChecked(ledger, update, read, heard), now, ledger.turn, promptAt, below)
+  const checked = exchangeChecked(ledger, update, read, heard)
+
+  return askedBy(ledger, applyUpdate(ledger, checked, now, ledger.turn, promptAt, below), promptAt)
 }
 
 /**

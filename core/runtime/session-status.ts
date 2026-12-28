@@ -238,8 +238,10 @@ export function appliedCatchUp<S extends Session>(
   const read = (a: CatchUpAnswer) =>
     a.conversation === null ? begun.pending.map(p => p.ex) : conversationRead(a.conversation)
   // Turns the inbox missed are not counted, so only a turn that was cut off says how far the person was heard.
-  const hasMissedTurns = begun.presence.ledgerState === 'behind' && !begun.turn.cutOff
-  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun) }
+  const isBehind = begun.presence.ledgerState === 'behind' && !begun.turn.cutOff
+  const hasMissedTurns = isBehind || begun.presence.hasMissedTurns === true
+  const isWhole = answer !== null && answer.conversation !== null
+  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun), isWhole }
   const { cutOff } = s.turn
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted
 
@@ -252,6 +254,7 @@ export function appliedCatchUp<S extends Session>(
       ...s.presence,
       ledgerState: answer ? 'current' : 'failed',
       hasDroppedReply: answer ? false : s.presence.hasDroppedReply,
+      hasMissedTurns: !answer && hasMissedTurns,
       failedAttempts: answer ? 0 : s.presence.failedAttempts + 1,
       isConversationUnreadable: false,
       turnsApplied: Math.max(s.presence.turnsApplied, begun.presence.turnsStarted),

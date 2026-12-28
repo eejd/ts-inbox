@@ -230,7 +230,7 @@ async function once(agent: Agent, c: Case, n: number): Promise<Result> {
   const applied =
     c.catchUp === undefined
       ? applyExchangeUpdate(ledger, parsed, ex, NOW, NOW)
-      : applyCatchUp(ledger, parsed, conversationRead(c.catchUp), NOW, NOW)
+      : applyCatchUp(ledger, parsed, conversationRead(c.catchUp), null, NOW, NOW)
   const masked = maskedAsks(parsed, ledger, applied)
   const droppedLines = formatIssues(answer, parsed, ledger)
 
