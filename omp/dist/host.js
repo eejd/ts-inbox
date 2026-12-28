@@ -6184,14 +6184,19 @@ function isPersonsAnswer(outcome) {
 }
 function isHeardSince(item, heard) {
   const askedAt = item.reportedAt ?? item.at;
-  if (heard.at !== undefined && askedAt !== null && askedAt <= heard.at)
-    return true;
-  return item.turn < heard.turn && (item.reportedAt === undefined || heard.at === undefined);
+  const { last } = heard;
+  if (last && askedAt !== null) {
+    if (askedAt <= last.at)
+      return true;
+    if (last.isExact || item.reportedAt !== undefined)
+      return false;
+  }
+  return item.turn < heard.turn;
 }
 function exchangeChecked(ledger, update, exchanges, heard) {
   const isAnswerable = (item) => {
-    const since = exchanges.slice(-Math.max(1, heard.turn - item.turn));
-    return isHeardSince(item, heard) && !(since.length > 0 && since.every((ex) => isAgentMessage(ex.person)));
+    const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges;
+    return (!heard || isHeardSince(item, heard)) && !(since.length > 0 && since.every((ex) => isAgentMessage(ex.person)));
   };
   const closed = update.closed.filter((c) => {
     const item = ledger.items.find((i) => i.id === c.id);
@@ -10741,7 +10746,7 @@ var SENT_PRESS_KINDS = {
 function applyExchangeUpdate(ledger, update, exchange, now, promptAt, below = []) {
   const press = exchange.press;
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === "talk" ? press.id : null;
-  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, at: exchange.heardAt });
+  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, last: exchange.heard });
   const closed = checked.closed.filter((c) => c.id !== talkedAboutId);
   return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below);
 }
@@ -18424,10 +18429,12 @@ function noteCommandOutput(s, command, output) {
   const ledger = withMadePrs(noted.ledger, found.prRefs);
   return ledger === noted.ledger ? noted : { ...noted, ledger };
 }
-function heardAt(s) {
-  const { lastTypedMessageAt, turnStartedAt } = s.presence;
-  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
-  return times.length > 0 ? Math.max(...times) : undefined;
+function lastHeard(s) {
+  const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (typedAt !== null && s.turn.isTimed)
+    return { at: typedAt, isExact: true };
+  const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
+  return times.length > 0 ? { at: Math.max(...times), isExact: false } : undefined;
 }
 function endTurn(host, ended, reply, isOpen, { tab = null, queuesEmptyReply = false } = {}) {
   const s = withPrsAskedBack(ended, reply);
@@ -18452,7 +18459,7 @@ function endTurn(host, ended, reply, isOpen, { tab = null, queuesEmptyReply = fa
     press: s.turn.press,
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
-    heardAt: heardAt(s)
+    heard: lastHeard(s)
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
@@ -18896,7 +18903,8 @@ function appliedCatchUp(s, begun, answer, now, isDelegate, below = []) {
   const covered = new Set(begun.pending.map(pendingKey));
   const update = (a) => isDelegate ? withoutNewAsks(a.update) : a.update;
   const read = (a) => a.conversation === null ? begun.pending.map((p) => p.ex) : conversationRead(a.conversation);
-  const heard = { turn: begun.ledger.turn, at: heardAt(begun) };
+  const hasMissedTurns = begun.presence.ledgerState === "behind" && !begun.turn.cutOff;
+  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun) };
   const { cutOff } = s.turn;
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted;
   return linkDialogs({
@@ -25141,9 +25149,9 @@ function turnHandlers(context, sessions, releasePanel) {
       const r = notePrompt(OMP2, before, text, openPanels.has(id), delegate, isTyped);
       notes = r.notes;
       arrival = r.sentBy?.deliveryId;
-      if (r.sentBy === null)
+      if (!r.sentBy)
         typedIds.delete(id);
-      return r.state;
+      return { ...r.state, turn: { ...r.state.turn, isTimed: isTyped && !r.sentBy } };
     });
     await markArrived(ompCommandStore(dir, id, deps.now, () => reportCounts(id)), arrival);
     if (update && needsUpdate(written))
