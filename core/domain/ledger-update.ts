@@ -68,7 +68,7 @@ export function applyExchangeUpdate(
 ): Ledger {
   const press = exchange.press
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === 'talk' ? press.id : null
-  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, at: exchange.heardAt })
+  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, last: exchange.heard })
   const closed = checked.closed.filter(c => c.id !== talkedAboutId)
 
   return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below)
@@ -76,13 +76,14 @@ export function applyExchangeUpdate(
 
 /**
  * Applies a catch-up's answer, checked against `read`: the conversation it covers, as `conversationRead` gives it, or
- * the exchanges it covers when there is no conversation to read. `heard` and `promptAt` are of when the catch-up began.
+ * the exchanges it covers when there is no conversation to read. `heard` and `promptAt` are of when the catch-up began,
+ * and `heard` is null when the inbox may have missed what the person sent.
  */
 export function applyCatchUp(
   ledger: Ledger,
   update: Update,
   read: readonly Pick<Exchange, 'person' | 'reply'>[],
-  heard: Heard,
+  heard: Heard | null,
   now: number,
   promptAt: number,
   below: readonly AskBelow[] = [],

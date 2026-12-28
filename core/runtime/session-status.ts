@@ -3,7 +3,7 @@ import { isBlankLedger } from '../domain/ledger'
 import { reopenItem } from '../domain/ledger-close'
 import { answersInFlight } from '../domain/last-actions'
 import { applyCatchUp, withoutNewAsks } from '../domain/ledger-update'
-import { heardAt } from './session-turns'
+import { lastHeard } from './session-turns'
 import { conversationRead } from '../domain/conversation'
 import type { Update } from '../domain/reply-parse'
 import type { AskBelow } from '../domain/ask-match'
@@ -237,7 +237,9 @@ export function appliedCatchUp<S extends Session>(
   const update = (a: CatchUpAnswer) => (isDelegate ? withoutNewAsks(a.update) : a.update)
   const read = (a: CatchUpAnswer) =>
     a.conversation === null ? begun.pending.map(p => p.ex) : conversationRead(a.conversation)
-  const heard = { turn: begun.ledger.turn, at: heardAt(begun) }
+  // Turns the inbox missed are not counted, so only a turn that was cut off says how far the person was heard.
+  const hasMissedTurns = begun.presence.ledgerState === 'behind' && !begun.turn.cutOff
+  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun) }
   const { cutOff } = s.turn
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted
 

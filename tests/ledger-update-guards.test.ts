@@ -81,13 +81,22 @@ describe('what a model update may change on a question', () => {
   test('a question asked since the person last wrote closes with no answer, as the recommendation is not theirs', () => {
     const asked = recorded('Use one core or satellites?', ['One core', 'Satellites'], 'One core', 50)
     const close = update('CLOSED: i1 | One core')
-    const read = (turn: number, heardAt?: number) =>
-      applyExchangeUpdate(asked, close, { ...exchange('Go on', 'I would pick one core.'), turn, heardAt }, 90, 80).items
+    const read = (turn: number, at?: number, isExact = false) =>
+      applyExchangeUpdate(
+        asked,
+        close,
+        { ...exchange('Go on', 'I would pick one core.'), turn, ...(at && { heard: { at, isExact } }) },
+        90,
+        80,
+      ).items
     expect(read(1).map(i => i.id)).toEqual(['i1'])
     expect(read(1, 40).map(i => i.id)).toEqual(['i1'])
     expect(read(1, 60)).toEqual([])
     expect(read(2)).toEqual([])
     expect(read(2, 70)).toEqual([])
+    expect(read(2, 40)).toEqual([])
+    // Typed before the question, and queued until the turn after it.
+    expect(read(2, 40, true).map(i => i.id)).toEqual(['i1'])
 
     const conversation = flattenConversation([
       { role: 'person', text: 'Go on', activity: [] },
@@ -102,11 +111,26 @@ describe('what a model update may change on a question', () => {
   test('a question the agent changed since the person last wrote does not close with that message', () => {
     const asked = recorded('Is Codex signed in?', ['Yes', 'No'], null, 10)
     const changed = { ...asked, items: asked.items.map(i => ({ ...i, reportedAt: 50 })) }
-    const read = (heardAt?: number) =>
-      applyExchangeUpdate(changed, update('CLOSED: i1 | Yes'), { ...exchange('Yes', 'Thanks.'), heardAt }, 90, 80).items
+    const read = (at?: number) =>
+      applyExchangeUpdate(
+        changed,
+        update('CLOSED: i1 | Yes'),
+        { ...exchange('Yes', 'Thanks.'), ...(at && { heard: { at, isExact: false } }) },
+        90,
+        80,
+      ).items
     expect(read(40).map(i => i.id)).toEqual(['i1'])
     expect(read(60)).toEqual([])
     expect(read()).toEqual([])
+  })
+
+  test('a catch-up over turns the inbox missed still takes the answer they hold', () => {
+    const base = recorded('Which cache should the API use?', ['Redis', 'In-memory'], null)
+    const blank = emptySession()
+    const s: Session = { ...blank, ledger: base, presence: { ...blank.presence, ledgerState: 'behind' } }
+    const conversation = 'Person: which cache?\nAgent: Redis or in-memory?\nPerson: Redis\nAgent: Using Redis.'
+    const answer = { update: update('CLOSED: i1 | Redis'), conversation, askedAt: 2 }
+    expect(appliedCatchUp(s, s, answer, 2, false).ledger.items).toEqual([])
   })
 
   test('an agent message after the question does not make an earlier message of the person its answer', () => {
