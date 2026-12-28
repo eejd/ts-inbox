@@ -1710,17 +1710,14 @@ function isAgentMessage(person) {
   const typed = withoutAgentMessages(text3, false);
   return typed !== text3 && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
 }
-function personMessages(conversation) {
-  const [, ...messages2] = `${NL4}${conversation}`.split(`${NL4}Person: `);
-  return messages2.map((text3) => {
+function conversationRead(conversation) {
+  const [before = "", ...messages2] = `${NL4}${conversation}`.split(`${NL4}Person: `);
+  const exchanges = messages2.map((text3) => {
     const typed = withoutAgentMessages(text3, true);
     const agentAt = typed.indexOf(`${NL4}Agent`);
-    return agentAt === -1 ? text3 : text3.slice(0, agentAt);
+    return agentAt === -1 ? { person: text3, reply: "" } : { person: text3.slice(0, agentAt), reply: text3.slice(agentAt) };
   });
-}
-function conversationRead(conversation) {
-  const [first = null, ...rest] = personMessages(conversation);
-  return [{ person: first, reply: conversation }, ...rest.map((person) => ({ person, reply: "" }))];
+  return before.trim() === "" && exchanges.length > 0 ? exchanges : [{ person: null, reply: before }, ...exchanges];
 }
 
 // ../core/domain/ledger-update-checks.ts
@@ -1753,25 +1750,48 @@ function isPersonsAnswer(outcome) {
   return outcome.trim() !== "" && !isWorkOutcome(outcome);
 }
 function isHeardSince(item, heard) {
-  const askedAt = item.reportedAt ?? item.at;
+  const askedAt = item.reportedAt ?? item.askedAt ?? item.at;
   const { last } = heard;
+  if (last?.at === 0) return false;
   if (last && askedAt !== null) {
     if (askedAt <= last.at) return true;
     if (last.isExact || item.reportedAt !== void 0) return false;
   }
   return item.turn < heard.turn;
 }
+var COMMAND_RUN = /(?:^|\n)Agent (?:ran|started in background): [^]*?(?=\nAgent|$)/g;
+function sinceAsked(exchanges, { ask, reportedAt }) {
+  const plain = (text3) => {
+    const marked = text3.normalize("NFKC").replaceAll("\u061F", "?").toLowerCase();
+    return ` ${(marked.match(/[\p{L}\p{N}]+|\?/gu) ?? []).join(" ")} `;
+  };
+  const isAsked = ({ reply }) => plain(reply.replace(COMMAND_RUN, "")).includes(plain(ask));
+  const at2 = reportedAt === void 0 ? exchanges.findIndex(isAsked) : exchanges.findLastIndex(isAsked);
+  return exchanges.slice(at2 + 1);
+}
+function isOwnAdvice({ options, rec }, answer) {
+  if (rec === null) return false;
+  const same = options.find((option) => sameText(option, answer));
+  if (same !== void 0) return same === rec;
+  const at2 = answer.toLowerCase().indexOf(rec.toLowerCase());
+  const isPart = (char) => char !== void 0 && /[\p{L}\p{N}]/u.test(char);
+  const isNamed = at2 !== -1 && !isPart(answer[at2 - 1]) && !isPart(answer[at2 + rec.length]);
+  return isNamed || recommendedOption(options, answer) === rec;
+}
 function exchangeChecked(ledger, update, exchanges, heard) {
-  const isSaidByPerson = saidIn(
-    exchanges.filter((ex) => !isAgentMessage(ex.person)).map(({ person }) => ({ person, reply: "" }))
-  );
+  const isPersons = (ex) => ex.person !== null && !isAgentMessage(ex.person);
   const isAnswerable = (item, answer) => {
-    const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges;
-    if (since.length > 0 && since.every((ex) => isAgentMessage(ex.person))) return false;
-    if (heard && !isHeardSince(item, heard)) return false;
-    if (heard && item.turn < heard.turn) return true;
-    const isOwnAdvice = item.rec !== null && recommendedOption(item.options, answer) === item.rec;
-    return !isOwnAdvice || isSaidByPerson(answer);
+    if (heard) {
+      const since = exchanges.slice(-Math.max(1, heard.turn - item.turn));
+      if (since.length > 0 && since.every((ex) => isAgentMessage(ex.person))) return false;
+      if (!isHeardSince(item, heard)) return false;
+      const isTurnAfterChange = item.reportedAt === void 0 || item.reportedAt <= (heard.startedAt ?? 0);
+      if (!heard.isWhole && item.turn < heard.turn && isTurnAfterChange) return true;
+    }
+    const persons = (heard ? exchanges : sinceAsked(exchanges, item)).filter(isPersons);
+    if (!heard && persons.length === 0) return false;
+    const isSaidByPerson = saidIn(persons.map(({ person }) => ({ person, reply: "" })));
+    return !isOwnAdvice(item, answer) || isSaidByPerson(item.rec ?? "");
   };
   const closed = update.closed.filter((c) => {
     const item = ledger.items.find((i) => i.id === c.id);
@@ -1783,10 +1803,12 @@ function exchangeChecked(ledger, update, exchanges, heard) {
   return { ...update, closed, updated: groundedUpdates(ledger, update.updated, isSaid), unsaidRecs };
 }
 function saidIn(exchanges) {
-  const all = exchanges.map((ex) => `${ex.person ?? ""} ${ex.reply}`).join(" ");
+  const all = exchanges.map((ex) => `${ex.person ?? ""} ${ex.reply}`.normalize("NFC")).join(" ");
   const said = stemsOf(all);
   const saidWords = new Set(words2(all).map(stem));
-  return (text3) => {
+  return (raw) => {
+    const text3 = raw.normalize("NFC").trim();
+    if (words2(text3).length === 0) return all.includes(text3);
     const named = namedStems(text3);
     return named.length > 0 ? named.some((w) => said.has(w)) : words2(text3).some((w) => saidWords.has(stem(w)));
   };
@@ -7017,12 +7039,19 @@ var SENT_PRESS_KINDS = {
 function applyExchangeUpdate(ledger, update, exchange, now, promptAt, below = []) {
   const press = exchange.press;
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === "talk" ? press.id : null;
-  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, last: exchange.heard });
+  const { turn, heard: last, startedAt, endedAt } = exchange;
+  const checked = exchangeChecked(ledger, update, [exchange], { turn, last, startedAt });
   const closed = checked.closed.filter((c) => c.id !== talkedAboutId);
-  return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below);
+  return askedBy(ledger, applyUpdate(ledger, { ...checked, closed }, now, turn, promptAt, below), endedAt);
+}
+function askedBy(ledger, next, at2) {
+  if (at2 === void 0) return next;
+  const known = new Set(ledger.items.map((i) => i.id));
+  return { ...next, items: next.items.map((i) => known.has(i.id) ? i : { ...i, askedAt: at2 }) };
 }
 function applyCatchUp(ledger, update, read, heard, now, promptAt, below = []) {
-  return applyUpdate(ledger, exchangeChecked(ledger, update, read, heard), now, ledger.turn, promptAt, below);
+  const checked = exchangeChecked(ledger, update, read, heard);
+  return askedBy(ledger, applyUpdate(ledger, checked, now, ledger.turn, promptAt, below), promptAt);
 }
 function withoutNewAsks(u) {
   return { ...u, added: [], todos: [] };
@@ -7109,17 +7138,17 @@ function applyUpdate(ledger, u, now, turn, promptAt = now, below = []) {
   }
   const { kept, expired } = expireOpen(items, { turn, personTurns: ledger.personTurns }, now);
   closed.push(...expired);
-  const askedBy = /* @__PURE__ */ new Map();
+  const askedBy2 = /* @__PURE__ */ new Map();
   for (const a of u.asked) {
     const id = typeof a.item === "number" ? addedIds[a.item] : a.item;
     const asker = kept.find((i) => i.id === id);
     const finding = ledger.findings.find((f) => f.id === a.id);
-    if (asker && finding && asksAbout(asker, finding, true)) askedBy.set(a.id, asker.id);
+    if (asker && finding && asksAbout(asker, finding, true)) askedBy2.set(a.id, asker.id);
   }
   for (const i of kept.filter((i2) => created.has(i2.id)))
-    for (const f of ledger.findings) if (!askedBy.has(f.id) && asksAbout(i, f)) askedBy.set(f.id, i.id);
+    for (const f of ledger.findings) if (!askedBy2.has(f.id) && asksAbout(i, f)) askedBy2.set(f.id, i.id);
   const { findings, closedFindings } = ledger.findings.reduce((l, f) => {
-    const asker = askedBy.get(f.id);
+    const asker = askedBy2.get(f.id);
     const outcome = closing.get(f.id);
     const isRepeat = outcome !== void 0 && repeatsEarlierOutcome([...closed, ...l.closedFindings], { id: f.id, outcome });
     if (outcome !== void 0 && !isRepeat) return closeFinding(l, f.id, { outcome, how: "update" }, now);
@@ -8286,6 +8315,7 @@ function commandFindings(command, output) {
 }
 function lastHeard(s) {
   const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (s.turn.isScheduled) return { at: 0, isExact: true };
   if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true };
   const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
   return times.length > 0 ? { at: Math.max(...times), isExact: false } : void 0;
@@ -8667,8 +8697,10 @@ function appliedCatchUp(s, begun, answer, now, isDelegate, below = []) {
   const covered = new Set(begun.pending.map(pendingKey));
   const update = (a) => isDelegate ? withoutNewAsks(a.update) : a.update;
   const read = (a) => a.conversation === null ? begun.pending.map((p) => p.ex) : conversationRead(a.conversation);
-  const hasMissedTurns = begun.presence.ledgerState === "behind" && !begun.turn.cutOff;
-  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun) };
+  const isBehind = begun.presence.ledgerState === "behind" && !begun.turn.cutOff;
+  const hasMissedTurns = isBehind || begun.presence.hasMissedTurns === true;
+  const isWhole = answer !== null && answer.conversation !== null;
+  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun), isWhole };
   const { cutOff } = s.turn;
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted;
   return linkDialogs({
@@ -8680,6 +8712,7 @@ function appliedCatchUp(s, begun, answer, now, isDelegate, below = []) {
       ...s.presence,
       ledgerState: answer ? "current" : "failed",
       hasDroppedReply: answer ? false : s.presence.hasDroppedReply,
+      hasMissedTurns: !answer && hasMissedTurns,
       failedAttempts: answer ? 0 : s.presence.failedAttempts + 1,
       isConversationUnreadable: false,
       turnsApplied: Math.max(s.presence.turnsApplied, begun.presence.turnsStarted)

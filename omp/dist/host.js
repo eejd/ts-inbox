@@ -6142,17 +6142,14 @@ function isAgentMessage(person) {
   const typed = withoutAgentMessages(text, false);
   return typed !== text && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
 }
-function personMessages(conversation) {
-  const [, ...messages] = `${NL5}${conversation}`.split(`${NL5}Person: `);
-  return messages.map((text) => {
+function conversationRead(conversation) {
+  const [before = "", ...messages] = `${NL5}${conversation}`.split(`${NL5}Person: `);
+  const exchanges = messages.map((text) => {
     const typed = withoutAgentMessages(text, true);
     const agentAt = typed.indexOf(`${NL5}Agent`);
-    return agentAt === -1 ? text : text.slice(0, agentAt);
+    return agentAt === -1 ? { person: text, reply: "" } : { person: text.slice(0, agentAt), reply: text.slice(agentAt) };
   });
-}
-function conversationRead(conversation) {
-  const [first = null, ...rest] = personMessages(conversation);
-  return [{ person: first, reply: conversation }, ...rest.map((person) => ({ person, reply: "" }))];
+  return before.trim() === "" && exchanges.length > 0 ? exchanges : [{ person: null, reply: before }, ...exchanges];
 }
 
 // ../core/domain/ledger-update-checks.ts
@@ -6183,8 +6180,10 @@ function isPersonsAnswer(outcome) {
   return outcome.trim() !== "" && !isWorkOutcome(outcome);
 }
 function isHeardSince(item, heard) {
-  const askedAt = item.reportedAt ?? item.at;
+  const askedAt = item.reportedAt ?? item.askedAt ?? item.at;
   const { last } = heard;
+  if (last?.at === 0)
+    return false;
   if (last && askedAt !== null) {
     if (askedAt <= last.at)
       return true;
@@ -6193,18 +6192,45 @@ function isHeardSince(item, heard) {
   }
   return item.turn < heard.turn;
 }
+var COMMAND_RUN = /(?:^|\n)Agent (?:ran|started in background): [^]*?(?=\nAgent|$)/g;
+function sinceAsked(exchanges, { ask, reportedAt }) {
+  const plain = (text) => {
+    const marked = text.normalize("NFKC").replaceAll("\u061F", "?").toLowerCase();
+    return ` ${(marked.match(/[\p{L}\p{N}]+|\?/gu) ?? []).join(" ")} `;
+  };
+  const isAsked = ({ reply }) => plain(reply.replace(COMMAND_RUN, "")).includes(plain(ask));
+  const at = reportedAt === undefined ? exchanges.findIndex(isAsked) : exchanges.findLastIndex(isAsked);
+  return exchanges.slice(at + 1);
+}
+function isOwnAdvice({ options, rec }, answer) {
+  if (rec === null)
+    return false;
+  const same = options.find((option) => sameText(option, answer));
+  if (same !== undefined)
+    return same === rec;
+  const at = answer.toLowerCase().indexOf(rec.toLowerCase());
+  const isPart = (char) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
+  const isNamed = at !== -1 && !isPart(answer[at - 1]) && !isPart(answer[at + rec.length]);
+  return isNamed || recommendedOption(options, answer) === rec;
+}
 function exchangeChecked(ledger, update, exchanges, heard) {
-  const isSaidByPerson = saidIn(exchanges.filter((ex) => !isAgentMessage(ex.person)).map(({ person }) => ({ person, reply: "" })));
+  const isPersons = (ex) => ex.person !== null && !isAgentMessage(ex.person);
   const isAnswerable = (item, answer) => {
-    const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges;
-    if (since.length > 0 && since.every((ex) => isAgentMessage(ex.person)))
+    if (heard) {
+      const since = exchanges.slice(-Math.max(1, heard.turn - item.turn));
+      if (since.length > 0 && since.every((ex) => isAgentMessage(ex.person)))
+        return false;
+      if (!isHeardSince(item, heard))
+        return false;
+      const isTurnAfterChange = item.reportedAt === undefined || item.reportedAt <= (heard.startedAt ?? 0);
+      if (!heard.isWhole && item.turn < heard.turn && isTurnAfterChange)
+        return true;
+    }
+    const persons = (heard ? exchanges : sinceAsked(exchanges, item)).filter(isPersons);
+    if (!heard && persons.length === 0)
       return false;
-    if (heard && !isHeardSince(item, heard))
-      return false;
-    if (heard && item.turn < heard.turn)
-      return true;
-    const isOwnAdvice = item.rec !== null && recommendedOption(item.options, answer) === item.rec;
-    return !isOwnAdvice || isSaidByPerson(answer);
+    const isSaidByPerson = saidIn(persons.map(({ person }) => ({ person, reply: "" })));
+    return !isOwnAdvice(item, answer) || isSaidByPerson(item.rec ?? "");
   };
   const closed = update.closed.filter((c) => {
     const item = ledger.items.find((i) => i.id === c.id);
@@ -6217,10 +6243,13 @@ function exchangeChecked(ledger, update, exchanges, heard) {
   return { ...update, closed, updated: groundedUpdates(ledger, update.updated, isSaid), unsaidRecs };
 }
 function saidIn(exchanges) {
-  const all = exchanges.map((ex) => `${ex.person ?? ""} ${ex.reply}`).join(" ");
+  const all = exchanges.map((ex) => `${ex.person ?? ""} ${ex.reply}`.normalize("NFC")).join(" ");
   const said = stemsOf(all);
   const saidWords = new Set(words2(all).map(stem));
-  return (text) => {
+  return (raw) => {
+    const text = raw.normalize("NFC").trim();
+    if (words2(text).length === 0)
+      return all.includes(text);
     const named = namedStems(text);
     return named.length > 0 ? named.some((w) => said.has(w)) : words2(text).some((w) => saidWords.has(stem(w)));
   };
@@ -10754,12 +10783,20 @@ var SENT_PRESS_KINDS = {
 function applyExchangeUpdate(ledger, update, exchange, now, promptAt, below = []) {
   const press = exchange.press;
   const talkedAboutId = press && SENT_PRESS_KINDS[press.action] === "talk" ? press.id : null;
-  const checked = exchangeChecked(ledger, update, [exchange], { turn: exchange.turn, last: exchange.heard });
+  const { turn, heard: last, startedAt, endedAt } = exchange;
+  const checked = exchangeChecked(ledger, update, [exchange], { turn, last, startedAt });
   const closed = checked.closed.filter((c) => c.id !== talkedAboutId);
-  return applyUpdate(ledger, { ...checked, closed }, now, exchange.turn, promptAt, below);
+  return askedBy(ledger, applyUpdate(ledger, { ...checked, closed }, now, turn, promptAt, below), endedAt);
+}
+function askedBy(ledger, next, at) {
+  if (at === undefined)
+    return next;
+  const known = new Set(ledger.items.map((i) => i.id));
+  return { ...next, items: next.items.map((i) => known.has(i.id) ? i : { ...i, askedAt: at }) };
 }
 function applyCatchUp(ledger, update, read, heard, now, promptAt, below = []) {
-  return applyUpdate(ledger, exchangeChecked(ledger, update, read, heard), now, ledger.turn, promptAt, below);
+  const checked = exchangeChecked(ledger, update, read, heard);
+  return askedBy(ledger, applyUpdate(ledger, checked, now, ledger.turn, promptAt, below), promptAt);
 }
 function withoutNewAsks(u) {
   return { ...u, added: [], todos: [] };
@@ -18439,12 +18476,18 @@ function noteCommandOutput(s, command, output) {
 }
 function lastHeard(s) {
   const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (s.turn.isScheduled)
+    return { at: 0, isExact: true };
   if (typedAt !== null && s.turn.isTimed)
     return { at: typedAt, isExact: true };
   const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
   return times.length > 0 ? { at: Math.max(...times), isExact: false } : undefined;
 }
-function endTurn(host, ended, reply, isOpen, { tab = null, queuesEmptyReply = false } = {}) {
+function endTurn(host, ended, reply, isOpen, {
+  tab = null,
+  queuesEmptyReply = false,
+  at
+} = {}) {
   const s = withPrsAskedBack(ended, reply);
   const { tracked, repo } = sessionPrs(s);
   const named = replyPrRefs(reply, repo, tracked.map((t) => t.ref));
@@ -18467,7 +18510,9 @@ function endTurn(host, ended, reply, isOpen, { tab = null, queuesEmptyReply = fa
     press: s.turn.press,
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
-    heard: lastHeard(s)
+    heard: lastHeard(s),
+    startedAt: s.presence.turnStartedAt ?? undefined,
+    endedAt: at
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
@@ -18911,8 +18956,10 @@ function appliedCatchUp(s, begun, answer, now, isDelegate, below = []) {
   const covered = new Set(begun.pending.map(pendingKey));
   const update = (a) => isDelegate ? withoutNewAsks(a.update) : a.update;
   const read = (a) => a.conversation === null ? begun.pending.map((p) => p.ex) : conversationRead(a.conversation);
-  const hasMissedTurns = begun.presence.ledgerState === "behind" && !begun.turn.cutOff;
-  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun) };
+  const isBehind = begun.presence.ledgerState === "behind" && !begun.turn.cutOff;
+  const hasMissedTurns = isBehind || begun.presence.hasMissedTurns === true;
+  const isWhole = answer !== null && answer.conversation !== null;
+  const heard = hasMissedTurns ? null : { turn: begun.ledger.turn, last: lastHeard(begun), isWhole };
   const { cutOff } = s.turn;
   const isCutOffTurnRead = answer !== null && cutOff?.turnsStarted === begun.turn.cutOff?.turnsStarted;
   return linkDialogs({
@@ -18924,6 +18971,7 @@ function appliedCatchUp(s, begun, answer, now, isDelegate, below = []) {
       ...s.presence,
       ledgerState: answer ? "current" : "failed",
       hasDroppedReply: answer ? false : s.presence.hasDroppedReply,
+      hasMissedTurns: !answer && hasMissedTurns,
       failedAttempts: answer ? 0 : s.presence.failedAttempts + 1,
       isConversationUnreadable: false,
       turnsApplied: Math.max(s.presence.turnsApplied, begun.presence.turnsStarted)
@@ -24682,7 +24730,8 @@ function sessionCalls(context) {
   function endedTurn(id, s, reply, at, { hostTasks, queuesEmptyReply = false }) {
     const ended = endTurn(OMP2, { ...s, hostTasks }, reply, openPanels.has(id), {
       tab: panelScreenTab(id),
-      queuesEmptyReply
+      queuesEmptyReply,
+      at
     });
     return turnEnded(ended, at);
   }
@@ -25153,7 +25202,7 @@ function turnHandlers(context, sessions, releasePanel) {
     const delegate = await context.delegate(id).catch(() => DELEGATE_UNREAD);
     const isTyped = typedIds.has(id);
     const written = await change(id, (s) => {
-      const before = finishedReply === null ? s : turnStarted(endedTurn(id, s, finishedReply, at, { hostTasks }), at);
+      const before = finishedReply === null ? s : turnStarted(endedTurn(id, s, replyOf(finishedReply), finishedReply.at, { hostTasks }), at);
       const r = notePrompt(OMP2, before, text, openPanels.has(id), delegate, isTyped);
       notes = r.notes;
       arrival = r.sentBy?.deliveryId;
@@ -25171,7 +25220,7 @@ function turnHandlers(context, sessions, releasePanel) {
       return null;
     const finished = agentTexts;
     agentTexts = null;
-    return replyOf(finished);
+    return finished;
   }
   const replyOf = ({ texts, isFailed }) => isFailed ? "" : turnReply(texts);
   const start = async (ctx, parentFile) => {
@@ -25347,7 +25396,7 @@ function turnHandlers(context, sessions, releasePanel) {
     const texts = agentTexts?.id === id ? agentTexts.texts : [];
     const isFailed = message.stopReason === "error";
     const isFinished = isFailed || !message.content.some((b) => b.type === "toolCall");
-    agentTexts = { id, texts: [...texts, textOfBlocks(message.content)], isFinished, isFailed };
+    agentTexts = { id, texts: [...texts, textOfBlocks(message.content)], isFinished, isFailed, at: deps.now() };
   };
   const onMessageStart = async (event, ctx) => {
     const message = event.message;
@@ -25366,7 +25415,7 @@ function turnHandlers(context, sessions, releasePanel) {
         agentTexts = null;
       else if (finished && agentTexts?.id === id)
         agentTexts = { ...agentTexts, texts: agentTexts.texts.slice(finished.texts.length) };
-      const notes = await arrive(ctx, id, text, finished ? replyOf(finished) : null);
+      const notes = await arrive(ctx, id, text, finished);
       if (!isCurrent())
         return;
       noted = { id, prompt: text, notes };
@@ -25399,6 +25448,7 @@ function turnHandlers(context, sessions, releasePanel) {
     const updateHost = updateHostFor(ctx);
     const hostTasks = ompTodoFromBranch(ctx.sessionManager.getBranch());
     const cwd = ctx.cwd;
+    const endedAt = deps.now();
     const clearsAtEnd = clears.get(id) ?? 0;
     const last = lastAssistant(event.messages);
     const editor = last?.stopReason === "aborted" ? ctx : null;
@@ -25412,7 +25462,6 @@ function turnHandlers(context, sessions, releasePanel) {
       readState(dir, id).catch(() => null).then((saved) => delegatesInHerdr(saved?.ledger.overview ?? null, run, deps.herdrTarget)),
       gitPlaceIn(run, cwd)
     ]);
-    const endedAt = deps.now();
     let addsPr = false;
     let isCleared = false;
     const written = await change(id, (s) => {

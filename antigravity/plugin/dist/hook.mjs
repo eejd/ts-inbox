@@ -6685,11 +6685,16 @@ function noteCommandOutput(s, command, output) {
 }
 function lastHeard(s) {
   const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (s.turn.isScheduled) return { at: 0, isExact: true };
   if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true };
   const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
   return times.length > 0 ? { at: Math.max(...times), isExact: false } : void 0;
 }
-function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
+function endTurn(host, ended, reply, isOpen2, {
+  tab = null,
+  queuesEmptyReply = false,
+  at: at2
+} = {}) {
   const s = withPrsAskedBack(ended, reply);
   const { tracked, repo } = sessionPrs(s);
   const named = replyPrRefs(
@@ -6715,7 +6720,9 @@ function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = f
     press: s.turn.press,
     screen: screenText(host, isOpen2, tab),
     tasks: s.hostTasks,
-    heard: lastHeard(s)
+    heard: lastHeard(s),
+    startedAt: s.presence.turnStartedAt ?? void 0,
+    endedAt: at2
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
@@ -9668,7 +9675,7 @@ function applyTurnEvent(s, e, {
       const isRunning2 = stepped.presence.isTurnRunning;
       const isLateForCutOff = stepped.turn.cutOff !== void 0;
       if (isRunning2 || isLateForCutOff) {
-        const ended = endTurn(host, turnEnded(stepped, now, now), reply, isOpen2, { tab });
+        const ended = endTurn(host, turnEnded(stepped, now, now), reply, isOpen2, { tab, at: now });
         const { ledgerState } = ended.presence;
         const presence = isRunning2 ? ended.presence : { ...ended.presence, ledgerState: ledgerState === "failed" ? "failed" : "behind" };
         const next = {
