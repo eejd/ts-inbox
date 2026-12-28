@@ -159,7 +159,7 @@ export function turnHandlers(
 
   const start = async (ctx: OmpContext, parentFile?: string) => {
     if (isUnattended(ctx)) return dropTools()
-    // No turn runs as a session starts, so one saved as running was cut off by a process that ended.
+    // No turn runs as a session starts, so one saved as running was cut off.
     const id = sessionIdOf(ctx)
     const isFirstStart = !startedIds.has(id)
     context.presses.stop()
