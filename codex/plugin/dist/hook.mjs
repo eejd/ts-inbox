@@ -963,6 +963,9 @@ function reopenFinding(ledger, id) {
 var OVERTAKEN_OUTCOMES = "no longer applies|replaced|superseded|moot";
 var OVERTAKEN = new RegExp(`^(?:closed by \\w+: )?(?:${OVERTAKEN_OUTCOMES})`, "i");
 var WORK_OUTCOME = new RegExp(`^\\s*(?:done\\s*:|(?:${OVERTAKEN_OUTCOMES}|no longer relevant|dealt with)\\b)`, "i");
+function isWorkOutcome(outcome) {
+  return WORK_OUTCOME.test(outcome);
+}
 function closedState(d) {
   if (d.how === "dismissed") return "dismissed";
   if (d.how === "expired") return "lapsed";
@@ -2251,8 +2254,94 @@ function howFromOutcome(outcome) {
 }
 var CLOSED_BY_CLAUDE = "closed by Claude";
 
-// ../core/domain/ledger-prompt.ts
+// ../core/domain/ask-subject.ts
+var EMPTY_WORDS = new Set(
+  `a about above after again ahead all already also an and any anything are as at back be been before being below both
+but by can could did do does doing done each either else every everything first for from get go going had has have
+here how i if in into is it its just last later lets let me more my need next no not now of ok okay on once one ones
+only or other others our out over own rest same should so some something soon still such sure than that the their
+them then there these they this those to today too until up us want was way we were what when where whether which who why
+will with would yes yet you your
+approve proceed continue start stop wait hold skip leave keep drop cancel finish resume restart retry redo
+run merge push pull commit deploy ship publish open close post send file fix build make try test check
+review mark ready use take add remove delete update change apply land rebase install copy move create write draft
+edit set show see look pick choose decide answer reply tell say ask like prefer handle follow work
+pr prs branch thing step plan design option variant version note rule issue item task question proposal idea
+code problem stuff part green current new old latest previous mentioned proposed suggested remaining pending`.split(
+    /\s+/
+  )
+);
+
+// ../core/domain/conversation.ts
 var NL3 = "\n";
+var TRANSCRIPT_MAX = 8e4;
+var KEPT = { person: { start: 6e3, end: 0 }, agent: { start: 8e3, end: 16e3 } };
+var FENCE = "```";
+function cutMessage(text3, { start, end }) {
+  if (text3.length <= start + end) return text3;
+  const [head, tail] = [text3.slice(0, start), text3.slice(text3.length - end)];
+  const isOpen2 = (part) => part.split(FENCE).length % 2 === 0;
+  const mark = [CUT];
+  if (isOpen2(head) && !isOpen2(tail)) mark.push(FENCE);
+  if (isOpen2(tail) && !isOpen2(head)) mark.unshift(FENCE);
+  return [head, ...mark, tail].join(NL3);
+}
+function flattenConversation(turns) {
+  const lines = [];
+  for (const turn of turns) {
+    const text3 = turn.text.trim();
+    if (turn.role === "person") {
+      if (text3 && !text3.startsWith("inbox:"))
+        lines.push(`Person: ${turn.isVerbatim ? text3 : cutMessage(text3, KEPT.person)}`);
+      continue;
+    }
+    if (text3) lines.push(`Agent: ${turn.isVerbatim ? text3 : cutMessage(text3, KEPT.agent)}`);
+    for (const line of turn.activity) lines.push(`Agent ${line}`);
+  }
+  const kept = [];
+  let size = 0;
+  for (const line of lines.reverse()) {
+    size += line.length + 1;
+    if (size > TRANSCRIPT_MAX) {
+      kept.push("(earlier conversation left out)");
+      break;
+    }
+    kept.push(line);
+  }
+  return kept.reverse().join(NL3);
+}
+var CUT_END = `
+${CUT.replace(/[[\]]/g, "\\$&")}
+(?:${FENCE}
+)?(?=
+|$)`;
+var AGENT_MESSAGE = new RegExp(`<hc(?: [^>]*)?(?:>|$)[^]*?(</hc>|${CUT_END}|$)`, "g");
+var PASTE_TAG = /<\/?pasted_content\b[^>]*(>|$)/g;
+function withoutAgentMessages(text3, keepPositions) {
+  return text3.replace(AGENT_MESSAGE, (message2, end) => {
+    if (!end) return message2;
+    return keepPositions ? message2.replace(/[^\n]/g, " ") : "";
+  });
+}
+function isAgentMessage(person) {
+  const text3 = person ?? "";
+  const typed = withoutAgentMessages(text3, false);
+  return typed !== text3 && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
+}
+
+// ../core/domain/ledger-update-checks.ts
+var BARE_ANSWER_WORDS = new Set(
+  `yes yeah yep sure okay fine good great sounds agree agreed approve approved lgtm let lets ahead proceed continue
+not yet now later nope never mind skip both neither either none recommended recommendation option first second third
+last one two three done did finished completed ran please thanks thank keep leave that this them those go
+user person they said says answered chose picked wants asked confirmed`.split(/\s+/).map(stem)
+);
+function isPersonsAnswer(outcome) {
+  return outcome.trim() !== "" && !isWorkOutcome(outcome);
+}
+
+// ../core/domain/ledger-prompt.ts
+var NL4 = "\n";
 function outcomeText(d) {
   if (d.how === "dismissed") return "dismissed by the user";
   if (d.how === "expired") return `expired before the user answered${expiredReason(d.outcome)}`;
@@ -2326,11 +2415,11 @@ function answerNote(ledger, text3) {
         return [
           "inbox: if the user is accepting your recommendations, these are the open ones:",
           ...withRecs.map((i) => `- ${i.label ?? "\u2022"} \u2192 ${describe(i)}`)
-        ].join(NL3);
+        ].join(NL4);
       }
     }
   }
-  return lines.length === 0 ? null : ["inbox: if the user's numbered lines answer your open items, these are the ones by number:", ...lines].join(NL3);
+  return lines.length === 0 ? null : ["inbox: if the user's numbered lines answer your open items, these are the ones by number:", ...lines].join(NL4);
 }
 function itemLine(item) {
   return `- ${item.label ? `(${item.label}) ` : ""}${describe(item)} (close id: ${item.id})`;
@@ -2365,7 +2454,7 @@ function carryText(ledger, title, unsent = /* @__PURE__ */ new Set()) {
     out.push("Recently closed:");
     for (const d of closed) out.push(`- "${d.ask}" \u2192 ${outcomeText(d)}`);
   }
-  return out.join(NL3);
+  return out.join(NL4);
 }
 var CLOSE_ID_RULE = "A close id is only for the inbox tools. Never write one in a reply.";
 function openLines(ledger) {
@@ -2387,13 +2476,13 @@ function inboxText(host, ledger, isOpen2, delegate = null) {
     ...openLines(ledger),
     isOpen2 ? `The user has ${host.surface} open beside the conversation.` : `${surfaceAtStart(host)} is closed.`,
     ...delegate ? [delegateLine(delegate)] : []
-  ].join(NL3);
+  ].join(NL4);
 }
 function closedText(closed, readBefore = []) {
   if (closed.length === 0 && readBefore.length === 0) return null;
-  const advice = (d) => d.how === "dismissed" ? ". Do not record it again unless the user asks for it back." : d.how === "expired" ? ". Ask it again if it still matters." : "";
+  const advice = (d) => d.how === "dismissed" ? ". Do not record it again unless the user asks for it back." : d.how === "expired" ? ". Ask it again if it still matters." : d.how === "update" && d.kind === "question" && isPersonsAnswer(d.outcome) ? " (the inbox read this answer in the user's message, so check it against that message)" : "";
   const lines = (list, header) => list.length === 0 ? [] : [header, ...list.map((d) => `- "${d.ask}" \u2192 ${outcomeText(d)}${advice(d)}`)];
-  return [...lines(readBefore, "Recently closed:"), ...lines(closed, "Closed since you last read the inbox:")].join(NL3);
+  return [...lines(readBefore, "Recently closed:"), ...lines(closed, "Closed since you last read the inbox:")].join(NL4);
 }
 var TOLD_NOTHING = { inbox: null, closed: [] };
 function promptNotes(host, ledger, prompt, told, unsent = /* @__PURE__ */ new Set(), delegate = null) {
@@ -2401,9 +2490,9 @@ function promptNotes(host, ledger, prompt, told, unsent = /* @__PURE__ */ new Se
   const answer = prompt.isPress ? null : answerNote(ledger, prompt.text);
   if (answer) notes.push(answer);
   const isUnread = typeof delegate === "string";
-  const readLine = isUnread ? told.inbox?.split(NL3).find((line) => line.startsWith(DELEGATE_LINE_START)) : void 0;
+  const readLine = isUnread ? told.inbox?.split(NL4).find((line) => line.startsWith(DELEGATE_LINE_START)) : void 0;
   const listed = inboxText(host, ledger, prompt.isOpen, isUnread ? null : delegate);
-  const inbox = readLine ? `${listed}${NL3}${readLine}` : listed;
+  const inbox = readLine ? `${listed}${NL4}${readLine}` : listed;
   const toldClosed = new Set(told.closed);
   const sendable = ledger.closed.filter((d) => !unsent.has(d.id));
   const isResent = told.inbox === null && toldClosed.size > 0;
@@ -2413,7 +2502,7 @@ function promptNotes(host, ledger, prompt, told, unsent = /* @__PURE__ */ new Se
   );
   const isEmpty = ledger.items.length === 0 && ledger.findings.length === 0 && !inbox.includes(DELEGATE_LINE_START);
   if (!closed && (inbox === told.inbox || isEmpty && told.inbox === null)) return { notes, told };
-  notes.push(closed ? `${inbox}${NL3}${closed}` : inbox);
+  notes.push(closed ? `${inbox}${NL4}${closed}` : inbox);
   return { notes, told: { inbox, closed: ledger.closed.flatMap((d) => unsent.has(d.id) ? [] : [d.id]) } };
 }
 
@@ -3850,89 +3939,6 @@ function withDrawnPrData(s) {
   const views = Object.fromEntries(Object.entries(s.prViews.views).map(([ref, pr]) => [ref, drawn(pr)]));
   return { ...s, prViews: { ...s.prViews, views } };
 }
-
-// ../core/domain/ask-subject.ts
-var EMPTY_WORDS = new Set(
-  `a about above after again ahead all already also an and any anything are as at back be been before being below both
-but by can could did do does doing done each either else every everything first for from get go going had has have
-here how i if in into is it its just last later lets let me more my need next no not now of ok okay on once one ones
-only or other others our out over own rest same should so some something soon still such sure than that the their
-them then there these they this those to today too until up us want was way we were what when where whether which who why
-will with would yes yet you your
-approve proceed continue start stop wait hold skip leave keep drop cancel finish resume restart retry redo
-run merge push pull commit deploy ship publish open close post send file fix build make try test check
-review mark ready use take add remove delete update change apply land rebase install copy move create write draft
-edit set show see look pick choose decide answer reply tell say ask like prefer handle follow work
-pr prs branch thing step plan design option variant version note rule issue item task question proposal idea
-code problem stuff part green current new old latest previous mentioned proposed suggested remaining pending`.split(
-    /\s+/
-  )
-);
-
-// ../core/domain/conversation.ts
-var NL4 = "\n";
-var TRANSCRIPT_MAX = 8e4;
-var KEPT = { person: { start: 6e3, end: 0 }, agent: { start: 8e3, end: 16e3 } };
-var FENCE = "```";
-function cutMessage(text3, { start, end }) {
-  if (text3.length <= start + end) return text3;
-  const [head, tail] = [text3.slice(0, start), text3.slice(text3.length - end)];
-  const isOpen2 = (part) => part.split(FENCE).length % 2 === 0;
-  const mark = [CUT];
-  if (isOpen2(head) && !isOpen2(tail)) mark.push(FENCE);
-  if (isOpen2(tail) && !isOpen2(head)) mark.unshift(FENCE);
-  return [head, ...mark, tail].join(NL4);
-}
-function flattenConversation(turns) {
-  const lines = [];
-  for (const turn of turns) {
-    const text3 = turn.text.trim();
-    if (turn.role === "person") {
-      if (text3 && !text3.startsWith("inbox:"))
-        lines.push(`Person: ${turn.isVerbatim ? text3 : cutMessage(text3, KEPT.person)}`);
-      continue;
-    }
-    if (text3) lines.push(`Agent: ${turn.isVerbatim ? text3 : cutMessage(text3, KEPT.agent)}`);
-    for (const line of turn.activity) lines.push(`Agent ${line}`);
-  }
-  const kept = [];
-  let size = 0;
-  for (const line of lines.reverse()) {
-    size += line.length + 1;
-    if (size > TRANSCRIPT_MAX) {
-      kept.push("(earlier conversation left out)");
-      break;
-    }
-    kept.push(line);
-  }
-  return kept.reverse().join(NL4);
-}
-var CUT_END = `
-${CUT.replace(/[[\]]/g, "\\$&")}
-(?:${FENCE}
-)?(?=
-|$)`;
-var AGENT_MESSAGE = new RegExp(`<hc(?: [^>]*)?(?:>|$)[^]*?(</hc>|${CUT_END}|$)`, "g");
-var PASTE_TAG = /<\/?pasted_content\b[^>]*(>|$)/g;
-function withoutAgentMessages(text3, keepPositions) {
-  return text3.replace(AGENT_MESSAGE, (message2, end) => {
-    if (!end) return message2;
-    return keepPositions ? message2.replace(/[^\n]/g, " ") : "";
-  });
-}
-function isAgentMessage(person) {
-  const text3 = person ?? "";
-  const typed = withoutAgentMessages(text3, false);
-  return typed !== text3 && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
-}
-
-// ../core/domain/ledger-update-checks.ts
-var BARE_ANSWER_WORDS = new Set(
-  `yes yeah yep sure okay fine good great sounds agree agreed approve approved lgtm let lets ahead proceed continue
-not yet now later nope never mind skip both neither either none recommended recommendation option first second third
-last one two three done did finished completed ran please thanks thank keep leave that this them those go
-user person they said says answered chose picked wants asked confirmed`.split(/\s+/).map(stem)
-);
 
 // ../core/view/press-reducer.ts
 function isDoneNoticeDue(c, turn) {
@@ -7351,6 +7357,11 @@ function noteCommandOutput(s, command, output) {
   const ledger = withMadePrs(noted.ledger, found.prRefs);
   return ledger === noted.ledger ? noted : { ...noted, ledger };
 }
+function heardAt(s) {
+  const { lastTypedMessageAt, turnStartedAt } = s.presence;
+  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
+  return times.length > 0 ? Math.max(...times) : void 0;
+}
 function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
   const s = withPrsAskedBack(ended, reply);
   const { tracked, repo } = sessionPrs(s);
@@ -7376,7 +7387,8 @@ function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = f
     turn: s.ledger.turn,
     press: s.turn.press,
     screen: screenText(host, isOpen2, tab),
-    tasks: s.hostTasks
+    tasks: s.hostTasks,
+    heardAt: heardAt(s)
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
@@ -7475,7 +7487,7 @@ var GOAL_PARTS = {
 function goalRules(without, parts) {
   const partText = (id) => id === "milestones-are-outcomes" && parts.keepsFollowUpsOutsideDoneMilestones ? FOLLOW_UPS_OUTSIDE_MILESTONES_ARE_OUTCOMES : GOAL_PARTS[id];
   const rules = Object.keys(GOAL_PARTS).filter((id) => !without.includes(id)).map(partText);
-  return rules.map((rule) => `- ${rule}`).join(NL3);
+  return rules.map((rule) => `- ${rule}`).join(NL4);
 }
 
 // ../core/domain/status-link-rules.ts

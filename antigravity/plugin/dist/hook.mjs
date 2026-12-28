@@ -1977,6 +1977,56 @@ function howFromOutcome(outcome) {
 }
 var CLOSED_BY_CLAUDE = "closed by Claude";
 
+// ../core/domain/ask-subject.ts
+var EMPTY_WORDS = new Set(
+  `a about above after again ahead all already also an and any anything are as at back be been before being below both
+but by can could did do does doing done each either else every everything first for from get go going had has have
+here how i if in into is it its just last later lets let me more my need next no not now of ok okay on once one ones
+only or other others our out over own rest same should so some something soon still such sure than that the their
+them then there these they this those to today too until up us want was way we were what when where whether which who why
+will with would yes yet you your
+approve proceed continue start stop wait hold skip leave keep drop cancel finish resume restart retry redo
+run merge push pull commit deploy ship publish open close post send file fix build make try test check
+review mark ready use take add remove delete update change apply land rebase install copy move create write draft
+edit set show see look pick choose decide answer reply tell say ask like prefer handle follow work
+pr prs branch thing step plan design option variant version note rule issue item task question proposal idea
+code problem stuff part green current new old latest previous mentioned proposed suggested remaining pending`.split(
+    /\s+/
+  )
+);
+
+// ../core/domain/conversation.ts
+var FENCE = "```";
+var CUT_END = `
+${CUT.replace(/[[\]]/g, "\\$&")}
+(?:${FENCE}
+)?(?=
+|$)`;
+var AGENT_MESSAGE = new RegExp(`<hc(?: [^>]*)?(?:>|$)[^]*?(</hc>|${CUT_END}|$)`, "g");
+var PASTE_TAG = /<\/?pasted_content\b[^>]*(>|$)/g;
+function withoutAgentMessages(text3, keepPositions) {
+  return text3.replace(AGENT_MESSAGE, (message2, end) => {
+    if (!end) return message2;
+    return keepPositions ? message2.replace(/[^\n]/g, " ") : "";
+  });
+}
+function isAgentMessage(person) {
+  const text3 = person ?? "";
+  const typed = withoutAgentMessages(text3, false);
+  return typed !== text3 && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
+}
+
+// ../core/domain/ledger-update-checks.ts
+var BARE_ANSWER_WORDS = new Set(
+  `yes yeah yep sure okay fine good great sounds agree agreed approve approved lgtm let lets ahead proceed continue
+not yet now later nope never mind skip both neither either none recommended recommendation option first second third
+last one two three done did finished completed ran please thanks thank keep leave that this them those go
+user person they said says answered chose picked wants asked confirmed`.split(/\s+/).map(stem)
+);
+function isPersonsAnswer(outcome) {
+  return outcome.trim() !== "" && !isWorkOutcome(outcome);
+}
+
 // ../core/domain/ledger-prompt.ts
 var NL3 = "\n";
 function outcomeText(d) {
@@ -2117,7 +2167,7 @@ function inboxText(host, ledger, isOpen2, delegate = null) {
 }
 function closedText(closed, readBefore = []) {
   if (closed.length === 0 && readBefore.length === 0) return null;
-  const advice = (d) => d.how === "dismissed" ? ". Do not record it again unless the user asks for it back." : d.how === "expired" ? ". Ask it again if it still matters." : "";
+  const advice = (d) => d.how === "dismissed" ? ". Do not record it again unless the user asks for it back." : d.how === "expired" ? ". Ask it again if it still matters." : d.how === "update" && d.kind === "question" && isPersonsAnswer(d.outcome) ? " (the inbox read this answer in the user's message, so check it against that message)" : "";
   const lines = (list, header) => list.length === 0 ? [] : [header, ...list.map((d) => `- "${d.ask}" \u2192 ${outcomeText(d)}${advice(d)}`)];
   return [...lines(readBefore, "Recently closed:"), ...lines(closed, "Closed since you last read the inbox:")].join(NL3);
 }
@@ -3993,56 +4043,6 @@ function settledCollapses(s) {
     return [[id, waiting.length > 0 ? { ...settled, waiting } : settled]];
   });
   return isChanged ? { ...s, collapsed: Object.fromEntries(kept) } : s;
-}
-
-// ../core/domain/ask-subject.ts
-var EMPTY_WORDS = new Set(
-  `a about above after again ahead all already also an and any anything are as at back be been before being below both
-but by can could did do does doing done each either else every everything first for from get go going had has have
-here how i if in into is it its just last later lets let me more my need next no not now of ok okay on once one ones
-only or other others our out over own rest same should so some something soon still such sure than that the their
-them then there these they this those to today too until up us want was way we were what when where whether which who why
-will with would yes yet you your
-approve proceed continue start stop wait hold skip leave keep drop cancel finish resume restart retry redo
-run merge push pull commit deploy ship publish open close post send file fix build make try test check
-review mark ready use take add remove delete update change apply land rebase install copy move create write draft
-edit set show see look pick choose decide answer reply tell say ask like prefer handle follow work
-pr prs branch thing step plan design option variant version note rule issue item task question proposal idea
-code problem stuff part green current new old latest previous mentioned proposed suggested remaining pending`.split(
-    /\s+/
-  )
-);
-
-// ../core/domain/conversation.ts
-var FENCE = "```";
-var CUT_END = `
-${CUT.replace(/[[\]]/g, "\\$&")}
-(?:${FENCE}
-)?(?=
-|$)`;
-var AGENT_MESSAGE = new RegExp(`<hc(?: [^>]*)?(?:>|$)[^]*?(</hc>|${CUT_END}|$)`, "g");
-var PASTE_TAG = /<\/?pasted_content\b[^>]*(>|$)/g;
-function withoutAgentMessages(text3, keepPositions) {
-  return text3.replace(AGENT_MESSAGE, (message2, end) => {
-    if (!end) return message2;
-    return keepPositions ? message2.replace(/[^\n]/g, " ") : "";
-  });
-}
-function isAgentMessage(person) {
-  const text3 = person ?? "";
-  const typed = withoutAgentMessages(text3, false);
-  return typed !== text3 && typed.replace(PASTE_TAG, (tag, end) => end ? "" : tag).trim() === "";
-}
-
-// ../core/domain/ledger-update-checks.ts
-var BARE_ANSWER_WORDS = new Set(
-  `yes yeah yep sure okay fine good great sounds agree agreed approve approved lgtm let lets ahead proceed continue
-not yet now later nope never mind skip both neither either none recommended recommendation option first second third
-last one two three done did finished completed ran please thanks thank keep leave that this them those go
-user person they said says answered chose picked wants asked confirmed`.split(/\s+/).map(stem)
-);
-function isPersonsAnswer(outcome) {
-  return outcome.trim() !== "" && !isWorkOutcome(outcome);
 }
 
 // ../core/view/press-reducer.ts
@@ -6452,6 +6452,273 @@ function pruned(s, now = Date.now(), viewers = {}) {
 // ../core/runtime/host-prs.ts
 var PRS_HIDDEN_REFRESH_MS = 10 * 6e4;
 
+// ../core/domain/model-text.ts
+function guidanceText(host) {
+  return `# Inbox
+${host.intro}
+
+When a choice can be inferred from the work or is easy to undo, make it and say what you chose. When you ask the user to decide something, say which option you recommend and why, in one clause ("I'd go with B: it keeps the old API"). If you cannot recommend one, say what would decide it.
+
+Before you hand the user a step, take it yourself when your tools reach it, such as running a command or checking a page. When a step needs the user's OK, such as merging, releasing or messaging someone, ask for it as a question and take the step when they say yes. Record a task only for a step your tools cannot reach, and say in your reply why you cannot take it.
+
+When you ask the user to do something, such as review a page, sign in or run a command, give them what they need in the same reply: the link, file path or command, what to do there, and how the result gets back to you. If the result would stay where you cannot read it, such as in their browser, give them a way to send it to you. When you ask to run a job, say what runs, where, and its cost in money or time.
+
+Ask in your reply as a direct question, and record the same ask in that turn with ${host.recordTool}, so it stays in the inbox after the conversation moves on. Record a decision, an approval or information you need as a question, with its likely answers as options and the one you recommend. Record an act you hold until the user says so the same way.${host.askRules === null ? "" : ` ${host.askRules}`} Ask a question you can offer no answers to in your reply only. Record a step only the user can take as a task, with steps. A check whose outcome you need, such as whether a fix works in the running app, is a task too, with the outcomes as options.
+
+A finding is something you noticed that deserves the user's attention but is outside the current task: a bug, a risk, missing tests, tech debt, or a chance to improve something. Record it with ${host.recordTool} as a finding, then go on with the task; fixing it waits until the user asks. Record one too when you work around a problem instead of fixing it, such as copying files by hand because a tool does not reach them, and when part of your change cannot be checked from where you are. State those in your reply as well. Name any other finding in one sentence of 20 words or fewer.
+
+These are not findings. Handle them in the task and your reply instead:
+- A problem in your own change or inside the task: fix it.
+- A check you could run yourself: run it, or say in your reply that you have not.
+- Progress, status, or an approach you tried and dropped: say it.
+- Something only the user can do or decide, such as an approval, a sign-in or a choice: ask it, and record it as a question or task.
+
+The latest "inbox:" text beside the user's prompt is the current state. It lists every open item and finding with its id, such as (close id: i35), and anything it does not list is closed. Check it before telling the user that something is open or waits on them. The user never sees the ids, so never write one to them: name an item or finding by what it says, as "the deploy task" or "the migration finding".
+
+Close with ${host.closeTool}:
+- When the user's message answers an open item, close it first, before other work, with their answer, and say in your reply what you took their answer to be.
+- When an item is done or no longer applies, close it with a short reason, without waiting to be asked. Close a finding only when a change fixed it or the user asks you to close it, not when they put it off.
+The answer to a question is the user's to give. Close a question with their answer, or once it no longer applies, and never with an answer of your own.`;
+}
+var CLAUDE_CODE2 = {
+  agent: AGENT_NAMES["claude-code"],
+  surface: "the /inbox pane",
+  band: "a band above their prompt",
+  findingsIn: "the Finds tab of the /inbox pane",
+  prsIn: "the PRs tab of the /inbox pane",
+  recordTool: "mcp__inbox__record",
+  closeTool: "mcp__inbox__close",
+  splitsPlanIntoSubjects: false,
+  keepsFollowUpsOutsideDoneMilestones: false,
+  keepsHeldResultsOpen: false,
+  askRules: null,
+  intro: "The inbox plugin shows the user what waits on them: your open questions and the tasks only they can do, in the /inbox pane, and your findings, in the pane's Finds tab. A band above their prompt counts these, and their PRs that wait on them."
+};
+
+// ../core/view/pr-asked-back.ts
+var MARK_START = prMarkId("");
+function dismissedPrs({ lastActions }) {
+  return Object.keys(lastActions).flatMap((id) => {
+    const ref = id.startsWith(MARK_START) ? id.slice(MARK_START.length) : null;
+    const mark = ref === null ? null : dismissal(lastActions, ref);
+    return ref !== null && mark !== null && prCloseOf(mark).how === "dismissed" ? [ref] : [];
+  });
+}
+function namedAmong(s, refs, text3) {
+  if (refs.length === 0) return [];
+  const { tracked, repo } = sessionPrs(s);
+  const known = [.../* @__PURE__ */ new Set([...tracked.map((t) => t.ref), ...refs])];
+  const named = new Set(namedPrs(proseOf(text3), known, repo).map((ref) => ref.toLowerCase()));
+  return refs.filter((ref) => named.has(ref.toLowerCase()));
+}
+function withDismissedPrsNamed(s, message2) {
+  const marks = namedAmong(s, dismissedPrs(s), message2).flatMap((ref) => {
+    const mark = dismissal(s.lastActions, ref);
+    if (!mark) return [];
+    const namedTurns = [...mark.namedTurns ?? [], s.ledger.turn].slice(-KEPT_PERSON_TURNS);
+    return [[prMarkId(ref), { ...mark, namedTurns }]];
+  });
+  return marks.length === 0 ? s : { ...s, lastActions: { ...s.lastActions, ...Object.fromEntries(marks) } };
+}
+function withPrsAskedBack(s, reply) {
+  const asked = dismissedPrs(s).filter(
+    (ref) => dismissal(s.lastActions, ref)?.namedTurns?.some((turn) => s.ledger.personTurns.includes(turn))
+  );
+  const back = namedAmong(s, asked, reply);
+  if (back.length === 0) return s;
+  const marks = new Set(back.map(prMarkId));
+  return {
+    ...s,
+    ledger: back.reduce((ledger, ref) => withUndismissed(ledger, ref, true), s.ledger),
+    lastActions: Object.fromEntries(Object.entries(s.lastActions).filter(([id]) => !marks.has(id)))
+  };
+}
+
+// ../core/runtime/session-turns.ts
+function startContext(host, s, source) {
+  const carried = carryText(s.ledger, START_TITLE, unsentAnswers(s.ledger.closed, s.lastActions));
+  const parts = [source === "resume" ? null : guidanceText(host), carried].filter((x) => x !== null);
+  return parts.length > 0 ? parts.join("\n\n") : null;
+}
+function compacted(s) {
+  return { ...s, told: { ...s.told, inbox: null } };
+}
+function notePrompt(host, s, text3, isOpen2, delegate, isFromPerson = true) {
+  const matched = matchSent(s, text3);
+  const r = recordPrompt(host, startTurn(matched.state), text3, isOpen2, matched.sentBy, "prompt", delegate, isFromPerson);
+  return { ...r, sentBy: matched.sentBy };
+}
+function matchSent(s, text3) {
+  const sameText = (a) => a.trim() === text3.trim();
+  const matchingAt = s.sent.findIndex((x) => sameText(x.text));
+  if (s.sent[matchingAt]?.phase === "uncertain") return uncertainArrival(s, matchingAt, sameText);
+  const matching = matchingAt >= 0 ? s.sent[matchingAt] : void 0;
+  const isMatchable = matching !== void 0 && (matching.phase === void 0 || matching.phase === "accepted" || matching.phase === "attempting" && matching.deliveryId !== null);
+  const sentAt = isMatchable ? matchingAt : -1;
+  const sent = sentAt >= 0 ? s.sent[sentAt] : void 0;
+  const eligible = sent?.deliveryId === null ? Object.fromEntries(
+    Object.entries(s.lastActions).filter(
+      ([_id, last]) => (last.delivery?.state === "queued" || last.delivery?.state === "unconfirmed") && last.delivery.id === void 0
+    )
+  ) : s.lastActions;
+  const arrived = sent && sent.row !== null ? {
+    ...s.lastActions,
+    ...sent.deliveryId === null ? withUnconfirmed(eligible, sent.text) : withArrival(eligible, sent.text, sent.pressedAt ?? void 0, sent.deliveryId)
+  } : s.lastActions;
+  const lastActions = s.sent.slice(matchingAt + 1).reduce(
+    (actions, later) => sameText(later.text) && later.row !== null ? withUnconfirmed(actions, later.text, later.pressedAt ?? void 0, later.deliveryId) : actions,
+    arrived
+  );
+  return {
+    state: {
+      ...s,
+      lastActions,
+      sent: sent ? s.sent.filter((_x, i) => i !== sentAt) : s.sent
+    },
+    sentBy: sent ? { press: sent.press, deliveryId: sent.deliveryId } : null
+  };
+}
+function uncertainArrival(s, firstAt, sameText) {
+  const nextAt = s.sent.findIndex((x, i) => i > firstAt && sameText(x.text));
+  const lastActions = s.sent.slice(firstAt + 1).reduce(
+    (actions, later) => sameText(later.text) && later.row !== null ? withUnconfirmed(actions, later.text, later.pressedAt ?? void 0, later.deliveryId) : actions,
+    s.lastActions
+  );
+  return { state: { ...s, lastActions, sent: s.sent.filter((_x, i) => i !== firstAt && i !== nextAt) }, sentBy: null };
+}
+function turnStarted(s, at2) {
+  const startedAt = s.presence.isTurnRunning ? s.presence.turnStartedAt ?? at2 : at2;
+  const turn = s.turn.cutOff ? (({ cutOff: _cutOff, ...kept }) => kept)(s.turn) : s.turn;
+  return { ...s, turn, presence: { ...s.presence, isTurnRunning: true, turnStartedAt: startedAt } };
+}
+function turnEnded(s, at2, clock) {
+  const lastReplyAt = at2 ?? s.presence.lastReplyAt;
+  const endedAt = at2 ?? clock;
+  return {
+    ...s,
+    lastActions: endedAt === void 0 ? s.lastActions : repliedAtTurnEnd(s.lastActions, s.presence, endedAt),
+    presence: { ...s.presence, isTurnRunning: false, turnStartedAt: null, lastReplyAt }
+  };
+}
+function messageTyped(s, at2) {
+  return { ...s, presence: { ...s.presence, lastTypedMessageAt: at2 } };
+}
+function cutOffTurn(s, now) {
+  if (!s.presence.isTurnRunning) return s;
+  const ended = turnEnded(s, null, now);
+  return { ...ended, turn: { ...ended.turn, cutOff: { turnsStarted: s.presence.turnsStarted, isRead: false } } };
+}
+function withoutCutOffTurn(s) {
+  const { cutOff: cutOff2 } = s.turn;
+  if (!cutOff2) return s;
+  const { ledgerState } = s.presence;
+  const isBehind = ledgerState === "current" && !cutOff2.isRead;
+  return { ...s, turn: NO_TURN, presence: { ...s.presence, ledgerState: isBehind ? "behind" : ledgerState } };
+}
+function placed(s, folder, git) {
+  const place = {
+    folder: s.place?.folder || folder,
+    branch: git.branch === "HEAD" ? null : git.branch,
+    repo: git.repo === void 0 ? s.place?.repo ?? null : git.repo
+  };
+  const isSame = s.place?.folder === place.folder && s.place.branch === place.branch && s.place.repo === place.repo;
+  return isSame ? s : { ...s, place };
+}
+function startTurn(s) {
+  const turn = s.turn.cutOff?.isRead ? { ...NO_TURN, trigger: s.turn.trigger } : s.turn;
+  return { ...s, turn, presence: { ...s.presence, turnsStarted: s.presence.turnsStarted + 1 }, stop: null };
+}
+function recordPrompt(host, current, text3, isOpen2, sentBy, personSource, delegate, isFromPerson = true) {
+  const s = withoutCutOffTurn(current);
+  const isOwnWords = sentBy === null && !isAgentMessage(text3);
+  const isPersonTurn = sentBy !== null || isFromPerson && isOwnWords;
+  const counted = { ...s.ledger, turn: s.ledger.turn + 1 };
+  const ledger = isPersonTurn ? withPersonTurn(counted) : counted;
+  const r = promptNotes(
+    host,
+    ledger,
+    { text: text3, isPress: sentBy !== null, isOpen: isOpen2 },
+    s.told,
+    unsentAnswers(s.ledger.closed, s.lastActions),
+    delegate
+  );
+  const promptPerson = s.turn.person === null ? text3 : `${s.turn.person}
+
+${text3}`;
+  const person = personSource === "command" ? s.turn.person : promptPerson;
+  const state = {
+    ...s,
+    ledger,
+    told: r.told,
+    turn: { ...s.turn, person, trigger: null, press: sentBy?.press ?? s.turn.press }
+  };
+  return { state: isOwnWords ? withDismissedPrsNamed(state, text3) : state, notes: r.notes };
+}
+function noteActivity(s, line) {
+  const activity = addActivity(s.turn.activity, line);
+  if (activity === s.turn.activity) return s;
+  return { ...s, turn: { ...s.turn, activity } };
+}
+var LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|[\w.-]+\.localhost)(?::\d+)?[^\s"'`)\]]*/g;
+var PR_CREATE = /\b(?:gh\s+pr|glab\s+mr)\s+create\b/;
+function commandFindings(command, output) {
+  return {
+    lines: [...new Set(output.match(LOCAL_URL) ?? [])].map((url) => `URL in output: ${url}`),
+    prRefs: PR_CREATE.test(command) ? prRefs(output) : []
+  };
+}
+function withNewPrRefs(ledger, refs) {
+  const fresh = refs.filter((ref) => !ledger.prs.includes(ref));
+  return fresh.length === 0 ? ledger : { ...ledger, prs: linkedPrs(ledger.prs, fresh) };
+}
+function withMadePrs(ledger, refs) {
+  const made = ledger.madePrs ?? [];
+  const fresh = refs.filter((ref) => !made.includes(ref));
+  const linked = withNewPrRefs(ledger, refs);
+  return fresh.length === 0 ? linked : { ...linked, madePrs: [...made, ...fresh] };
+}
+function noteCommandOutput(s, command, output) {
+  const found = commandFindings(command, output);
+  const noted = found.lines.reduce((x, line) => noteActivity(x, line), s);
+  const ledger = withMadePrs(noted.ledger, found.prRefs);
+  return ledger === noted.ledger ? noted : { ...noted, ledger };
+}
+function heardAt(s) {
+  const { lastTypedMessageAt, turnStartedAt } = s.presence;
+  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
+  return times.length > 0 ? Math.max(...times) : void 0;
+}
+function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
+  const s = withPrsAskedBack(ended, reply);
+  const { tracked, repo } = sessionPrs(s);
+  const named = replyPrRefs(
+    reply,
+    repo,
+    tracked.map((t) => t.ref)
+  );
+  const isKept = (ref) => !isDismissed(s.lastActions, ref);
+  const links = named.links.filter(isKept);
+  const linked = links.length > 0 ? { ...s.ledger, prs: linkedPrs(s.ledger.prs, links) } : s.ledger;
+  const base = {
+    ...s,
+    ledger: withNewPrRefs(linked, named.bare.filter(isKept)),
+    turn: NO_TURN
+  };
+  if (reply.trim() === "" && !queuesEmptyReply) return base;
+  const ex = {
+    person: s.turn.person,
+    trigger: s.turn.person === null ? s.turn.trigger ?? "unknown" : null,
+    activity: s.turn.activity,
+    reply,
+    turn: s.ledger.turn,
+    press: s.turn.press,
+    screen: screenText(host, isOpen2, tab),
+    tasks: s.hostTasks,
+    heardAt: heardAt(s)
+  };
+  return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
+}
+
 // ../core/runtime/session-status.ts
 var STATUS_REFRESH_MS = 10 * 6e4;
 function claimedStatusRefresh(s, now) {
@@ -7109,267 +7376,6 @@ async function recordMatches(place, input, now) {
   } catch {
     return [];
   }
-}
-
-// ../core/domain/model-text.ts
-function guidanceText(host) {
-  return `# Inbox
-${host.intro}
-
-When a choice can be inferred from the work or is easy to undo, make it and say what you chose. When you ask the user to decide something, say which option you recommend and why, in one clause ("I'd go with B: it keeps the old API"). If you cannot recommend one, say what would decide it.
-
-Before you hand the user a step, take it yourself when your tools reach it, such as running a command or checking a page. When a step needs the user's OK, such as merging, releasing or messaging someone, ask for it as a question and take the step when they say yes. Record a task only for a step your tools cannot reach, and say in your reply why you cannot take it.
-
-When you ask the user to do something, such as review a page, sign in or run a command, give them what they need in the same reply: the link, file path or command, what to do there, and how the result gets back to you. If the result would stay where you cannot read it, such as in their browser, give them a way to send it to you. When you ask to run a job, say what runs, where, and its cost in money or time.
-
-Ask in your reply as a direct question, and record the same ask in that turn with ${host.recordTool}, so it stays in the inbox after the conversation moves on. Record a decision, an approval or information you need as a question, with its likely answers as options and the one you recommend. Record an act you hold until the user says so the same way.${host.askRules === null ? "" : ` ${host.askRules}`} Ask a question you can offer no answers to in your reply only. Record a step only the user can take as a task, with steps. A check whose outcome you need, such as whether a fix works in the running app, is a task too, with the outcomes as options.
-
-A finding is something you noticed that deserves the user's attention but is outside the current task: a bug, a risk, missing tests, tech debt, or a chance to improve something. Record it with ${host.recordTool} as a finding, then go on with the task; fixing it waits until the user asks. Record one too when you work around a problem instead of fixing it, such as copying files by hand because a tool does not reach them, and when part of your change cannot be checked from where you are. State those in your reply as well. Name any other finding in one sentence of 20 words or fewer.
-
-These are not findings. Handle them in the task and your reply instead:
-- A problem in your own change or inside the task: fix it.
-- A check you could run yourself: run it, or say in your reply that you have not.
-- Progress, status, or an approach you tried and dropped: say it.
-- Something only the user can do or decide, such as an approval, a sign-in or a choice: ask it, and record it as a question or task.
-
-The latest "inbox:" text beside the user's prompt is the current state. It lists every open item and finding with its id, such as (close id: i35), and anything it does not list is closed. Check it before telling the user that something is open or waits on them. The user never sees the ids, so never write one to them: name an item or finding by what it says, as "the deploy task" or "the migration finding".
-
-Close with ${host.closeTool}:
-- When the user's message answers an open item, close it first, before other work, with their answer, and say in your reply what you took their answer to be.
-- When an item is done or no longer applies, close it with a short reason, without waiting to be asked. Close a finding only when a change fixed it or the user asks you to close it, not when they put it off.
-The answer to a question is the user's to give. Close a question with their answer, or once it no longer applies, and never with an answer of your own.`;
-}
-var CLAUDE_CODE2 = {
-  agent: AGENT_NAMES["claude-code"],
-  surface: "the /inbox pane",
-  band: "a band above their prompt",
-  findingsIn: "the Finds tab of the /inbox pane",
-  prsIn: "the PRs tab of the /inbox pane",
-  recordTool: "mcp__inbox__record",
-  closeTool: "mcp__inbox__close",
-  splitsPlanIntoSubjects: false,
-  keepsFollowUpsOutsideDoneMilestones: false,
-  keepsHeldResultsOpen: false,
-  askRules: null,
-  intro: "The inbox plugin shows the user what waits on them: your open questions and the tasks only they can do, in the /inbox pane, and your findings, in the pane's Finds tab. A band above their prompt counts these, and their PRs that wait on them."
-};
-
-// ../core/view/pr-asked-back.ts
-var MARK_START = prMarkId("");
-function dismissedPrs({ lastActions }) {
-  return Object.keys(lastActions).flatMap((id) => {
-    const ref = id.startsWith(MARK_START) ? id.slice(MARK_START.length) : null;
-    const mark = ref === null ? null : dismissal(lastActions, ref);
-    return ref !== null && mark !== null && prCloseOf(mark).how === "dismissed" ? [ref] : [];
-  });
-}
-function namedAmong(s, refs, text3) {
-  if (refs.length === 0) return [];
-  const { tracked, repo } = sessionPrs(s);
-  const known = [.../* @__PURE__ */ new Set([...tracked.map((t) => t.ref), ...refs])];
-  const named = new Set(namedPrs(proseOf(text3), known, repo).map((ref) => ref.toLowerCase()));
-  return refs.filter((ref) => named.has(ref.toLowerCase()));
-}
-function withDismissedPrsNamed(s, message2) {
-  const marks = namedAmong(s, dismissedPrs(s), message2).flatMap((ref) => {
-    const mark = dismissal(s.lastActions, ref);
-    if (!mark) return [];
-    const namedTurns = [...mark.namedTurns ?? [], s.ledger.turn].slice(-KEPT_PERSON_TURNS);
-    return [[prMarkId(ref), { ...mark, namedTurns }]];
-  });
-  return marks.length === 0 ? s : { ...s, lastActions: { ...s.lastActions, ...Object.fromEntries(marks) } };
-}
-function withPrsAskedBack(s, reply) {
-  const asked = dismissedPrs(s).filter(
-    (ref) => dismissal(s.lastActions, ref)?.namedTurns?.some((turn) => s.ledger.personTurns.includes(turn))
-  );
-  const back = namedAmong(s, asked, reply);
-  if (back.length === 0) return s;
-  const marks = new Set(back.map(prMarkId));
-  return {
-    ...s,
-    ledger: back.reduce((ledger, ref) => withUndismissed(ledger, ref, true), s.ledger),
-    lastActions: Object.fromEntries(Object.entries(s.lastActions).filter(([id]) => !marks.has(id)))
-  };
-}
-
-// ../core/runtime/session-turns.ts
-function startContext(host, s, source) {
-  const carried = carryText(s.ledger, START_TITLE, unsentAnswers(s.ledger.closed, s.lastActions));
-  const parts = [source === "resume" ? null : guidanceText(host), carried].filter((x) => x !== null);
-  return parts.length > 0 ? parts.join("\n\n") : null;
-}
-function compacted(s) {
-  return { ...s, told: { ...s.told, inbox: null } };
-}
-function notePrompt(host, s, text3, isOpen2, delegate, isFromPerson = true) {
-  const matched = matchSent(s, text3);
-  const r = recordPrompt(host, startTurn(matched.state), text3, isOpen2, matched.sentBy, "prompt", delegate, isFromPerson);
-  return { ...r, sentBy: matched.sentBy };
-}
-function matchSent(s, text3) {
-  const sameText = (a) => a.trim() === text3.trim();
-  const matchingAt = s.sent.findIndex((x) => sameText(x.text));
-  if (s.sent[matchingAt]?.phase === "uncertain") return uncertainArrival(s, matchingAt, sameText);
-  const matching = matchingAt >= 0 ? s.sent[matchingAt] : void 0;
-  const isMatchable = matching !== void 0 && (matching.phase === void 0 || matching.phase === "accepted" || matching.phase === "attempting" && matching.deliveryId !== null);
-  const sentAt = isMatchable ? matchingAt : -1;
-  const sent = sentAt >= 0 ? s.sent[sentAt] : void 0;
-  const eligible = sent?.deliveryId === null ? Object.fromEntries(
-    Object.entries(s.lastActions).filter(
-      ([_id, last]) => (last.delivery?.state === "queued" || last.delivery?.state === "unconfirmed") && last.delivery.id === void 0
-    )
-  ) : s.lastActions;
-  const arrived = sent && sent.row !== null ? {
-    ...s.lastActions,
-    ...sent.deliveryId === null ? withUnconfirmed(eligible, sent.text) : withArrival(eligible, sent.text, sent.pressedAt ?? void 0, sent.deliveryId)
-  } : s.lastActions;
-  const lastActions = s.sent.slice(matchingAt + 1).reduce(
-    (actions, later) => sameText(later.text) && later.row !== null ? withUnconfirmed(actions, later.text, later.pressedAt ?? void 0, later.deliveryId) : actions,
-    arrived
-  );
-  return {
-    state: {
-      ...s,
-      lastActions,
-      sent: sent ? s.sent.filter((_x, i) => i !== sentAt) : s.sent
-    },
-    sentBy: sent ? { press: sent.press, deliveryId: sent.deliveryId } : null
-  };
-}
-function uncertainArrival(s, firstAt, sameText) {
-  const nextAt = s.sent.findIndex((x, i) => i > firstAt && sameText(x.text));
-  const lastActions = s.sent.slice(firstAt + 1).reduce(
-    (actions, later) => sameText(later.text) && later.row !== null ? withUnconfirmed(actions, later.text, later.pressedAt ?? void 0, later.deliveryId) : actions,
-    s.lastActions
-  );
-  return { state: { ...s, lastActions, sent: s.sent.filter((_x, i) => i !== firstAt && i !== nextAt) }, sentBy: null };
-}
-function turnStarted(s, at2) {
-  const startedAt = s.presence.isTurnRunning ? s.presence.turnStartedAt ?? at2 : at2;
-  const turn = s.turn.cutOff ? (({ cutOff: _cutOff, ...kept }) => kept)(s.turn) : s.turn;
-  return { ...s, turn, presence: { ...s.presence, isTurnRunning: true, turnStartedAt: startedAt } };
-}
-function turnEnded(s, at2, clock) {
-  const lastReplyAt = at2 ?? s.presence.lastReplyAt;
-  const endedAt = at2 ?? clock;
-  return {
-    ...s,
-    lastActions: endedAt === void 0 ? s.lastActions : repliedAtTurnEnd(s.lastActions, s.presence, endedAt),
-    presence: { ...s.presence, isTurnRunning: false, turnStartedAt: null, lastReplyAt }
-  };
-}
-function messageTyped(s, at2) {
-  return { ...s, presence: { ...s.presence, lastTypedMessageAt: at2 } };
-}
-function cutOffTurn(s, now) {
-  if (!s.presence.isTurnRunning) return s;
-  const ended = turnEnded(s, null, now);
-  return { ...ended, turn: { ...ended.turn, cutOff: { turnsStarted: s.presence.turnsStarted, isRead: false } } };
-}
-function withoutCutOffTurn(s) {
-  const { cutOff: cutOff2 } = s.turn;
-  if (!cutOff2) return s;
-  const { ledgerState } = s.presence;
-  const isBehind = ledgerState === "current" && !cutOff2.isRead;
-  return { ...s, turn: NO_TURN, presence: { ...s.presence, ledgerState: isBehind ? "behind" : ledgerState } };
-}
-function placed(s, folder, git) {
-  const place = {
-    folder: s.place?.folder || folder,
-    branch: git.branch === "HEAD" ? null : git.branch,
-    repo: git.repo === void 0 ? s.place?.repo ?? null : git.repo
-  };
-  const isSame = s.place?.folder === place.folder && s.place.branch === place.branch && s.place.repo === place.repo;
-  return isSame ? s : { ...s, place };
-}
-function startTurn(s) {
-  const turn = s.turn.cutOff?.isRead ? { ...NO_TURN, trigger: s.turn.trigger } : s.turn;
-  return { ...s, turn, presence: { ...s.presence, turnsStarted: s.presence.turnsStarted + 1 }, stop: null };
-}
-function recordPrompt(host, current, text3, isOpen2, sentBy, personSource, delegate, isFromPerson = true) {
-  const s = withoutCutOffTurn(current);
-  const isOwnWords = sentBy === null && !isAgentMessage(text3);
-  const isPersonTurn = sentBy !== null || isFromPerson && isOwnWords;
-  const counted = { ...s.ledger, turn: s.ledger.turn + 1 };
-  const ledger = isPersonTurn ? withPersonTurn(counted) : counted;
-  const r = promptNotes(
-    host,
-    ledger,
-    { text: text3, isPress: sentBy !== null, isOpen: isOpen2 },
-    s.told,
-    unsentAnswers(s.ledger.closed, s.lastActions),
-    delegate
-  );
-  const promptPerson = s.turn.person === null ? text3 : `${s.turn.person}
-
-${text3}`;
-  const person = personSource === "command" ? s.turn.person : promptPerson;
-  const state = {
-    ...s,
-    ledger,
-    told: r.told,
-    turn: { ...s.turn, person, trigger: null, press: sentBy?.press ?? s.turn.press }
-  };
-  return { state: isOwnWords ? withDismissedPrsNamed(state, text3) : state, notes: r.notes };
-}
-function noteActivity(s, line) {
-  const activity = addActivity(s.turn.activity, line);
-  if (activity === s.turn.activity) return s;
-  return { ...s, turn: { ...s.turn, activity } };
-}
-var LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|[\w.-]+\.localhost)(?::\d+)?[^\s"'`)\]]*/g;
-var PR_CREATE = /\b(?:gh\s+pr|glab\s+mr)\s+create\b/;
-function commandFindings(command, output) {
-  return {
-    lines: [...new Set(output.match(LOCAL_URL) ?? [])].map((url) => `URL in output: ${url}`),
-    prRefs: PR_CREATE.test(command) ? prRefs(output) : []
-  };
-}
-function withNewPrRefs(ledger, refs) {
-  const fresh = refs.filter((ref) => !ledger.prs.includes(ref));
-  return fresh.length === 0 ? ledger : { ...ledger, prs: linkedPrs(ledger.prs, fresh) };
-}
-function withMadePrs(ledger, refs) {
-  const made = ledger.madePrs ?? [];
-  const fresh = refs.filter((ref) => !made.includes(ref));
-  const linked = withNewPrRefs(ledger, refs);
-  return fresh.length === 0 ? linked : { ...linked, madePrs: [...made, ...fresh] };
-}
-function noteCommandOutput(s, command, output) {
-  const found = commandFindings(command, output);
-  const noted = found.lines.reduce((x, line) => noteActivity(x, line), s);
-  const ledger = withMadePrs(noted.ledger, found.prRefs);
-  return ledger === noted.ledger ? noted : { ...noted, ledger };
-}
-function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
-  const s = withPrsAskedBack(ended, reply);
-  const { tracked, repo } = sessionPrs(s);
-  const named = replyPrRefs(
-    reply,
-    repo,
-    tracked.map((t) => t.ref)
-  );
-  const isKept = (ref) => !isDismissed(s.lastActions, ref);
-  const links = named.links.filter(isKept);
-  const linked = links.length > 0 ? { ...s.ledger, prs: linkedPrs(s.ledger.prs, links) } : s.ledger;
-  const base = {
-    ...s,
-    ledger: withNewPrRefs(linked, named.bare.filter(isKept)),
-    turn: NO_TURN
-  };
-  if (reply.trim() === "" && !queuesEmptyReply) return base;
-  const ex = {
-    person: s.turn.person,
-    trigger: s.turn.person === null ? s.turn.trigger ?? "unknown" : null,
-    activity: s.turn.activity,
-    reply,
-    turn: s.ledger.turn,
-    press: s.turn.press,
-    screen: screenText(host, isOpen2, tab),
-    tasks: s.hostTasks
-  };
-  return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }
 
 // ../core/domain/status-corrections.ts
