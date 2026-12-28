@@ -81,17 +81,19 @@ describe('what a model update may change on a question', () => {
   test('a question asked since the person last wrote closes with no answer, as the recommendation is not theirs', () => {
     const asked = recorded('Use one core or satellites?', ['One core', 'Satellites'], 'One core', 50)
     const close = update('CLOSED: i1 | One core')
-    const read = (turn: number, at?: number, isExact = false) =>
+    const read = (turn: number, at?: number, isExact = false, person = 'Go on') =>
       applyExchangeUpdate(
         asked,
         close,
-        { ...exchange('Go on', 'I would pick one core.'), turn, ...(at && { heard: { at, isExact } }) },
+        { ...exchange(person, 'I would pick one core.'), turn, ...(at && { heard: { at, isExact } }) },
         90,
         80,
       ).items
     expect(read(1).map(i => i.id)).toEqual(['i1'])
     expect(read(1, 40).map(i => i.id)).toEqual(['i1'])
-    expect(read(1, 60)).toEqual([])
+    // Something typed after the question, which this exchange does not hold.
+    expect(read(1, 60).map(i => i.id)).toEqual(['i1'])
+    expect(read(1, 60, false, 'Take one core')).toEqual([])
     expect(read(2)).toEqual([])
     expect(read(2, 70)).toEqual([])
     expect(read(2, 40)).toEqual([])
@@ -131,6 +133,12 @@ describe('what a model update may change on a question', () => {
     const conversation = 'Person: which cache?\nAgent: Redis or in-memory?\nPerson: Redis\nAgent: Using Redis.'
     const answer = { update: update('CLOSED: i1 | Redis'), conversation, askedAt: 2 }
     expect(appliedCatchUp(s, s, answer, 2, false).ledger.items).toEqual([])
+
+    const advised = { ...s, ledger: recorded('Use blue?', ['Yes', 'No'], 'Yes') }
+    const caughtUp = (text: string) =>
+      appliedCatchUp(advised, advised, { update: update('CLOSED: i1 | Yes'), conversation: text, askedAt: 2 }, 2, false)
+    expect(caughtUp('Person: Start\nAgent: Use blue? I recommend Yes.').ledger.items.map(i => i.id)).toEqual(['i1'])
+    expect(caughtUp('Person: Start\nAgent: Use blue?\nPerson: Yes\nAgent: Done.').ledger.items).toEqual([])
   })
 
   test('an agent message after the question does not make an earlier message of the person its answer', () => {

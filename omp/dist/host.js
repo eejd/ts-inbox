@@ -6194,13 +6194,21 @@ function isHeardSince(item, heard) {
   return item.turn < heard.turn;
 }
 function exchangeChecked(ledger, update, exchanges, heard) {
-  const isAnswerable = (item) => {
+  const isSaidByPerson = saidIn(exchanges.filter((ex) => !isAgentMessage(ex.person)).map(({ person }) => ({ person, reply: "" })));
+  const isAnswerable = (item, answer) => {
     const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges;
-    return (!heard || isHeardSince(item, heard)) && !(since.length > 0 && since.every((ex) => isAgentMessage(ex.person)));
+    if (since.length > 0 && since.every((ex) => isAgentMessage(ex.person)))
+      return false;
+    if (heard && !isHeardSince(item, heard))
+      return false;
+    if (heard && item.turn < heard.turn)
+      return true;
+    const isOwnAdvice = item.rec !== null && recommendedOption(item.options, answer) === item.rec;
+    return !isOwnAdvice || isSaidByPerson(answer);
   };
   const closed = update.closed.filter((c) => {
     const item = ledger.items.find((i) => i.id === c.id);
-    return !item || !isPersonsAnswer(c.outcome) || isAnswerable(item);
+    return !item || !isPersonsAnswer(c.outcome) || isAnswerable(item, c.outcome);
   });
   if (exchanges.length === 0)
     return { ...update, closed };
