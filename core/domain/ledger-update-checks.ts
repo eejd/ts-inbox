@@ -98,9 +98,12 @@ function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'reportedAt'>, heard: Hea
 
 /**
  * `update` without what the exchanges it read cannot support: answers when every person's message since the question
- * came from another agent or there was none, as `isHeardSince` says for a known `heard`, and for questions the agent recorded, options, recommendations and asks nobody said. Its `unsaidRecs` name the
- * NEW lines whose recommendation nobody said. A catch-up reads several exchanges, so `exchanges` holds each one's
- * person's message and reply. With none to read, the update is kept as it is.
+ * came from another agent or there was none, as `isHeardSince` says, and for questions the agent recorded,
+ * options, recommendations and asks nobody said. When what the person sent since a question may not be among
+ * `exchanges`, with no `heard` or in the question's own turn, an answer that is the agent's own recommendation needs a
+ * word of it from the person. The `unsaidRecs` of the result name the NEW lines whose recommendation nobody said. A
+ * catch-up reads several exchanges, so `exchanges` holds each one's person's message and reply. With none to read, only
+ * the answers are checked.
  */
 export function exchangeChecked(
   ledger: Ledger,
@@ -108,15 +111,23 @@ export function exchangeChecked(
   exchanges: readonly Pick<Exchange, 'person' | 'reply'>[],
   heard: Heard | null,
 ): Update {
-  const isAnswerable = (item: Item) => {
+  const isSaidByPerson = saidIn(
+    exchanges.filter(ex => !isAgentMessage(ex.person)).map(({ person }) => ({ person, reply: '' })),
+  )
+  const isAnswerable = (item: Item, answer: string) => {
     const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges
+    if (since.length > 0 && since.every(ex => isAgentMessage(ex.person))) return false
+    if (heard && !isHeardSince(item, heard)) return false
+    // Then the words they sent since may still be on their way to the agent.
+    if (heard && item.turn < heard.turn) return true
+    const isOwnAdvice = item.rec !== null && recommendedOption(item.options, answer) === item.rec
 
-    return (!heard || isHeardSince(item, heard)) && !(since.length > 0 && since.every(ex => isAgentMessage(ex.person)))
+    return !isOwnAdvice || isSaidByPerson(answer)
   }
   const closed = update.closed.filter(c => {
     const item = ledger.items.find(i => i.id === c.id)
 
-    return !item || !isPersonsAnswer(c.outcome) || isAnswerable(item)
+    return !item || !isPersonsAnswer(c.outcome) || isAnswerable(item, c.outcome)
   })
   if (exchanges.length === 0) return { ...update, closed }
 
