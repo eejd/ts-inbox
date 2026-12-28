@@ -77,6 +77,10 @@ describe('what shows that the person answered a question', () => {
     expect(open(s, `${answered}Agent: You said yes to "Use blue?"`)).toBe(0)
     expect(open(changed, `${answered}Agent: That was wrong. Use blue?`)).toBe(1)
     expect(open(changed, `${answered}Agent: Okay, I will use blue.`)).toBe(0)
+    const japanese = { ...s, ledger: recorded('青にしますか?', ['はい', 'いいえ'], 'はい') }
+    const asked = 'Person: はい、テストして\nAgent: 青にしますか？'
+    const close = { update: update('CLOSED: i1 | はい'), conversation: asked, askedAt: 9 }
+    expect(appliedCatchUp(japanese, japanese, close, 9, false).ledger.items).toHaveLength(1)
     expect(open(changed, `${answered}Agent: That was wrong. Use blue?\nPerson: Yes`)).toBe(0)
     expect(open(s, 'Person: Yes\nAgent: Paint it?\nPerson: Yes\nAgent ran: grep "Use blue?" README.md')).toBe(0)
   })
