@@ -151,7 +151,7 @@ export function turnHandlers(
 
   const start = async (ctx: OmpContext, parentFile?: string) => {
     if (isUnattended(ctx)) return dropTools()
-    // No turn runs as a session starts, so a running turn saved here was cut off by a process that ended.
+    // No turn runs as a session starts, so one saved as running was cut off by a process that ended.
     const id = sessionIdOf(ctx)
     const isFirstStart = !startedIds.has(id)
     context.presses.stop()
@@ -169,7 +169,7 @@ export function turnHandlers(
     const abandoned = running !== id ? running : null
     if (abandoned !== null) context.openDialogs.delete(abandoned)
     reportCounts(id, left === id ? undefined : left)
-    // omp keeps its queue in its process, so what an ended process was sending or had queued may never arrive.
+    // omp keeps its queue in its process, so what an ended one had sent or queued may never arrive.
     const saved = await readState(dir, id).catch(() => null)
     const needsRecovery =
       isFirstStart &&
@@ -200,7 +200,7 @@ export function turnHandlers(
       if (agentTexts?.id === abandoned) agentTexts = null
       await change(abandoned, s => cutOffTurn(s, deps.now())).catch(() => undefined)
     }
-    // Subagents run in this process, so the ones a saved session lists running ended with the process that ran them.
+    // Subagents run in this process, so those a saved session lists running ended with theirs.
     const isCutOff = saved?.presence.isTurnRunning || saved?.ledger.overview?.children.some(c => c.endedAt === null)
     if (isCutOff)
       await change(id, s => statusChanged(cutOffTurn(s, deps.now()), o => childrenCutOff(o, deps.now()))).catch(
