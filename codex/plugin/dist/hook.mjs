@@ -7357,10 +7357,11 @@ function noteCommandOutput(s, command, output) {
   const ledger = withMadePrs(noted.ledger, found.prRefs);
   return ledger === noted.ledger ? noted : { ...noted, ledger };
 }
-function heardAt(s) {
-  const { lastTypedMessageAt, turnStartedAt } = s.presence;
-  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
-  return times.length > 0 ? Math.max(...times) : void 0;
+function lastHeard(s) {
+  const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence;
+  if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true };
+  const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter((t) => t !== null);
+  return times.length > 0 ? { at: Math.max(...times), isExact: false } : void 0;
 }
 function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = false } = {}) {
   const s = withPrsAskedBack(ended, reply);
@@ -7388,7 +7389,7 @@ function endTurn(host, ended, reply, isOpen2, { tab = null, queuesEmptyReply = f
     press: s.turn.press,
     screen: screenText(host, isOpen2, tab),
     tasks: s.hostTasks,
-    heardAt: heardAt(s)
+    heard: lastHeard(s)
   };
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] };
 }

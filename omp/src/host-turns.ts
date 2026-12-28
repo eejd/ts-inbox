@@ -125,9 +125,9 @@ export function turnHandlers(
       const r = notePrompt(OMP, before, text, openPanels.has(id), delegate, isTyped)
       notes = r.notes
       arrival = r.sentBy?.deliveryId
-      if (r.sentBy === null) typedIds.delete(id)
+      if (!r.sentBy) typedIds.delete(id)
 
-      return r.state
+      return { ...r.state, turn: { ...r.state.turn, isTimed: isTyped && !r.sentBy } }
     })
     await markArrived(
       ompCommandStore(dir, id, deps.now, () => reportCounts(id)),
@@ -252,7 +252,7 @@ export function turnHandlers(
     prompted = id
     const guidance = guidanceText(OMP)
     const systemPrompt = event.systemPrompt.includes(guidance) ? event.systemPrompt : [...event.systemPrompt, guidance]
-    // omp can run this handler again for one prompt. The prompt counts once.
+    // omp can run this twice for one prompt, which counts once.
     if (noted?.id !== id || noted.prompt !== event.prompt) {
       noted = null
       const notes = await arrive(ctx, id, event.prompt, takeFinishedReply(id)).catch(() => null)

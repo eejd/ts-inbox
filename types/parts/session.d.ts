@@ -116,6 +116,9 @@ export type DemoCopy = {
   collapsed?: Record<string, RowCollapse>
 }
 
+/** `isExact` is whether `at` is when they wrote, and not only when their words reached the agent. */
+export type HeardAt = { at: number; isExact: boolean }
+
 export type Exchange = {
   /** What the person typed; null when something else started the turn. */
   person: string | null
@@ -128,8 +131,8 @@ export type Exchange = {
   screen: string
   /** The agent's own task list when the reply was written. */
   tasks: HostTask[]
-  /** When the person last sent words that this exchange or an earlier one holds. Missing when the host did not say. */
-  heardAt?: number
+  /** When the person last wrote before the reply ended. Missing when the host did not say. */
+  heard?: HeardAt
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }
@@ -281,6 +284,8 @@ export type Session = {
     trigger: string | null
     activity: string[]
     press: Press | null
+    /** The person typed the turn's last prompt, on a host that notes `lastTypedMessageAt` before a prompt is queued. */
+    isTimed?: boolean
     /**
      * Set when the turn ended with no end event, as at a quit or a crash, with the session's `turnsStarted` then.
      * `isRead` says a catch-up that began after the cut-off applied. The turn keeps its words and activity for a run

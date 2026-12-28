@@ -18,7 +18,7 @@ import { isDismissed } from '../view/pr-views'
 import { withDismissedPrsNamed, withPrsAskedBack } from '../view/pr-asked-back'
 import { withArrival, withUnconfirmed } from '../view/press-reducer'
 import { prRefs, replyPrRefs } from '../domain/pr-refs'
-import type { Exchange, Ledger, Press, Session } from '../../types'
+import type { Exchange, HeardAt, Ledger, Press, Session } from '../../types'
 import { NO_TURN } from '../view/session-files'
 import { repliedAtTurnEnd, unsentAnswers } from '../domain/last-actions'
 
@@ -353,12 +353,13 @@ export function noteCommandOutput<S extends Session>(s: S, command: string, outp
   return ledger === noted.ledger ? noted : { ...noted, ledger }
 }
 
-/** When the person last sent words the session holds: a message they typed, or the prompt that started the turn. */
-export function heardAt(s: Session): number | undefined {
-  const { lastTypedMessageAt, turnStartedAt } = s.presence
-  const times = [lastTypedMessageAt, s.turn.person === null ? null : turnStartedAt].filter(t => t !== null)
+/** When the person last wrote, or else when the words that started the turn reached the agent. */
+export function lastHeard(s: Session): HeardAt | undefined {
+  const { lastTypedMessageAt: typedAt, turnStartedAt } = s.presence
+  if (typedAt !== null && s.turn.isTimed) return { at: typedAt, isExact: true }
+  const times = [typedAt, s.turn.person === null ? null : turnStartedAt].filter(t => t !== null)
 
-  return times.length > 0 ? Math.max(...times) : undefined
+  return times.length > 0 ? { at: Math.max(...times), isExact: false } : undefined
 }
 
 /**
@@ -400,7 +401,7 @@ export function endTurn<S extends Session>(
     press: s.turn.press,
     screen: screenText(host, isOpen, tab),
     tasks: s.hostTasks,
-    heardAt: heardAt(s),
+    heard: lastHeard(s),
   }
 
   return { ...base, pending: [...base.pending, { ex, turnsStarted: s.presence.turnsStarted }] }
