@@ -30,6 +30,8 @@ export type Item = {
    * Only these show Compare. An item saved before the mark kept this has none.
    */
   isDesignChoice?: boolean
+  /** For an item an update added: when the reply that asked it ended. `at` is when the update saved it, which is later. */
+  askedAt?: number
   /** When the agent last recorded it again while it was open, as it does to report a comparison. */
   reportedAt?: number
   /**

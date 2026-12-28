@@ -77,16 +77,19 @@ export function isPersonsAnswer(outcome: string): boolean {
   return outcome.trim() !== '' && !isWorkOutcome(outcome)
 }
 
-/** How far the person has been heard: the turn of the last prompt an update read, and when they wrote, if known. */
-export type Heard = { turn: number; last?: HeardAt }
+/**
+ * How far the person has been heard: the turn of the last prompt an update read, when they wrote and when the turn
+ * started, if known. `isWhole` says the update read the whole conversation, so it holds all they sent.
+ */
+export type Heard = { turn: number; last?: HeardAt; startedAt?: number; isWhole?: boolean }
 
 /**
  * Whether the person has sent something since `item` was asked, or was last changed by the agent. Until then no answer
  * to it can be theirs, whatever the model says: it may have read the agent's own recommendation as one. Every prompt
  * counts a turn, but one that waited in the host's queue can be older than a question its turn comes after.
  */
-function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'reportedAt'>, heard: Heard): boolean {
-  const askedAt = item.reportedAt ?? item.at
+function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'askedAt' | 'reportedAt'>, heard: Heard): boolean {
+  const askedAt = item.reportedAt ?? item.askedAt ?? item.at
   const { last } = heard
   if (last && askedAt !== null) {
     if (askedAt <= last.at) return true
@@ -96,14 +99,28 @@ function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'reportedAt'>, heard: Hea
   return item.turn < heard.turn
 }
 
+/** The exchanges after the one whose reply asks `ask`, or all of them when none does. */
+function sinceAsked<E extends Pick<Exchange, 'reply'>>(exchanges: readonly E[], ask: string): readonly E[] {
+  const plain = (text: string) => ` ${words(text).join(' ')} `
+
+  return exchanges.slice(exchanges.findIndex(ex => plain(ex.reply).includes(plain(ask))) + 1)
+}
+
+/** Whether `answer` is the option the agent recommended, or has it in its words, as "The user said Yes" does. */
+function isOwnAdvice({ options, rec }: Pick<Item, 'options' | 'rec'>, answer: string): boolean {
+  if (rec === null) return false
+
+  return recommendedOption(options, answer) === rec || answer.toLowerCase().includes(rec.toLowerCase())
+}
+
 /**
  * `update` without what the exchanges it read cannot support: answers when every person's message since the question
  * came from another agent or there was none, as `isHeardSince` says, and for questions the agent recorded,
- * options, recommendations and asks nobody said. When what the person sent since a question may not be among
- * `exchanges`, with no `heard` or in the question's own turn, an answer that is the agent's own recommendation needs a
- * word of it from the person. The `unsaidRecs` of the result name the NEW lines whose recommendation nobody said. A
- * catch-up reads several exchanges, so `exchanges` holds each one's person's message and reply. With none to read, only
- * the answers are checked.
+ * options, recommendations and asks nobody said. With no `heard`, the person must have written after the reply that
+ * asks the question. Except in the turn after a question was asked or changed, an answer that is the agent's own
+ * recommendation needs a word of it from the person. The `unsaidRecs` of the result name the NEW lines whose
+ * recommendation nobody said. A catch-up reads several exchanges, so `exchanges` holds each one's person's message and
+ * reply. With none to read, only the answers are checked.
  */
 export function exchangeChecked(
   ledger: Ledger,
@@ -111,18 +128,22 @@ export function exchangeChecked(
   exchanges: readonly Pick<Exchange, 'person' | 'reply'>[],
   heard: Heard | null,
 ): Update {
-  const isSaidByPerson = saidIn(
-    exchanges.filter(ex => !isAgentMessage(ex.person)).map(({ person }) => ({ person, reply: '' })),
-  )
+  const isPersons = (ex: Pick<Exchange, 'person'>) => ex.person !== null && !isAgentMessage(ex.person)
   const isAnswerable = (item: Item, answer: string) => {
-    const since = heard ? exchanges.slice(-Math.max(1, heard.turn - item.turn)) : exchanges
-    if (since.length > 0 && since.every(ex => isAgentMessage(ex.person))) return false
-    if (heard && !isHeardSince(item, heard)) return false
-    // Then the words they sent since may still be on their way to the agent.
-    if (heard && item.turn < heard.turn) return true
-    const isOwnAdvice = item.rec !== null && recommendedOption(item.options, answer) === item.rec
+    if (heard) {
+      const since = exchanges.slice(-Math.max(1, heard.turn - item.turn))
+      if (since.length > 0 && since.every(ex => isAgentMessage(ex.person))) return false
+      if (!isHeardSince(item, heard)) return false
+      // Otherwise the words they sent since may still be on their way to the agent.
+      const isTurnAfterChange = item.reportedAt === undefined || item.reportedAt <= (heard.startedAt ?? 0)
+      if (!heard.isWhole && item.turn < heard.turn && isTurnAfterChange) return true
+    }
+    const persons = (heard ? exchanges : sinceAsked(exchanges, item.ask)).filter(isPersons)
+    if (!heard && persons.length === 0) return false
 
-    return !isOwnAdvice || isSaidByPerson(answer)
+    const isSaidByPerson = saidIn(persons.map(({ person }) => ({ person, reply: '' })))
+
+    return !isOwnAdvice(item, answer) || isSaidByPerson(item.rec ?? '')
   }
   const closed = update.closed.filter(c => {
     const item = ledger.items.find(i => i.id === c.id)
@@ -139,14 +160,17 @@ export function exchangeChecked(
 
 /**
  * Whether a word of `text` is in a person's message or reply of `exchanges`. Text made only of BARE_ANSWER_WORDS, as
- * "Yes", needs one of those words: "The build passed." does not say Yes.
+ * "Yes", needs one of those words: "The build passed." does not say Yes. Text with no word, as an emoji, must be there
+ * as it is.
  */
 function saidIn(exchanges: readonly Pick<Exchange, 'person' | 'reply'>[]): (text: string) => boolean {
-  const all = exchanges.map(ex => `${ex.person ?? ''} ${ex.reply}`).join(' ')
+  const all = exchanges.map(ex => `${ex.person ?? ''} ${ex.reply}`.normalize('NFC')).join(' ')
   const said = stemsOf(all)
   const saidWords = new Set(words(all).map(stem))
 
-  return text => {
+  return raw => {
+    const text = raw.normalize('NFC').trim()
+    if (words(text).length === 0) return all.includes(text)
     const named = namedStems(text)
     return named.length > 0 ? named.some(w => said.has(w)) : words(text).some(w => saidWords.has(stem(w)))
   }

@@ -169,6 +169,21 @@ test('a turn counts as the person’s when Codex says they started it, and not w
   assert.equal((await personTurns()).length, 1)
 })
 
+test('a turn a schedule started tells the update that the person wrote nothing, and any other turn does not', async () => {
+  const heard = async (turn_trigger: string) => {
+    const dir = tempDir()
+    const transcript_path = join(tempDir(), 'rollout.jsonl')
+    const payload = { type: 'task_started', turn_id: 't1', turn_attribution: { turn_trigger, parent_turn_id: null } }
+    writeFileSync(transcript_path, JSON.stringify({ type: 'event_msg', payload }))
+    const deps = hookDeps(dir)
+    await handleHook(input('UserPromptSubmit', { prompt: 'Check the build', turn_id: 't1', transcript_path }), deps)
+    await handleHook(input('Stop', { last_assistant_message: 'Done.', turn_id: 't1', transcript_path }), deps)
+    return (await readState(dir, 's1')).pending[0]?.ex.heard
+  }
+  assert.deepEqual(await heard('automation_heartbeat_scheduled'), { at: 0, isExact: true })
+  for (const trigger of ['composer', 'queue']) assert.equal((await heard(trigger))?.isExact, false)
+})
+
 test('a PR the person dismissed comes back when they ask, though another message of theirs joins or cuts off the turn, and not when a schedule asked', async () => {
   const mark = 'pr:acme/app#31'
   const typed = { turn_trigger: 'composer', parent_turn_id: null }

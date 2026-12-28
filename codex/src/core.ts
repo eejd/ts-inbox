@@ -63,15 +63,21 @@ export function withUntaggedPrompt(s: SessionState, turnId: string): SessionStat
 /**
  * The session at a Stop, with each prompt `withUntaggedPrompt` noted since the last one counted as the person's when its
  * own turn's trigger in `triggers` says the person started that turn. A scheduled wake and a queued message name other
- * triggers. A prompt whose turn `triggers` lacks stays noted for the next Stop.
+ * triggers. A prompt whose turn `triggers` lacks stays noted for the next Stop. A turn only a
+ * schedule prompted is marked, so its prompt is not read as the person's answer.
  */
 export function withTypedPrompts(s: SessionState, triggers: ReadonlyMap<string, string | null>): SessionState {
   const untaggedPrompts = s.untaggedPrompts.filter(({ turnId }) => !triggers.has(turnId))
   const typed = s.untaggedPrompts.filter(({ turnId }) => PERSON_TRIGGERS.has(triggers.get(turnId) ?? ''))
 
+  const known = s.untaggedPrompts.flatMap(({ turnId }) => (triggers.has(turnId) ? [triggers.get(turnId) ?? ''] : []))
+  const isScheduled =
+    s.turn.press === null && known.length > 0 && known.every(trigger => trigger.startsWith('automation_'))
+
   return {
     ...s,
     untaggedPrompts,
+    turn: isScheduled ? { ...s.turn, isScheduled } : s.turn,
     ledger: typed.reduce((ledger, { ledgerTurn }) => withPersonTurn(ledger, ledgerTurn), s.ledger),
   }
 }
@@ -83,7 +89,7 @@ export function patchFiles(patch: string): string[] {
 }
 
 export function endTurn(s: SessionState, reply: string, now: number): SessionState {
-  return endSessionTurn(CODEX, s, reply, isTabOpen(s, now), { tab: screenTabOf(s.shownTab) })
+  return endSessionTurn(CODEX, s, reply, isTabOpen(s, now), { tab: screenTabOf(s.shownTab), at: now })
 }
 
 const MAX_PROMPT_TURNS = 10
