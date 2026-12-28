@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,6 +13,7 @@ import { copyBuilt } from './install-copy'
 
 declare const VERSION: string
 declare const NODE_MAJOR: number
+declare const LOADER_BUILD: string
 
 /** Quotes `text` as one argument for `sh`, which expands nothing inside single quotes. */
 const shellQuoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
@@ -33,7 +34,7 @@ async function installHerdrMod(home: string, bundledFolder: string, isForced: bo
   if (appHome === null) throw new Error(`HERDR_APP_HOME must be an absolute path, not ${named}.`)
   const hasHerdrApp = (await startFiles.kind(joinPath(appHome, '.'))) !== null
   if (!hasHerdrApp)
-    return `Found no Herdr app settings folder at ${appHome}. agy shows the inbox only in the Herdr app: open the Herdr app once, then run this again.`
+    return `Found no Herdr app settings folder at ${appHome}. The inbox works natively in the Antigravity desktop app; for agy CLI in Herdr, open the Herdr app once and run this again.`
   const before = await herdrModNow(startFiles, appHome)
   // A yes saved over an installed mod would bring the mod back after the person removes it.
   const isYes = before.installed === 'missing' && (isForced || before.answer === null)
@@ -73,27 +74,50 @@ async function main() {
   const root = pluginFolder(resolve(home))
   const built = dirname(fileURLToPath(import.meta.url))
   const dist = join(root, 'dist')
-  await copyBuilt(built, dist)
-  await atomicWritePrivateFile(join(dist, 'node-path'), `${process.execPath}\n`)
+  // A running Antigravity or agy keeps the `server.mjs` it started, which holds its loader's build from 0.11.0 on.
+  const replacedServer = await readFile(join(dist, 'server.mjs'), 'utf8').catch(() => null)
+  const isRestartNeeded = replacedServer !== null && !replacedServer.includes(LOADER_BUILD)
+  await mkdir(root, { recursive: true })
   // A build from the next branch carries the mark beside dist, and the version label reads it from the installed folder.
   await copyFile(join(dirname(built), NEXT_BUILD_MARK), join(root, NEXT_BUILD_MARK)).catch(() =>
     rm(join(root, NEXT_BUILD_MARK), { force: true }),
   )
+  await copyBuilt(built, dist)
+  await atomicWritePrivateFile(join(dist, 'node-path'), `${process.execPath}\n`)
   const runNode = join(dist, 'run-node.sh')
   // agy runs a hook with `sh -c`, and `exec` keeps that shell from staying between agy and Node, as Debian's dash does.
   const command = (...args: string[]) => `exec ${['/bin/sh', runNode, ...args].map(shellQuoted).join(' ')}`
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
   const hooks = hooksJson(command('--hook', join(dist, 'hook.mjs')), command('--approve', join(dist, 'approve.mjs')))
-  await atomicWritePrivateFile(join(root, 'plugin.json'), json({ name: 'inbox', version: VERSION }))
+  await atomicWritePrivateFile(
+    join(root, 'plugin.json'),
+    json({
+      name: 'inbox',
+      displayName: 'Inbox',
+      description: 'Questions, tasks, findings, PRs, and Status beside your Antigravity conversation.',
+      version: VERSION,
+      logo: 'assets/logo.svg',
+    }),
+  )
   await atomicWritePrivateFile(join(root, 'hooks.json'), json(hooks))
+  await mkdir(join(root, 'assets'), { recursive: true })
+  await copyFile(join(dist, 'assets', 'logo.svg'), join(root, 'assets', 'logo.svg'))
   // agy finds a plugin's skills in its root's `skills` folder.
-  await mkdir(join(root, 'skills', 'open'), { recursive: true })
-  await copyFile(join(dist, 'skills', 'open', 'SKILL.md'), join(root, 'skills', 'open', 'SKILL.md'))
+  for (const skill of ['inbox', 'report']) {
+    await mkdir(join(root, 'skills', skill), { recursive: true })
+    await copyFile(join(dist, 'skills', skill, 'SKILL.md'), join(root, 'skills', skill, 'SKILL.md'))
+  }
+  // Before 0.11.0 the `inbox` skill was named `open`.
+  for (const folder of [root, dist]) await rm(join(folder, 'skills', 'open'), { recursive: true, force: true })
   await atomicWritePrivateFile(
     join(root, 'mcp_config.json'),
     json({ mcpServers: { inbox: { command: '/bin/sh', args: [runNode, join(dist, 'server.mjs')] } } }),
   )
   console.log(`Installed inbox ${VERSION} for agy in ${root}`)
+  if (isRestartNeeded)
+    console.log(
+      'Quit and reopen Antigravity, and each running agy, once. This update changes a part of the inbox that only a restart loads.',
+    )
   console.log(await installHerdrMod(resolve(home), join(built, 'herdr-mod'), process.argv.includes(FORCE_HERDR_MOD)))
 }
 

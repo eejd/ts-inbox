@@ -40,9 +40,14 @@ test("when a Status moves subjects into a new goal's milestones and back, the ro
     const { tabState, drawnRows } = await import('../src/tab-state')
     const { stepStatus } = await import('../src/tab-status-steps')
     const now = Date.now()
-    const demo = demoState(now)
-    const overview = demo.ledger.overview
-    if (!overview) throw new Error('the demo has no Status')
+    const sample = demoState(now)
+    const saved = sample.ledger.overview
+    if (!saved) throw new Error('the demo has no Status')
+    const overview = {
+      ...saved,
+      subjects: saved.subjects.map(s => (s.id === 's5' ? { ...s, status: 'queued' as const } : s)),
+    }
+    const demo = { ...sample, ledger: { ...sample.ledger, overview } }
     const typed: SessionState = {
       ...demo,
       ledger: { ...demo.ledger, overview: setTypedGoal(overview, 'Pinch and flick ship in the beta', now) },
@@ -58,20 +63,17 @@ test("when a Status moves subjects into a new goal's milestones and back, the ro
     step(withNone, now)
     const toMilestones = step(withMilestones, now + 10)
     assert.deepEqual(ids(toMilestones.rows), [
-      'other',
       's2',
       's2-ask',
       'c5',
       's3',
       's3-ask',
       's1',
+      's1-pr:acme/visor#31',
       'c1',
       'c3',
-      'c4',
       's5',
-      's4',
-      'done',
-      'other-done',
+      'finished-work',
     ])
     assert.deepEqual(ids(toMilestones.later), ['m5'])
     assert.equal(drawnRows.get('later-m5')?.track.state, 'entering')
@@ -79,20 +81,17 @@ test("when a Status moves subjects into a new goal's milestones and back, the ro
     step(withMilestones, now + 5_000)
     const fromMilestones = step(withNone, now + 5_010)
     assert.deepEqual(ids(fromMilestones.rows), [
-      'other',
       's2',
       's2-ask',
       'c5',
-      'other-done',
       's3',
       's3-ask',
       's1',
+      's1-pr:acme/visor#31',
       'c1',
       'c3',
-      'c4',
       's5',
-      's4',
-      'done',
+      'finished-work',
     ])
     assert.equal(drawnRows.get('later-m5')?.track.state, 'leaving')
   } finally {

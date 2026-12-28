@@ -1,11 +1,19 @@
 import type { BannerView } from '../../core/view/banners'
 import { READING_TEXT, signInBanner } from '../../core/view/banners'
 import { helpVersionText } from '../../core/view/help'
-import { sessionView } from '../../core/view/session-view'
-import { withRowVersionsOf } from '../../core/view/press-preconditions'
+import { drawableView, undrawableView } from '../../core/view/session-view'
 import { withDialogRow } from '../../core/view/dialog-row'
 import { NO_SYNC_INPUTS } from '../../core/view/sync-state'
-import type { SessionView } from '../../core/view/session-view'
+import type { SessionView, UndrawableView } from '../../core/view/session-view'
+import {
+  HERDR_SIZE_TEXT,
+  OPEN_HERE_COMMAND,
+  opensOwnInbox,
+  TRIMMED_NOTE,
+  UPDATE_PANEL_TEXT,
+  WINDOWS_TEXT,
+} from '../../core/view/degraded'
+import type { UnreadableCause } from '../../core/view/degraded'
 import { SETTLED_MS } from '../../core/view/timing'
 import type { Holds } from '../../core/view/timing'
 import type { RowNote } from '../../types'
@@ -13,15 +21,18 @@ import type { Block } from './blocks'
 import { chrome, rowWaits, tabBlocks, tabCells } from './draw'
 import type { RowWait } from '../../core/view/action-plan'
 import type { LookUi, TabCell } from './draw'
+import type { CoordinatorRows } from './draw-coordinator'
+import type { NextRows } from './draw-next-row'
 import type { ShownTab } from '../../core/view/tabs'
 import type { ReadSession } from '../../core/remote/herdr-read'
-import type { Followed } from './follow'
+import type { Followed, PageFollowed } from './follow'
 import { drawOuts } from './out'
 import type { HeldRead, Unreachable } from './reads'
 import { stopScreenOf } from './draw-stop'
 import { pressReadingOf } from './draw-press-reading'
 import { isHooksTrust } from '../../core/view/hooks-trust'
 import type { PressQueue } from './press-queue'
+import { unreadableOf } from '../../core/remote/unreadable'
 
 /** What the look shows in place of an inbox, as the case of the terminal it follows says. */
 export type Message = { title: string; hint: string | null; isError: boolean }
@@ -36,8 +47,6 @@ type Screen =
       /** Says the host left out older closed items, or null when the session is whole. */
       trimmedNote: string | null
       blocks: Block[]
-      /** The host's inbox build as Help names it, or null when its file says none. */
-      helpVersion: string | null
       /** The tab's rows, in order, and whether each waits on the person. */
       waits: RowWait[]
     }
@@ -49,7 +58,7 @@ export const showsMetGoal = (
 ): boolean =>
   screen?.is === 'inbox' && ui.tab === 'overview' && !ui.isHelpShown && screen.view.statusPage.goal?.isMet === true
 
-const CODEX_ON_SHARED_DAEMON =
+export const CODEX_ON_SHARED_DAEMON =
   "This Codex runs on a background server that all your Codex sessions share, so the inbox can't tell which terminal it's in. For now, start Codex with codex --no-daemon to see its inbox here."
 
 const UNREACHABLE_HINT = 'Herdr gets no answer from the machine this agent runs on. The panel keeps trying.'
@@ -65,8 +74,6 @@ const unreachableBanner = (u: Unreachable): BannerView => ({
   body: 'This is what its agent last published. The panel keeps trying.',
 })
 
-const TRIMMED_NOTE = 'This session is too large to show in full, so its older closed items are left out.'
-
 const message = (title: string, hint: string | null, isError = false): Screen => ({
   is: 'message',
   message: { title, hint, isError },
@@ -78,27 +85,44 @@ function noInboxHint(followed: Extract<Followed, { is: 'no-inbox' }>): string {
   return 'Start an agent with the inbox here to see its questions and findings.'
 }
 
+/** The message in place of an inbox the look cannot read, by `cause`, with what the person can do about it. */
+function unreadableMessage(cause: UnreadableCause, agent: string | null): Screen {
+  const openThere = opensOwnInbox(agent)
+    ? `In the agent's terminal, type "${OPEN_HERE_COMMAND}" to open it there.`
+    : 'To see what the agent needs, read its terminal.'
+  switch (cause) {
+    case 'too-large':
+      return message('This inbox is too large to show here', `${HERDR_SIZE_TEXT}. ${openThere}`, true)
+    case 'newer':
+      return message('This panel is out of date', `The agent runs a newer inbox. ${UPDATE_PANEL_TEXT}`, true)
+    case 'damaged':
+      return message(
+        "This inbox's file is damaged",
+        'Send the agent a message, and it writes a new file after it replies.',
+        true,
+      )
+    case 'read-failed':
+      return message("Herdr couldn't read this inbox", `The panel keeps trying. ${openThere}`, true)
+    case 'unsupported':
+      return message("Can't read this inbox from here", `${WINDOWS_TEXT} ${openThere}`)
+  }
+}
+
 /** The message for a terminal that shows no inbox, or for a session file the look could not use. */
-function messageOf(followed: Followed, read: HeldRead | null, unreachable: Unreachable | null): Screen | null {
+function messageOf(followed: PageFollowed, read: HeldRead | null, unreachable: Unreachable | null): Screen | null {
   if (followed.is === 'no-terminal')
     return message('No terminal in this tab', 'Open an agent with the inbox in this tab to see it here.')
   if (followed.is === 'no-inbox' && followed.isCodexOnSharedDaemon === null) return message(READING_TEXT, null)
   if (followed.is === 'no-inbox') return message('No inbox in this terminal', noInboxHint(followed))
+  if (followed.is === 'gone') return message('This session closed', 'Herdr no longer lists it.')
   if (followed.is === 'ended') return message('The session ended', 'This terminal is back at its shell.')
   if (unreachable !== null && read?.is !== 'read')
     return message(`Can't reach ${unreachable.machine}`, UNREACHABLE_HINT, true)
   if (read === null) return message(READING_TEXT, null)
   if (read.is === 'missing')
     return message('Waiting for the inbox', 'The agent publishes its inbox here after its next reply.')
-  if (read.is === 'torn') return message("Can't read this inbox", 'Its file is not valid JSON.', true)
-  if (read.is === 'newer')
-    return message(
-      'This panel is out of date',
-      `The agent writes its inbox in format ${read.format}. Update the inbox to read it.`,
-      true,
-    )
-  if (read.is === 'refused') return message("Can't read this inbox", `Its file has ${read.reason}.`, true)
-  if (read.is === 'unsupported') return message("Can't read this inbox from here", read.why)
+  const cause = unreadableOf(read)?.cause ?? null
+  if (cause !== null) return unreadableMessage(cause, followed.agent)
 
   return null
 }
@@ -107,37 +131,38 @@ function messageOf(followed: Followed, read: HeldRead | null, unreachable: Unrea
  * The session's view at `now`, with the rows the look holds in place and the notes its presses left, as the shared
  * controller reads it. `machine` is the Herdr machine the session runs on, null for this computer.
  */
-export const readView = (
+export const readView = (...[read, ...rest]: Parameters<typeof undrawableReadView>): SessionView =>
+  drawableReadView(read, undrawableReadView(read, ...rest))
+
+/** The first part of `readView`, which `drawableReadView` finishes. */
+export const undrawableReadView = (
   read: Extract<ReadSession, { is: 'read' }>,
   now: number,
   holds: Holds,
   notes: Record<string, RowNote>,
   machine: string | null,
-): SessionView =>
-  withRowVersionsOf(
-    withDialogRow(
-      sessionView(
-        read.session,
-        now,
-        SETTLED_MS,
-        holds,
-        notes,
-        false,
-        {
-          ...NO_SYNC_INPUTS,
-          isReadFailed: read.isReadFailed,
-          isFetchingPrs: read.isFetchingPrs,
-          turnReadFailedAt: read.turnReadFailedAt,
-        },
-        machine === null
-          ? null
-          : { name: machine, projectFolder: read.projectFolder, recordsLookCopies: read.recordsLookCopies },
-      ),
-      read.openDialog,
-      read.envelope.agent,
-    ),
+): UndrawableView =>
+  undrawableView(
+    read.session,
+    now,
+    SETTLED_MS,
+    holds,
+    notes,
+    false,
+    {
+      ...NO_SYNC_INPUTS,
+      isReadFailed: read.isReadFailed,
+      isFetchingPrs: read.isFetchingPrs,
+      turnReadFailedAt: read.turnReadFailedAt,
+    },
+    machine === null
+      ? null
+      : { name: machine, projectFolder: read.projectFolder, recordsLookCopies: read.recordsLookCopies },
     read.published,
   )
+
+export const drawableReadView = (read: Extract<ReadSession, { is: 'read' }>, undrawable: UndrawableView): SessionView =>
+  withDialogRow(drawableView(undrawable), read.openDialog, read.envelope.agent)
 
 /**
  * What the look holds besides the session: the view of its read, or null before a read, when it began showing the
@@ -152,13 +177,19 @@ type LookPresses = {
   pressNote?: { text: string; isError: boolean } | null
   /** Since when the session's machine has not answered, or null while it answers. */
   unreachable?: Unreachable | null
-  /** Whether the pane is too narrow for the Status page's deepest rows (`LookScreen.isDoneFoldLevel`). */
-  isDoneFoldLevel?: boolean
+  /** The rows of the sessions the page's session runs, or null when it runs none. */
+  under?: CoordinatorRows | null
+  /** The row of the next session that needs the person, or null on a tab that draws none. */
+  next?: NextRows | null
 }
+
+/** The host's inbox build as Help names it, or null when its file says none. */
+export const helpVersionOf = (read: Extract<ReadSession, { is: 'read' }> | null): string | null =>
+  read?.envelope.version ? helpVersionText(read.envelope.version, read.envelope.isNextBuild === true) : null
 
 /** What the look draws now for the terminal it follows, with the session it read for it. */
 export function screenOf(
-  followed: Followed,
+  followed: PageFollowed,
   read: HeldRead | null,
   ui: LookUi,
   o: { now: number } & LookPresses,
@@ -168,6 +199,7 @@ export function screenOf(
   const raw = o.view
   if (shown !== null || read?.is !== 'read' || raw === null) return shown ?? message(READING_TEXT, null)
   const view = o.collapsed ? { ...raw, collapsed: o.collapsed(raw) } : raw
+  const under = o.under ?? null
   const screen = {
     view,
     agent: read.envelope.agent,
@@ -181,7 +213,9 @@ export function screenOf(
     hooksTrust: isHooksTrust(read.envelope.hooksTrust) ? read.envelope.hooksTrust : null,
     pressNote: o.pressNote ?? null,
     pressReading: pressReadingOf(read, o.queue.copies),
-    isDoneFoldLevel: o.isDoneFoldLevel === true,
+    helpers: read.session.ledger.overview?.children ?? [],
+    under,
+    next: o.next ?? null,
   }
 
   const parts = chrome(screen, ui.tab)
@@ -189,13 +223,10 @@ export function screenOf(
   return {
     is: 'inbox',
     view,
-    tabs: tabCells(screen, ui.tab),
+    tabs: tabCells(view, under, ui.tab),
     ...parts,
     banners: unreachable === null ? parts.banners : [unreachableBanner(unreachable), ...parts.banners],
     trimmedNote: read.isTrimmed ? TRIMMED_NOTE : null,
-    helpVersion: read.envelope.version
-      ? helpVersionText(read.envelope.version, read.envelope.isNextBuild === true)
-      : null,
     blocks: drawOuts(tabBlocks(screen, ui), o.queue.outs, o.queue.lines),
     waits: rowWaits(screen, ui.tab),
   }

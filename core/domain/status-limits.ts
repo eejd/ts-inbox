@@ -28,6 +28,9 @@ export const MILESTONES_MIN = 2
 export const MILESTONE_SUBJECTS = 6
 /** How long an inferred goal with no open linked work goes without moving forward before the work counts as having left it. */
 export const GOAL_LEFT_MS = 30 * 60_000
+/** How long a queued or waiting subject holds an inferred goal without a change, and how many later subjects outside the goal it then takes to let the goal go. */
+export const GOAL_HELD_MS = 4 * 60 * 60_000
+export const GOAL_LEFT_SUBJECTS = 3
 /**
  * What the Status call is told to write as where a subject ended, when the person files its work for later. Work
  * closed this way is not delivered, so it does not finish a milestone.
@@ -40,7 +43,7 @@ export const isFiledForLater = (s: Pick<Subject, 'status' | 'text'>): boolean =>
 export const REMOVED_KEPT = 10
 /** How long an open subject goes without a change before its row says how long it has been idle, as "idle 2d". */
 export const IDLE_AFTER_MS = 24 * 60 * 60_000
-/** How long an ended child stays saved, so a delegate prompted again keeps its link. */
+/** How long an ended child stays saved, so a delegate prompted again keeps its id and name. */
 export const CHILD_KEPT_MS = 24 * 60 * 60_000
 export const CHILDREN_KEPT = 50
 const STOP_WORDS = new Set([
@@ -71,6 +74,7 @@ export const EMPTY_SESSION_STATUS: SessionStatus = {
   subjects: [],
   children: [],
   askSubjects: {},
+  prSubjects: {},
   nextId: 1,
   nextChildId: 1,
   lastLookAt: null,
@@ -200,6 +204,14 @@ export function stem(word: string): string {
 
 export function stems(text: string): Set<string> {
   return new Set([...words(text)].map(stem))
+}
+
+/** Whether two names are named alike: every key word of the one with fewer key words is in the other. */
+export function isNamedAlike(a: string, b: string): boolean {
+  const [x, y] = [stems(a), stems(b)]
+  const [short, long] = x.size <= y.size ? [x, y] : [y, x]
+
+  return short.size > 0 && [...short].every(w => long.has(w))
 }
 
 export function isOpen(s: Pick<Subject, 'status'>): boolean {

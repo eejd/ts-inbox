@@ -5,7 +5,8 @@ import { Window } from 'happy-dom'
 import { h, render } from 'preact'
 import { rowKeyPlan } from '../../core/view/action-plan'
 import { demoSession } from '../../core/view/demo'
-import { partPairs, partPt, rowParts } from '../../core/view/row-parts'
+import { MARK_PT } from '../../core/view/layout'
+import { isSteppedIn, partPairs, partPt, rowParts } from '../../core/view/row-parts'
 import type { AnswersForm } from '../../core/view/row-parts'
 import type { RowView } from '../../core/view/rows'
 import { sessionView } from '../../core/view/session-view'
@@ -51,6 +52,14 @@ function strays(part: HTMLElement): string[] {
   return out
 }
 
+function leftOf(part: HTMLElement): number {
+  let left = 0
+  for (let at: HTMLElement | null = part; at && !at.classList.contains('panel'); at = at.parentElement)
+    left += parseFloat(getComputedStyle(at).marginLeft) || 0
+
+  return left
+}
+
 function answersOf(row: RowView, isWide: boolean): AnswersForm | null {
   const { options, answerRow } = rowKeyPlan(row, false)
   if (options.length === 0) return null
@@ -70,10 +79,12 @@ function expected(c: RowCase, row: RowView, hasCopy: boolean): string[] {
     hasCopy,
   })
 
-  return partPairs(parts).map(([above, below]) => `${below} ${partPt(above, below)}px`)
+  return partPairs(parts).map(
+    ([above, below]) => `${below} ${partPt(above, below)}px, ${isSteppedIn(below) ? MARK_PT : 0} in`,
+  )
 }
 
-test('the Codex tab pads each part of an open question, task and finding partGap under the part above, with no other space on the way to its panel, wide and narrow, with and without the copy box', async () => {
+test('the Codex tab pads each part of an open question, task and finding partGap under the part above and at its level, with no other space on the way to its panel, wide and narrow, with and without the copy box', async () => {
   const window = new Window()
   const css = readdirSync(TAB_CSS)
     .filter(file => file.endsWith('.css'))
@@ -143,14 +154,14 @@ test('the Codex tab pads each part of an open question, task and finding partGap
       copies.clear()
       if (hasCopy) copies.set(row.id, { name: 'the reply', text: 'Keep it' })
       const draw = () => {
-        const { lists, folds } = stepLists(view)
-        render(h(tab === 'findings' ? Findings : NeedsYou, { v: view, lists, folds, now }), root)
+        const { lists } = stepLists(view)
+        render(h(tab === 'findings' ? Findings : NeedsYou, { v: view, lists, now }), root)
       }
       draw()
       if (settleAnswers(root)) draw()
 
       return [...root.querySelectorAll<HTMLElement>('.panel [data-part]')].flatMap(el => [
-        `${el.dataset.part} ${getComputedStyle(el).paddingTop}`,
+        `${el.dataset.part} ${getComputedStyle(el).paddingTop}, ${leftOf(el)} in`,
         ...strays(el),
       ])
     }

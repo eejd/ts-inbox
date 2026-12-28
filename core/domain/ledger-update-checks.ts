@@ -1,5 +1,6 @@
-import type { Closed, Exchange, Item, Ledger } from '../../types'
-import { keyWords, recommendedOption, words } from './ask-match'
+import type { Closed, Exchange, HeardAt, Item, Ledger } from '../../types'
+import { recommendedOption } from './ask-match'
+import { keyWords, words } from './ask-words'
 import { namesThing } from './ask-subject'
 import { isAgentMessage } from './conversation'
 import { isWorkOutcome } from './ledger-close'
@@ -77,20 +78,101 @@ export function isPersonsAnswer(outcome: string): boolean {
 }
 
 /**
- * `update` without what the exchanges it read cannot support: answers when every person's message came from another
- * agent, and for questions the agent recorded, options, recommendations and asks nobody said. Its `unsaidRecs` name the
- * NEW lines whose recommendation nobody said. A catch-up reads several exchanges, so `exchanges` holds each one's
- * person's message and reply. With none to read, the update is kept as it is.
+ * How far the person has been heard: the turn of the last prompt an update read, when they wrote and when the turn
+ * started, if known. `isWhole` says the update read the whole conversation, so it holds all they sent.
+ */
+export type Heard = { turn: number; last?: HeardAt; startedAt?: number; isWhole?: boolean }
+
+/**
+ * Whether the person has sent something since `item` was asked, or was last changed by the agent. Until then no answer
+ * to it can be theirs, whatever the model says: it may have read the agent's own recommendation as one. Every prompt
+ * counts a turn, but one that waited in the host's queue can be older than a question its turn comes after.
+ */
+function isHeardSince(item: Pick<Item, 'turn' | 'at' | 'askedAt' | 'reportedAt'>, heard: Heard): boolean {
+  const askedAt = item.reportedAt ?? item.askedAt ?? item.at
+  const { last } = heard
+  if (last?.at === 0) return false
+  if (last && askedAt !== null) {
+    if (askedAt <= last.at) return true
+    if (last.isExact || item.reportedAt !== undefined) return false
+  }
+
+  return item.turn < heard.turn
+}
+
+/** A command the agent ran, as a conversation shows it, to the next thing the agent said or did. */
+const COMMAND_RUN = /(?:^|\n)Agent (?:ran|started in background): [^]*?(?=\nAgent|$)/g
+
+/**
+ * The exchanges after the one whose reply asks the question, or all of them when none does. A reply that says it again
+ * later does not count, unless the agent changed the question. A command the agent ran does not ask it.
+ */
+function sinceAsked<E extends Pick<Exchange, 'reply'>>(
+  exchanges: readonly E[],
+  { ask, reportedAt }: Pick<Item, 'ask' | 'reportedAt'>,
+): readonly E[] {
+  // With its question mark, so "I will use blue." does not ask "Use blue?".
+  const plain = (text: string) => {
+    const marked = text.normalize('NFKC').replaceAll('؟', '?').toLowerCase()
+
+    return ` ${(marked.match(/[\p{L}\p{N}]+|\?/gu) ?? []).join(' ')} `
+  }
+  const isAsked = ({ reply }: E) => plain(reply.replace(COMMAND_RUN, '')).includes(plain(ask))
+  const at = reportedAt === undefined ? exchanges.findIndex(isAsked) : exchanges.findLastIndex(isAsked)
+
+  return exchanges.slice(at + 1)
+}
+
+/** Whether `answer` is the option the agent recommended, or has it in its words, as "The user said Yes" does. */
+function isOwnAdvice({ options, rec }: Pick<Item, 'options' | 'rec'>, answer: string): boolean {
+  if (rec === null) return false
+  const same = options.find(option => sameText(option, answer))
+  if (same !== undefined) return same === rec
+  const at = answer.toLowerCase().indexOf(rec.toLowerCase())
+  const isPart = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char)
+  const isNamed = at !== -1 && !isPart(answer[at - 1]) && !isPart(answer[at + rec.length])
+
+  return isNamed || recommendedOption(options, answer) === rec
+}
+
+/**
+ * `update` without what the exchanges it read cannot support: answers when every person's message since the question
+ * came from another agent or there was none, as `isHeardSince` says, and for questions the agent recorded,
+ * options, recommendations and asks nobody said. With no `heard`, the person must have written after the reply that
+ * asks the question. Except in the turn after a question was asked or changed, an answer that is the agent's own
+ * recommendation needs a word of it from the person. The `unsaidRecs` of the result name the NEW lines whose
+ * recommendation nobody said. A catch-up reads several exchanges, so `exchanges` holds each one's person's message and
+ * reply. With none to read, only the answers are checked.
  */
 export function exchangeChecked(
   ledger: Ledger,
   update: Update,
   exchanges: readonly Pick<Exchange, 'person' | 'reply'>[],
+  heard: Heard | null,
 ): Update {
-  if (exchanges.length === 0) return update
-  const isFromAgent = exchanges.every(ex => isAgentMessage(ex.person))
-  const isFinding = (id: string) => ledger.findings.some(f => f.id === id)
-  const closed = isFromAgent ? update.closed.filter(c => isFinding(c.id) || !isPersonsAnswer(c.outcome)) : update.closed
+  const isPersons = (ex: Pick<Exchange, 'person'>) => ex.person !== null && !isAgentMessage(ex.person)
+  const isAnswerable = (item: Item, answer: string) => {
+    if (heard) {
+      const since = exchanges.slice(-Math.max(1, heard.turn - item.turn))
+      if (since.length > 0 && since.every(ex => isAgentMessage(ex.person))) return false
+      if (!isHeardSince(item, heard)) return false
+      // Otherwise the words they sent since may still be on their way to the agent.
+      const isTurnAfterChange = item.reportedAt === undefined || item.reportedAt <= (heard.startedAt ?? 0)
+      if (!heard.isWhole && item.turn < heard.turn && isTurnAfterChange) return true
+    }
+    const persons = (heard ? exchanges : sinceAsked(exchanges, item)).filter(isPersons)
+    if (!heard && persons.length === 0) return false
+
+    const isSaidByPerson = saidIn(persons.map(({ person }) => ({ person, reply: '' })))
+
+    return !isOwnAdvice(item, answer) || isSaidByPerson(item.rec ?? '')
+  }
+  const closed = update.closed.filter(c => {
+    const item = ledger.items.find(i => i.id === c.id)
+
+    return !item || !isPersonsAnswer(c.outcome) || isAnswerable(item, c.outcome)
+  })
+  if (exchanges.length === 0) return { ...update, closed }
 
   const isSaid = saidIn(exchanges)
   const unsaidRecs = new Set(update.added.flatMap((a, at) => (a.rec !== null && !isSaid(a.rec) ? [at] : [])))
@@ -100,14 +182,17 @@ export function exchangeChecked(
 
 /**
  * Whether a word of `text` is in a person's message or reply of `exchanges`. Text made only of BARE_ANSWER_WORDS, as
- * "Yes", needs one of those words: "The build passed." does not say Yes.
+ * "Yes", needs one of those words: "The build passed." does not say Yes. Text with no word, as an emoji, must be there
+ * as it is.
  */
 function saidIn(exchanges: readonly Pick<Exchange, 'person' | 'reply'>[]): (text: string) => boolean {
-  const all = exchanges.map(ex => `${ex.person ?? ''} ${ex.reply}`).join(' ')
+  const all = exchanges.map(ex => `${ex.person ?? ''} ${ex.reply}`.normalize('NFC')).join(' ')
   const said = stemsOf(all)
   const saidWords = new Set(words(all).map(stem))
 
-  return text => {
+  return raw => {
+    const text = raw.normalize('NFC').trim()
+    if (words(text).length === 0) return all.includes(text)
     const named = namedStems(text)
     return named.length > 0 ? named.some(w => said.has(w)) : words(text).some(w => saidWords.has(stem(w)))
   }

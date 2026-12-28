@@ -4,17 +4,22 @@ import { join } from 'node:path'
 import type { Case, Outcome } from './agent-checks'
 import {
   assertOmpSawNoHarness,
+  assertOmpUsedOnlyProbe,
   assertOnlyOmpProbe,
   exec,
-  lines,
   ompClaudeToken,
   ompSandboxProfile,
+  PROBE,
   TIMEOUT_MS,
 } from './agent-cli'
 import { programPath } from './agent-path'
+import { writeSkill } from './agent-skill'
+import { callsStreamMismatch } from './eval-calls-check'
+import { IsolationError } from './eval-errors'
+import { isAuthOrQuotaError, parseStrictJsonl } from './eval-isolation'
 
-/** omp's print mode with only its `bash` tool and none of its sessions, extensions, skills or rules. */
-export const ompFlags = (model: string): string[] => [
+/** omp's print mode with only its `bash` tool and none of its sessions, extensions or rules, and no skills unless `hasSkill`. */
+const ompFlags = (model: string, hasSkill: boolean): string[] => [
   '-p',
   '--mode',
   'json',
@@ -23,14 +28,21 @@ export const ompFlags = (model: string): string[] => [
   '--tools=bash',
   '--approval-mode=yolo',
   '--no-lsp',
-  '--no-skills',
+  ...(hasSkill ? [] : ['--no-skills']),
   '--no-rules',
   '--no-title',
   '--model',
   model,
 ]
 
-type RunFolder = { dir: string; work: string; path: string | undefined; state: string; log: string }
+type RunFolder = {
+  dir: string
+  work: string
+  path: string | undefined
+  state: string
+  finalState?: string
+  log: string
+}
 
 /**
  * Runs omp in print mode with its `bash` tool and the probe extension, in a fresh HOME that holds nothing of the
@@ -45,15 +57,19 @@ export async function ompIn(
   const signIn = await ompClaudeToken()
   if (signIn.error) return { reply: '', calls: s.calls(), error: signIn.error, model: null, raw: '' }
   const home = join(s.dir, 'omp-home')
+  const tmp = join(s.dir, 'tmp')
   mkdirSync(home)
+  if (c.skill) writeSkill('omp', join(home, '.omp', 'agent', 'skills', 'inbox-report'))
+  mkdirSync(tmp, { recursive: true })
   const toolsFile = join(s.dir, 'tools.json')
+  const ompBin = programPath('omp')
   const r = await exec(
     [
       'sandbox-exec',
       '-p',
-      ompSandboxProfile(s.dir),
-      programPath('omp'),
-      ...ompFlags(opts.model),
+      ompSandboxProfile(s.dir, ompBin),
+      ompBin,
+      ...ompFlags(opts.model, c.skill === true),
       '-e',
       opts.probe,
       c.prompt,
@@ -63,21 +79,25 @@ export async function ompIn(
       env: {
         PATH: s.path,
         HOME: home,
+        TMPDIR: tmp,
         ANTHROPIC_OAUTH_TOKEN: signIn.token,
         INBOX_EVAL_STATE: s.state,
         INBOX_EVAL_LOG: s.log,
         INBOX_EVAL_TOOLS: toolsFile,
+        ...(s.finalState ? { INBOX_EVAL_FINAL_STATE: s.finalState } : {}),
         ...(opts.isGuided ? {} : { INBOX_EVAL_NO_GUIDANCE: '1' }),
       },
     },
   )
-  const events = lines(r.stdout)
+  const { events, invalid } = parseStrictJsonl(r.stdout)
   if (!existsSync(toolsFile) && r.code !== 0) {
     const why = r.code === -1 ? `timed out after ${TIMEOUT_MS / 1000}s or was killed` : `exited ${r.code}`
+    const error = `omp ${why} before it listed its tools: ${r.stderr.slice(0, 300)}`
     return {
       reply: '',
       calls: s.calls(),
-      error: `omp ${why} before it listed its tools: ${r.stderr.slice(0, 300)}`,
+      error,
+      ...(isAuthOrQuotaError(r.stderr) ? { isOutage: true } : {}),
       model: null,
       raw: r.stdout,
     }
@@ -86,6 +106,20 @@ export async function ompIn(
     return { reply: '', calls: s.calls(), error: 'omp did not load the probe extension', model: null, raw: r.stdout }
   assertOnlyOmpProbe(toolsFile)
   assertOmpSawNoHarness(events)
+  assertOmpUsedOnlyProbe(events)
+  const loggedCalls = s.calls()
+  const streamErr = callsStreamMismatch('omp', PROBE, loggedCalls, events)
+  if (streamErr?.kind === 'tampered') throw new IsolationError(streamErr.message)
+  if (streamErr?.kind === 'incomplete')
+    return { reply: '', calls: loggedCalls, error: streamErr.message, model: null, raw: r.stdout }
+  if (invalid.length > 0)
+    return {
+      reply: '',
+      calls: loggedCalls,
+      error: `omp emitted ${invalid.length} non-JSONL stdout line(s): ${invalid[0]!.slice(0, 200)}`,
+      model: null,
+      raw: r.stdout,
+    }
   // Like the Claude run, the reply is every assistant message's text, since the text after a tool call is not the whole reply.
   const reply = events
     .filter(e => e.type === 'message_end' && e.message?.role === 'assistant')
@@ -102,15 +136,18 @@ export async function ompIn(
     .filter(e => e.type === 'message_end' && e.message?.role === 'assistant')
     .map(e => e.message.model as string)
   const otherModel = models.find(m => m !== opts.model.split('/').at(-1))
+  const hostErrorText = failed ? String(lastAssistant?.errorMessage || r.stderr) : ''
+  const error = failed
+    ? `omp ${r.code === -1 ? 'timed out or was killed' : `exited ${r.code}`}${end ? '' : ' without agent_end'}: ${hostErrorText.slice(0, 300)}`
+    : otherModel !== undefined
+      ? `omp ran ${otherModel}, not ${opts.model}`
+      : null
 
   return {
     reply,
-    calls: s.calls(),
-    error: failed
-      ? `omp ${r.code === -1 ? 'timed out or was killed' : `exited ${r.code}`}${end ? '' : ' without agent_end'}: ${lastAssistant?.errorMessage ?? r.stderr.slice(0, 300)}`
-      : otherModel !== undefined
-        ? `omp ran ${otherModel}, not ${opts.model}`
-        : null,
+    calls: loggedCalls,
+    error,
+    ...(failed && isAuthOrQuotaError(hostErrorText) ? { isOutage: true } : {}),
     model: models[0] ?? null,
     raw: r.stdout,
   }

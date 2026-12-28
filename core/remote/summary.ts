@@ -1,4 +1,4 @@
-import { readiness } from '../domain/prs'
+import { prNeedsYou, readiness } from '../domain/prs'
 import { MAX_OPTIONS } from '../domain/field-limits'
 import type {
   LocalPressOutcome,
@@ -69,10 +69,25 @@ function toSummaryRowFeedback(row: RowView, s: Session): SummaryRowFeedback | nu
   }
 }
 
+/** Longer than an agent's own note can be, since an answer copied from a host's dialog has no limit on its note. */
+const MAX_OPTION_NOTE = 400
+
+/** The notes of `options` that have one, or null when none does. */
+function toOptionDescriptions(
+  options: readonly string[],
+  descriptions: Readonly<Record<string, string>>,
+): Record<string, string> | null {
+  const noted = options.flatMap(option => {
+    const note = Object.hasOwn(descriptions, option) ? descriptions[option] : undefined
+    return note ? [[option, cutSummaryText(note, MAX_OPTION_NOTE)] as const] : []
+  })
+  return noted.length > 0 ? Object.fromEntries(noted) : null
+}
+
 function toSummaryAsk(s: Session, row: RowView, view: SessionView, openDialog: OpenDialog | null): SummaryAsk {
   const item = row.item
-  const underAsk = item?.context ?? item?.instructions
   const isDialog = row.type === 'dialog'
+  const underAsk = item?.context ?? item?.instructions ?? (isDialog ? row.contextLine : null)
   const isPermission = isDialog && (openDialog?.kind === 'permission' || row.id.startsWith('dialog:permission:'))
   const kind: SummaryAsk['kind'] = isPermission
     ? 'permission'
@@ -87,18 +102,21 @@ function toSummaryAsk(s: Session, row: RowView, view: SessionView, openDialog: O
     (item?.helps.length ?? 0) > 0 &&
     item!.helps.every(h => h.kind === 'open' || h.kind === 'terminal')
   const feedback = toSummaryRowFeedback(row, s)
+  const options = (item?.options ?? []).slice(0, MAX_OPTIONS)
+  const optionDescriptions = toOptionDescriptions(options, item?.optionDescriptions ?? {})
 
   return {
     id: row.id,
     kind,
     title: cutSummaryText(row.title, 160),
     context: underAsk ? cutSummaryText(underAsk, 160) : null,
-    options: (item?.options ?? []).slice(0, MAX_OPTIONS),
+    options,
+    ...(optionDescriptions ? { optionDescriptions } : {}),
     rec: item?.rec ?? null,
     recReason: item?.recReason ? cutSummaryText(item.recReason, 120) : null,
     isDesignChoice: item?.kind === 'question' && item.isDesignChoice === true && item.options.length >= 2,
     desktopOnly,
-    at: row.at ?? s.presence.lastReplyAt ?? 0,
+    at: isDialog ? (row.at ?? 0) : (row.at ?? s.presence.lastReplyAt ?? 0),
     holdsUp: holdsUpSubjectsOf(s, row.id),
     actions: row.actions.map(a => a.label).slice(0, 6),
     rowVersion: view.drawnVersions.rows[row.id] ?? null,
@@ -122,7 +140,8 @@ function toSummaryFinding(row: RowView, view: SessionView, s: Session): SummaryF
 }
 
 function toSummaryPr(s: Session, view: SessionView, agent: string, d: SessionView['prs']['drawn'][number]): SummaryPr {
-  const status = readiness(d.pr, threadSentIn(view.lastActions), agent)
+  const isSent = threadSentIn(view.lastActions)
+  const status = readiness(d.pr, isSent, agent)
   const hasDanger = status.status === 'blocked'
   const tone: SummaryPr['tone'] = hasDanger ? 'error' : status.status === 'waiting' ? 'warning' : 'notice'
   return {
@@ -136,6 +155,7 @@ function toSummaryPr(s: Session, view: SessionView, agent: string, d: SessionVie
     actions: [],
     headSha: d.pr.headSha ?? null,
     ...(d.pr.url ? { url: d.pr.url } : {}),
+    needsYou: prNeedsYou(d.pr, isSent),
   }
 }
 
@@ -149,16 +169,26 @@ function latestOutcomes(
   if (entries.length <= max) return Object.fromEntries(entries)
   return Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, max))
 }
+const MAX_SUMMARY_DELEGATES = 12
+
+/** The session's helpers, up to `MAX_SUMMARY_DELEGATES`. Past that many, finished ones go first and blocked ones last. */
 function toSummaryDelegates(s: Session): SummaryDelegate[] {
-  const children = s.ledger.overview?.children ?? []
-  return children
+  const all = (s.ledger.overview?.children ?? [])
     .filter(c => c.kind === 'delegate')
-    .slice(0, 12)
-    .map(c => ({
+    .map((c): SummaryDelegate => ({
       name: c.name,
-      status: c.delegateState ?? (c.endedAt !== null ? 'finished' : 'working'),
+      status: c.endedAt !== null ? 'finished' : (c.delegateState ?? 'working'),
       summary: c.summary ? cutSummaryText(c.summary, 100) : null,
+      ref: c.ref,
     }))
+  const inStatus = (is: (status: SummaryDelegate['status']) => boolean) => all.filter(d => is(d.status))
+  const byNeed = [
+    ...inStatus(s => s === 'blocked'),
+    ...inStatus(s => s !== 'blocked' && s !== 'finished'),
+    ...inStatus(s => s === 'finished'),
+  ]
+  const kept = new Set(byNeed.slice(0, MAX_SUMMARY_DELEGATES))
+  return all.filter(d => kept.has(d))
 }
 
 /** `view` with a row for `openDialog` when it draws none, as a summary lists it. */
@@ -269,6 +299,7 @@ export function sessionSummaryOf(input: SummaryInput): SessionSummary {
     findings,
     prs,
     delegates,
+    ...(input.role === 'coordinator' ? { hasCoordinatorLabel: true as const } : {}),
     unreachableSince: input.unreachableSince ?? null,
     unreachableWhy: input.unreachableWhy ?? null,
     capabilities: {

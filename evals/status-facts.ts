@@ -51,9 +51,12 @@ export type Piece = {
   openOnlyFor?: string
   /** Statuses that are also right, as `queued` and `working` are for work just set aside. */
   alsoRight?: SubjectStatus[]
-  /** The id of the goal's milestone this piece serves, or `none` for work the goal does not need. */
+  /**
+   * The id of the goal's milestone this piece serves, `'some'` when it serves any live milestone of the goal
+   * (for replays with intentionally unspecified milestones), or `'none'` for work the goal does not need.
+   */
   serves?: string
-  /** A link that is also right, as `none` for a piece that a milestone's outcome covers only loosely. */
+  /** A link that is also right: a milestone id, `'some'`, or `'none'`. */
   servesAlso?: string
   /**
    * Another name for the same work and the state that name makes true, as a "Search speed" subject stays working once
@@ -140,6 +143,9 @@ function askHolds(a: AskFact, nameOf: (id: string) => string): string {
   return `holds up no piece, or only a piece of its own, never ${a.neverHoldsUp.map(nameOf).join(' or ')}`
 }
 
+/** An open PR of the session, and the pieces that wait on its review or merge. */
+type PrFact = { ref: string; holdsUp: string[] }
+
 /** Something the session mentions that is not a piece of its work. */
 type NotWork = { kind: 'ask' | 'finding' | 'task' | 'rule'; text: string; match: string }
 
@@ -160,6 +166,7 @@ export type Facts = {
   titleMatch?: string
   pieces: Piece[]
   asks: AskFact[]
+  prs?: PrFact[]
   notWork: NotWork[]
   children: ChildFact[]
   /** The goal as the session holds it. None when no goal is set. */
@@ -183,6 +190,8 @@ export type FactsChange = {
   pieces?: (Partial<Piece> & { id: string })[]
   /** The open asks after the step, in place of the ones before. */
   asks?: AskFact[]
+  /** The open PRs after the step, in place of the ones before. */
+  prs?: PrFact[]
   notWork?: NotWork[]
   /** The running work after the step, in place of the work before. */
   children?: ChildFact[]
@@ -244,18 +253,47 @@ export function factsAfter(before: Facts, change: FactsChange | undefined): Fact
     if (next.or && isChangedFrom({ ...known, ...known.or }, { ...next, ...next.or })) changed.push(orId(p.id))
   }
 
+  const prs = change?.prs ?? before.prs
   const givesLeft = new Set((change?.pieces ?? []).filter(p => p.left !== undefined).map(p => p.id))
+  const nextGoal = goalAfter(before.goal, change, changed)
+  const validMilestones = new Set((nextGoal?.milestones ?? []).map(m => m.id))
+  const explicitServes = new Set((change?.pieces ?? []).filter(p => p.serves !== undefined).map(p => p.id))
+  const explicitServesAlso = new Set((change?.pieces ?? []).filter(p => p.servesAlso !== undefined).map(p => p.id))
+  const cleanClosedLink = (p: Piece): Piece => {
+    if (change?.goal === undefined || isOpenPiece(p)) return p
+    const out: Piece = { ...p }
+    if (
+      out.serves !== undefined &&
+      out.serves !== 'none' &&
+      out.serves !== 'some' &&
+      !validMilestones.has(out.serves) &&
+      !explicitServes.has(p.id)
+    )
+      delete out.serves
+    if (
+      out.servesAlso !== undefined &&
+      out.servesAlso !== 'none' &&
+      out.servesAlso !== 'some' &&
+      !validMilestones.has(out.servesAlso) &&
+      !explicitServesAlso.has(p.id)
+    )
+      delete out.servesAlso
+    return out
+  }
 
   return {
     focus: change?.focus ?? before.focus,
     focusMatch: change?.focusMatch ?? before.focusMatch,
     ...((change?.pastMatch ?? before.pastMatch) ? { pastMatch: change?.pastMatch ?? before.pastMatch } : {}),
     ...((change?.titleMatch ?? before.titleMatch) ? { titleMatch: change?.titleMatch ?? before.titleMatch } : {}),
-    pieces: pieces.map(({ left, ...p }) => (left !== undefined && givesLeft.has(p.id) ? { ...p, left } : p)),
+    pieces: pieces.map(({ left, ...p }) =>
+      cleanClosedLink(left !== undefined && givesLeft.has(p.id) ? { ...p, left } : p),
+    ),
     asks: change?.asks ?? before.asks,
+    ...(prs ? { prs } : {}),
     notWork: [...before.notWork, ...(change?.notWork ?? [])],
     children: change?.children ?? before.children,
-    goal: goalAfter(before.goal, change, changed),
+    goal: nextGoal,
     goalClear: change?.goalClear ?? null,
     ...(change?.hasNoGoal ? { hasNoGoal: true as const } : {}),
     ...(change?.leadingPieces ? { leadingPieces: change.leadingPieces } : {}),
@@ -331,7 +369,11 @@ export function factsText(f: Facts): string {
     )
     const alsoRight = alsoMarks.length > 0 ? ` Its row may also show ${alsoMarks.join(' or ')}.` : ''
     const link = (to: string) =>
-      to === 'none' ? 'the goal does not need it' : `it serves the milestone ${milestoneName(to)}`
+      to === 'none'
+        ? 'the goal does not need it'
+        : to === 'some'
+          ? 'it serves a milestone of the goal'
+          : `it serves the milestone ${milestoneName(to)}`
     const serves =
       p.serves === undefined
         ? ''
@@ -375,6 +417,12 @@ export function factsText(f: Facts): string {
     list(f.pieces.map(piece)),
     'Open asks:',
     list(f.asks.map(a => `- "${a.text}" ${askHolds(a, nameOf)}`)),
+    ...(f.prs
+      ? [
+          'Open PRs:',
+          list(f.prs.map(pr => `- ${pr.ref} holds up ${pr.holdsUp.map(nameOf).join(' and ') || 'no piece'}`)),
+        ]
+      : []),
     'Not work:',
     list(f.notWork.map(n => `- ${n.kind}: ${n.text}`)),
     'Running work:',

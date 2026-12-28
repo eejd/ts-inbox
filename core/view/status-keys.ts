@@ -1,27 +1,24 @@
-import type { Item, PressKind } from '../../types'
+import type { Item, PressKind, Tab, UiState } from '../../types'
+import type { GoalEdit } from './goal-bar'
 import { UNDO_KEY } from './help'
 import type { ActionEmphasis } from './rows'
-import { countsText, earlierId, isParentCollapsed, milestoneRows, unfoldedRows } from './status-folds'
-import type { EarlierPresses, IsCollapsed } from './status-folds'
-import { shownMilestones } from './status-goal-page'
-import type { GoalBlock, MilestoneRow } from './status-goal-page'
+import { isParentCollapsed, milestoneRows, shownMilestones, unfoldedRows } from './status-folds'
+import type { IsCollapsed } from './status-folds'
 import type { StatusPage, StatusRow } from './status-page'
 
 /**
- * A press on the Status page. `show-ask` opens Asks with that ask selected. `type-goal` opens Reply's field for the
- * goal, prefilled with `text`. `remove-goal` removes the goal, and `restore-goal` is its Undo. `toggle-fold` unfolds a done fold, a
- * done milestone folded to its name or a met goal's milestones, or folds it again, in the look that drew it.
- * `show-earlier` lists more of an open done fold's rows.
+ * A press on the Status page. `show-row` opens the row's tab with that row selected. `type-goal` opens Reply's field for the
+ * goal, prefilled with `text`. `remove-goal` removes the goal, and `restore-goal` is its Undo. `toggle-fold` opens
+ * a work fold, or shuts it again, in the look that drew it.
  * `toggle-collapse` folds a subject or milestone by its name, or opens it, and the session saves it as a collapse. None
  * sends a message.
  */
 type StatusPress =
-  | { action: 'show-ask'; askId: string }
+  | { action: 'show-row'; tab: Tab; id: string }
   | { action: 'type-goal'; text: string }
   | { action: 'remove-goal' }
   | { action: 'restore-goal' }
   | { action: 'toggle-fold'; foldId: string }
-  | { action: 'show-earlier'; foldId: string }
   | { action: 'toggle-collapse'; id: string }
 
 export type StatusKey = { press: StatusPress; label: string; hotkey: string; kind: PressKind; emphasis: ActionEmphasis }
@@ -32,39 +29,34 @@ export type StatusKeyTarget = { id: string; keys: StatusKey[] }
 /** The id of the goal's buttons, apart from row and milestone ids. */
 export const GOAL_KEYS_ID = 'goal'
 
+export function goalEditOf(ui: Pick<UiState, 'typing' | 'pressesOut'>): GoalEdit {
+  if (ui.typing === GOAL_KEYS_ID) return 'typing'
+  const isGoalOut = Object.values(ui.pressesOut).some(p => p.isReply && p.rowId === GOAL_KEYS_ID)
+
+  return isGoalOut ? 'saving' : null
+}
+
 /** The View button's label, by the kind of ask it opens. */
 const VIEW_ASK_LABELS: Record<Item['kind'], string> = { question: 'View question', task: 'View task' }
 
-function viewAsk(ask: { id: string; kind: Item['kind'] }): StatusKey {
-  return {
-    press: { action: 'show-ask', askId: ask.id },
-    label: VIEW_ASK_LABELS[ask.kind],
-    hotkey: 'v',
-    kind: 'view',
-    emphasis: 'normal',
-  }
-}
+const viewRow = (tab: Tab, id: string, label: string): StatusKey => ({
+  press: { action: 'show-row', tab, id },
+  label,
+  hotkey: 'v',
+  kind: 'view',
+  emphasis: 'normal',
+})
 
 /**
- * A Status row's buttons, in the order every look draws them. A row with none takes no press. A done fold's one key is
- * the fold itself, which each look draws as its fold line rather than as a button. An `earlier` row's one key is its
- * own line, which each look draws as its Closed list's Show earlier.
+ * A Status row's buttons, in the order every look draws them. A row with none takes no press. A work
+ * fold's one key is the fold itself, which each look draws as its fold line rather than as a button.
  */
 export function statusKeyPlan(row: StatusRow): StatusKey[] {
-  if (row.kind === 'done-fold') return [toggleFold(row.id, row.text)]
-  if (row.kind === 'earlier')
-    return [
-      {
-        press: { action: 'show-earlier', foldId: row.foldId },
-        label: row.text,
-        hotkey: 'f',
-        kind: 'view',
-        emphasis: 'quiet',
-      },
-    ]
-  if (row.kind === 'counts') return [toggleFold(row.id, countsText(row.counts))]
+  if (row.kind === 'work-fold') return [toggleFold(row.id, row.text)]
 
-  return row.kind === 'ask' ? [viewAsk(row.ask)] : []
+  if (row.kind === 'ask') return [viewRow('needsYou', row.ask.id, VIEW_ASK_LABELS[row.ask.kind])]
+
+  return row.kind === 'link' && row.viewLabel !== null ? [viewRow(row.to.tab, row.to.id, row.viewLabel)] : []
 }
 
 const toggleFold = (foldId: string, label: string): StatusKey => ({
@@ -74,18 +66,6 @@ const toggleFold = (foldId: string, label: string): StatusKey => ({
   kind: 'view',
   emphasis: 'quiet',
 })
-
-/** A milestone's buttons: the fold of a done milestone folded to its name, which each look draws as the milestone's row. */
-export function milestoneKeyPlan(m: MilestoneRow): StatusKey[] {
-  return m.foldId === null ? [] : [toggleFold(m.foldId, m.name)]
-}
-
-/** The fold a met goal's milestones start in, which each look draws as its fold line. */
-function milestonesFoldKeyPlan(g: GoalBlock | null): StatusKey[] {
-  const fold = g?.milestonesFold ?? null
-
-  return fold === null ? [] : [toggleFold(fold.id, fold.text)]
-}
 
 const REMOVE_GOAL: StatusKey = {
   press: { action: 'remove-goal' },
@@ -156,51 +136,44 @@ const rowTarget =
 
 /**
  * Everything on the Status page with buttons, in the order the looks draw them: the targets j and k move between. The
- * goal's buttons come first, as its section does, then a met goal's milestones fold, then the milestones a look draws,
- * each with the rows it draws after it. A parent's own target holds its buttons, then its fold. `isUnfolded` says which
- * done folds the look has open, `isCollapsed` which parents the person folded, and `presses` how many times the person
- * pressed Show earlier in each open done fold.
+ * goal's buttons come first, as its section does, then the milestones a look draws, each with the rows it draws after
+ * it. A parent's own target holds its fold. `isUnfolded` says whether the look has a work fold open, and
+ * `isCollapsed` which parents the person folded.
  */
 export function statusKeyRows(
   page: StatusPage,
   isUnfolded: (id: string) => boolean = () => false,
   isCollapsed: IsCollapsed = () => false,
-  presses?: EarlierPresses,
 ): StatusKeyTarget[] {
-  const fold = page.goal?.milestonesFold ?? null
   const toTarget = rowTarget(isCollapsed)
 
   return [
     { id: GOAL_KEYS_ID, keys: goalKeyPlan(page) },
-    ...(fold === null ? [] : [{ id: fold.id, keys: milestonesFoldKeyPlan(page.goal) }]),
-    ...shownMilestones(page.goal, isUnfolded).flatMap(m => [
-      { id: m.id, keys: [...milestoneKeyPlan(m), ...parentFoldKeys(m, isCollapsed)] },
-      ...milestoneRows(m, isUnfolded, isCollapsed, presses).map(toTarget),
+    ...shownMilestones(page.goal).flatMap(m => [
+      { id: m.id, keys: parentFoldKeys(m, isCollapsed) },
+      ...milestoneRows(m, isCollapsed).map(toTarget),
     ]),
-    ...unfoldedRows(page.rows, isUnfolded, isCollapsed, presses).map(toTarget),
+    ...unfoldedRows(page.rows, isUnfolded, isCollapsed).map(toTarget),
   ].filter(t => t.keys.length > 0)
 }
 
 /**
- * The target whose keys work: the selected one while it still has buttons, else the fold whose Show earlier line was
- * selected and has gone, else the first that opens an ask, else the first that is not only a fold, else the first. An
- * ask holds up work and a missing goal does not, so View wins over Set a goal.
+ * The target whose keys work: the selected one while it still has buttons, else the first that opens an ask, else the
+ * first that is not only a fold, else the first. An ask holds up work and a missing goal does not, so View wins over
+ * Set a goal.
  */
 export function statusSelected(
   page: StatusPage,
   selectedId: string | null,
   isUnfolded: (id: string) => boolean = () => false,
   isCollapsed: IsCollapsed = () => false,
-  presses?: EarlierPresses,
 ): StatusKeyTarget | null {
-  const targets = statusKeyRows(page, isUnfolded, isCollapsed, presses)
-  const opensAsk = (t: StatusKeyTarget) => t.keys.some(k => k.press.action === 'show-ask')
-  const isFold = (t: StatusKeyTarget) =>
-    t.keys.every(k => ['toggle-fold', 'show-earlier', 'toggle-collapse'].includes(k.press.action))
+  const targets = statusKeyRows(page, isUnfolded, isCollapsed)
+  const opensAsk = (t: StatusKeyTarget) => t.keys.some(k => k.press.action === 'show-row' && k.press.tab === 'needsYou')
+  const isFold = (t: StatusKeyTarget) => t.keys.every(k => ['toggle-fold', 'toggle-collapse'].includes(k.press.action))
 
   return (
     targets.find(t => t.id === selectedId) ??
-    targets.find(t => t.keys.some(k => k.press.action === 'toggle-fold' && earlierId(k.press.foldId) === selectedId)) ??
     targets.find(opensAsk) ??
     targets.find(t => !isFold(t)) ??
     targets[0] ??

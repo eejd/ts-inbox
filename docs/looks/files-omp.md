@@ -22,17 +22,17 @@ Part of [the look map](../looks.md#files).
 | `omp/src/ask-form-dom.ts` | omp host. Reads form HTML into elements, closing tags as omp's HTML reader does. It imports no omp package. |
 | `omp/src/ask-form-entities.ts` | omp host. Decodes the named entities and numeric references omp's HTML reader decodes. It imports no omp package. |
 | `omp/src/state.ts` | omp host. One JSON file per session under omp's agent folder, with a lock held in the process. `OmpState` extends the shared `Session` with the panel's kept controller state. `upgraded` converts older files. |
-| `omp/src/commands.ts` | omp host. Opens links and paths for omp's `SessionHost`. |
 | `omp/src/theme.ts` | omp host. Maps the panel's styles onto omp's theme. |
 | `omp/src/panel-view.ts` | omp host. Hands omp the panel as a pi-tui `canvas` node on omp 19.2 and as a rows object on omp 18, as the installed pi-tui's exports show. |
-| `omp/src/inbox-model.ts` | omp host. Picks the model for the inbox's calls from the person's providers. |
+| `omp/src/inbox-model.ts` | omp host. Picks the model for the inbox's calls from the person's providers, and the effort to ask it for. |
 | `omp/src/texts.ts` | omp host. The `OMP` host names and parts of the shared guidance, such as its ask rules. |
 | `omp/src/panel.ts` | omp adapter. The panel's ui state, which is the shared controller's `UiState` plus the panel's focus, scroll and open row, its `LookConfig`, the screen it draws, and `drawPanel` and the band. It and the `panel-*.ts` files import no omp package. |
 | `omp/src/panel-lines.ts` | omp adapter. The `Line` and `Entry` types, the lines for rows, buttons and Closed groups, and which button of a line or a Status target has focus. `withUnshownPress` draws a press from its key until the view shows it. |
 | `omp/src/panel-entries.ts` | omp adapter. Each tab's entries: the Asks and Finds groups, the stop line, the PRs tab, the Status page and Help. |
 | `omp/src/panel-keys.ts` | omp adapter. `handleKey`, which maps each key to controller events and the panel's own focus and scroll, `applyEvents`, which runs them through `reduceUi`, `selectedLine`, the line the cursor draws on, and `herdrAnswerOf`, which answers the Herdr install question from y and q on any tab. |
 | `omp/src/panel-text.ts` | omp adapter. Measures, cuts and wraps text that holds ANSI styles, and draws inline Markdown as those styles (`inlineIndented`). |
-| `omp/src/panel-ask-tree.ts` | omp adapter. An open row's Holds up line, context and option lines as ├─, └─ and │ lines. |
+| `omp/src/panel-row-parts.ts` | omp adapter. `partsAt`, the column each part of a row starts at: the title's, or one step in, as `isSteppedIn` says. |
+| `omp/src/panel-ask-tree.ts` | omp adapter. An open row's Holds up line, context and earlier answer, then its answers on ├─, └─ and │ lines. |
 | `omp/src/panel-draw.ts` | omp adapter. Draws a line with its marks and buttons, a banner in its box, and the Herdr install question's answers under its banner. |
 | `omp/src/panel-page.ts` | omp adapter. Draws the Status page's rows: the columns they sit at, the tree, stall words, rules and buttons. |
 | `omp/src/panel-goal.ts` | omp adapter. Draws the Status page's goal section: its heading, the goal or the line that says none is set, its buttons, its text field, the Now line and the milestones. |

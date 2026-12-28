@@ -38,6 +38,36 @@ type UpdateCalls = Pick<
   | 'fetchPrs'
 >
 
+const ledgerRevisions = new WeakMap<Owner, number>()
+
+/** Try again replaces the rows a model call read, but leaves the same conversation in charge of pending sends. */
+export function discardPendingUpdates(owner: Owner) {
+  ledgerRevisions.set(owner, (ledgerRevisions.get(owner) ?? 0) + 1)
+}
+
+function updateHost(m: UpdateCalls, owner: Owner) {
+  const host = m.hostOf(owner)
+  const revision = ledgerRevisions.get(owner)
+  const check = () => {
+    if (revision !== ledgerRevisions.get(owner)) throw new Error('The inbox was read again.')
+  }
+  const update: typeof host.update = change =>
+    host.update(async s => {
+      check()
+      const after = await change(s)
+      check()
+      return after
+    })
+
+  return {
+    ...host,
+    names: CLAUDE_CODE,
+    records: recordsOf(m, owner),
+    inOrder: <T>(fn: () => Promise<T>) => resultsOrder.run(owner.id, fn),
+    update,
+  }
+}
+
 /** Notes the main agent's activity, and runs the Status call when the running turn is due one. */
 export async function noteActivity(m: UpdateCalls, line: string) {
   const owner = currentOwner()
@@ -51,13 +81,7 @@ export async function noteActivity(m: UpdateCalls, line: string) {
       return claimed
     })
     .catch(() => undefined)
-  if (isClaimed)
-    void refreshStatus({
-      ...m.hostOf(owner),
-      names: CLAUDE_CODE,
-      inOrder: fn => resultsOrder.run(owner.id, fn),
-      records: recordsOf(m, owner),
-    })
+  if (isClaimed) void refreshStatus(updateHost(m, owner)).catch(() => undefined)
 }
 
 function catchUpStatus(m: UpdateCalls, owner: Owner, transcript: string): StatusCall {
@@ -72,7 +96,7 @@ function catchUpStatus(m: UpdateCalls, owner: Owner, transcript: string): Status
  * The model's answer to a catch-up over the whole conversation: from a fork of it, or from the transcript when there
  * is nothing to fork.
  */
-async function catchUpReply(m: UpdateCalls, owner: Owner): Promise<CatchUpReply> {
+async function catchUpReply(m: UpdateCalls, owner: Owner, canAsk: () => Promise<boolean>): Promise<CatchUpReply> {
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
   const [{ ledger }, shown, transcript] = await Promise.all([
     m.atoms.session.read(),
@@ -82,6 +106,8 @@ async function catchUpReply(m: UpdateCalls, owner: Owner): Promise<CatchUpReply>
   // The Status call reads the transcript.
   const statusCall = transcript ? catchUpStatus(m, owner, transcript) : null
   const forkedAt = await m.clock.now()
+  if (!(await canAsk())) return { kind: 'superseded' }
+  if (!isCurrent(owner)) return { kind: 'failed', heard: null }
   const forked = await m.model.fork({ prompt: catchUpPrompt(CLAUDE_CODE, ledger, shown), effort: 'low' })
   if (!isCurrent(owner)) return { kind: 'failed', heard: null }
   // A fork has nothing to read until this process sends its first request,
@@ -139,19 +165,17 @@ export async function catchUpNow(m: UpdateCalls) {
  */
 export function updateLedger(m: UpdateCalls) {
   const owner = currentOwner()
+  const host = updateHost(m, owner)
   mod.queue = mod.queue.then(async () => {
     if (!isCurrent(owner)) return
     const previews = await modSessionPreviews(m, owner.id)
     await runUpdates({
-      ...m.hostOf(owner),
+      ...host,
       ...(previews ? { previews } : {}),
-      names: CLAUDE_CODE,
       delegate: () => modDelegate(m.herdr, m, owner.id),
       asksBelow: () => modAsksBelow(m),
-      catchUp: () => catchUpReply(m, owner),
-      inOrder: fn => resultsOrder.run(owner.id, fn),
+      catchUp: (_s, canAsk) => catchUpReply(m, owner, canAsk),
       background: statuses => void statuses,
-      records: recordsOf(m, owner),
     })
     if (!isCurrent(owner)) return
     await clearAnsweredSignIn(m, owner)

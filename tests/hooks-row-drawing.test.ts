@@ -7,9 +7,8 @@ import { PRESS_GUARD_MS, SETTLED_MS } from '../core/view/timing'
 import { inboxView, perTurnStatus } from '../core/view/view'
 import { NO_SESSION_PRS } from '../core/domain/help-steps'
 import { rowKeyPlan } from '../core/view/action-plan'
-import { ROW_COPY } from '../core/view/rows'
 import { w, world } from './hooks-world'
-import { click, PANE, selectRow, leaveAndReturn, replyKey } from './hooks-helpers'
+import { click, PANE, selectRow, replyKey } from './hooks-helpers'
 
 test('in the terminal and desktop looks, an open row’s follow-ups are never split between rows: the terminal gives them a row of their own when they do not fit after its buttons, and desktop draws Reply as a Button and its links box asks for the width of the rest', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
@@ -20,6 +19,7 @@ test('in the terminal and desktop looks, an open row’s follow-ups are never sp
   const view = inboxView({
     ledger,
     lastActions,
+    sent: [],
     notes,
     turns,
     sessionPrs: NO_SESSION_PRS,
@@ -145,20 +145,20 @@ test('in a theme without tone colors, a replied question’s ✓ and its label t
   await pane.press({ key: 'typekey-i1' })
   await pane.input({ key: await replyKey(pane, 'i1'), text: 'Deno', kind: 'change' })
   await pane.press({ key: 'send-i1' })
-  await clock.settle()
+  await clock.advance(SETTLED_MS)
   type Drawn = { type: string; props: Record<string, unknown>; children?: unknown[] }
   const resultIn = (el: Drawn | undefined): Drawn | undefined =>
-    el?.type === 'Text' && el.children?.join('') === '✓ Replied: Deno'
+    el?.type === 'Text' && el.children?.join('') === '✓ ↳ Deno'
       ? el
       : (el?.children ?? [])
           .filter((c): c is Drawn => typeof c === 'object')
           .reduce<Drawn | undefined>((found, c) => found ?? resultIn(c), undefined)
   const doneMark = async () => resultIn(await pane.find({ key: 'row-i1' }))?.props.color
-  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/✓ Replied: Deno/)
+  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/✓ ↳ Deno/)
   expect(await doneMark()).toBe('suggestion')
 
   await selectRow(pane, 'i2')
-  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/✓ Replied: Deno/)
+  expect((await pane.find({ key: 'row-i1' }))?.text).toMatch(/✓ ↳ Deno/)
   expect(await doneMark()).toBe('suggestion')
 })
 
@@ -189,7 +189,7 @@ test('in the terminal, a settled row’s long result label is cut at a word with
 })
 
 for (const surface of ['terminal', 'desktop'] as const)
-  test(`in the ${surface} look, a handed-off task’s result label takes the done color of its ✓`, async ($, on) => {
+  test(`in the ${surface} look, a handed-off task’s result from before the pane opened rests in the muted color`, async ($, on) => {
     mock.clock(on, { now: 1_000_000 })
     world($, on, [])
     await $.session.start({ cwd: '/tmp/project', surface, isInteractive: true })
@@ -209,10 +209,10 @@ for (const surface of ['terminal', 'desktop'] as const)
         ? (row?.props.props as { colors: { after: string } }).colors.after
         : labelIn((await pane.find({ key: 'row-d18' })) as Drawn)?.props.color
 
-    expect(color).toBe('suggestion')
+    expect(color).toBe('inactive')
   })
 
-test('on desktop, a cancelled question’s ✗ is drawn as a shape and a dismissed one’s ✕ as text, so the two read apart, and the terminal labels the dismissed one’s Reopen as plainly as any other button', async ($, on) => {
+test('on desktop, a cancelled question’s ✗ is drawn as a shape and a dismissed one’s ✕ as text, so the two settled rows read apart', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   w.paneState = { isShown: true, isFocused: true }
@@ -232,23 +232,16 @@ test('on desktop, a cancelled question’s ✗ is drawn as a shape and a dismiss
     id: 'i2',
     reason: 'no longer applies: voice already takes over',
   } as never)
-  await clock.advance(SETTLED_MS)
-  await leaveAndReturn(pane, clock, 'needsYou')
-  await pane.press({ key: 'fold-question' })
   await clock.settle()
-  expect((await pane.find({ key: 'reopen-i1', type: 'Button' }))?.props.label).toBe(ROW_COPY.reopen)
 
   const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
   await clock.settle()
-  await desktop.post({ isUnfolded: true }, { in: 'fold-question' })
-  await clock.settle()
-  const cancelledMark = (await desktop.find({ key: 'closed-i2-mark' }))?.children.find(
+  const cancelledMark = (await desktop.find({ key: 'settled-i2-mark' }))?.children.find(
     c => typeof c === 'object' && (c as { type?: string }).type === 'Svg',
   ) as { props: { alt?: string } } | undefined
   expect(cancelledMark?.props.alt).toBe('✗')
-  expect((await desktop.find({ key: 'closed-i1' }))?.text).toMatch(/✕/)
-  expect(await desktop.find({ key: 'closed-i1-mark' })).toBeUndefined()
+  expect((await desktop.find({ key: 'settled-i1' }))?.text).toMatch(/✕/)
 })
 
 test('on desktop at 30 and 56 columns, an unselected row’s title keeps every word its two lines hold, and is cut only past them: between words, or inside a word only when one word is wider than a line', async ($, on) => {
@@ -334,7 +327,7 @@ test('in the terminal and desktop looks, a question’s context draws whole, mut
   }
 })
 
-test('in the terminal and desktop looks, a recommended answer with a description draws its reason after the description on its own line, the earlier answer draws between the context and the answers, and the answers hang on the row’s tree', async ($, on) => {
+test('in the terminal and desktop looks, a recommended answer with a description draws its reason after the description on its own line, the earlier answer draws between the context and the answers, and only the answers hang on the row’s tree', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   w.paneState = { isShown: true, isFocused: true }
@@ -366,12 +359,13 @@ test('in the terminal and desktop looks, a recommended answer with a description
     const optionAt = texts.findIndex(t => t.includes('Touch thumb and finger together'))
     expect([contextAt < earlierAt, earlierAt < optionAt], look).toEqual([true, true])
     if (look === 'terminal') {
-      for (const key of ['trunk-d11', 'tree-context', 'tree-option-0', 'tree-option-1', 'tree-holds-up'])
+      for (const key of ['tree-option-0', 'tree-option-1'])
         expect(await pane.find({ key }), `${look} ${key}`).toBeTruthy()
+      for (const key of ['tree-holds-up', 'tree-context', 'tree-earlier'])
+        expect(await pane.find({ key }), `${look} ${key}`).toBeFalsy()
     } else {
-      expect(await pane.find({ key: 'row-d11-trunk' }), look).toBeTruthy()
       expect(await pane.find({ key: 'row-d11-option-0-tree' }), look).toBeTruthy()
-      expect(await pane.find({ key: 'row-d11-holds-up-tree' }), look).toBeTruthy()
+      expect(await pane.find({ key: 'row-d11-holds-up-tree' }), look).toBeFalsy()
     }
   }
 })

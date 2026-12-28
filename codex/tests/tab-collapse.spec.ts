@@ -5,8 +5,9 @@ import { PRESS_GUARD_MS } from '../../core/view/timing'
 import { updateState } from '../src/state'
 import { makeServer } from '../src/server'
 import TAB_HTML from '../src/tab.html'
-import { fakeRunner, removeTempDir, tempDir } from './helpers'
+import { fakeRunner, tempDir } from './helpers'
 import { pendingCheck } from './pending'
+import { builtTab } from './built-tab'
 import { task } from './row-actions-fixtures'
 
 test('the built tab closes the reply field of a row it collapses and keeps the draft, and two quick collapses stay collapsed whatever order the answers arrive in', async () => {
@@ -51,7 +52,9 @@ test('the built tab closes the reply field of a row it collapses and keeps the d
       request.method === 'ui/initialize'
         ? Promise.resolve({ jsonrpc: '2.0', id: request.id, result: {} })
         : handle({ ...request, params: { ...request.params, _meta: { thread_id: 'renderer' } } })
-    const name = String(request.params?.name ?? '')
+    const args = request.params?.arguments as { press?: { action?: string } } | undefined
+    const isWordsSave = args?.press?.action === 'keep-typed'
+    const name = isWordsSave ? 'keep-typed' : String(request.params?.name ?? '')
     const view = name === 'inbox_view' ? ++viewsAsked : null
     const deliver = async () => {
       const data = await response
@@ -107,7 +110,7 @@ test('the built tab closes the reply field of a row it collapses and keeps the d
     await until(() => held.some(h => h.name === 'inbox_view'))
     pressTitle('Tag the release')
     assert.ok(openRow() === null, 'a row is open')
-    assert.equal(held.filter(h => h.name === 'inbox_press').length, 2)
+    assert.equal(held.filter(h => h.name === 'inbox_press').length, 1)
     isHolding = false
     for (const h of held.splice(0)) {
       let isTaken = false
@@ -115,11 +118,141 @@ test('the built tab closes the reply field of a row it collapses and keeps the d
       await until(() => isTaken)
       assert.ok(openRow() === null, `a row opened after a held ${h.name} answer`)
     }
+    await until(() => pressesTaken === 4)
+    assert.ok(openRow() === null, 'a row opened after the second save')
     const asked = viewsAsked
     await until(() => latestViewTaken > asked)
     assert.ok(openRow() === null, 'a row opened after the next poll')
   } finally {
     await host.happyDOM.close()
-    await removeTempDir(dir, handle)
+    await handle.settled()
+  }
+})
+
+test('a click anywhere on an open row folds it, except on or just beside a button or its reply field, and a second click of a double-click does nothing', async () => {
+  const [first] = task().ledger.items
+  assert.ok(first !== undefined, 'the fixture has a task')
+  const question = {
+    ...first,
+    kind: 'question' as const,
+    ask: 'Ship it today?',
+    context: 'The build passed an hour ago.',
+    options: ['Ship', 'Wait'],
+    helps: [{ kind: 'terminal' as const, command: 'npm login', name: 'npm login' }],
+  }
+  const tab = await builtTab([question], {}, { isPressHeld: true })
+  const host = tab.document.defaultView
+  assert.ok(host !== null, 'the tab has a window')
+  const find = (selector: string) => {
+    const found = tab.document.querySelector(selector)
+    assert.ok(found !== null, `${selector} is drawn`)
+    return found
+  }
+  type At = { clientX?: number; clientY?: number; detail?: number }
+  const down = (selector: string, at: At = {}) =>
+    find(selector).dispatchEvent(new host.MouseEvent('pointerdown', { bubbles: true, ...at }))
+  const up = (selector: string, at: At = {}) =>
+    find(selector).dispatchEvent(new host.MouseEvent('click', { bubbles: true, detail: 1, ...at }))
+  const click = (selector: string, at: At = {}) => {
+    down(selector, at)
+    up(selector, at)
+  }
+  const place = (selector: string) => {
+    find(selector).getBoundingClientRect = () => new host.DOMRect(100, 100, 80, 28)
+  }
+  const isOpen = () => tab.document.querySelector('.row.selected') !== null
+  const reopen = () => {
+    click('.row button.line')
+    assert.ok(isOpen(), 'a click on the folded row opens it')
+  }
+  const answer = '.row.selected .option-button button'
+  const isAnswered = () => tab.document.querySelector('.row.settled') !== null
+  try {
+    await tab.until(isOpen)
+    for (const whole of ['.row.selected', '.row.selected .context-line', '.row.selected button.line']) {
+      click(whole)
+      assert.ok(!isOpen(), `a click on ${whole} folds the row`)
+      reopen()
+    }
+    place('.row.selected .option-button button')
+    for (const [x, y, where] of [
+      [182, 114, 'just right of an answer'],
+      [140, 95, 'just above an answer'],
+    ] as const) {
+      click('.row.selected .option-choice', { clientX: x, clientY: y })
+      assert.ok(isOpen(), `a click ${where} leaves the row open`)
+    }
+    click('.row.selected .option-choice', { clientX: 300, clientY: 114 })
+    assert.ok(!isOpen(), 'a click on the blank space beside an answer folds the row')
+    reopen()
+    click('.row button.line', { detail: 2 })
+    assert.ok(isOpen(), 'the second click of a double-click does not fold an open row')
+    click('.row.selected button.line')
+    assert.ok(!isOpen(), 'a single click folds it')
+    click('.row button.line', { detail: 2 })
+    assert.ok(!isOpen(), 'the second click of a double-click does not open a row')
+    reopen()
+    click(answer, { detail: 2 })
+    assert.ok(isOpen() && !isAnswered(), 'the second click of a double-click presses no button')
+    const copy = [...tab.document.querySelectorAll('button')].find(b => b.textContent === 'Copy npm login')
+    assert.ok(copy !== undefined, 'the copy button is drawn')
+    const beforeCopy = tab.heldPresses()
+    copy.click()
+    await tab.until(() => tab.heldPresses() === beforeCopy + 1)
+    await tab.until(() => {
+      tab.releasePresses()
+      return tab.document.querySelector('.copy-box') !== null
+    })
+    click('.row.selected .copy-box .muted')
+    assert.ok(isOpen(), 'a click on the label of the box with the text to copy leaves the row open')
+    const reply = [...tab.document.querySelectorAll('button')].find(b => b.textContent === 'Reply')
+    assert.ok(reply !== undefined, 'Reply is drawn')
+    reply.click()
+    assert.ok(isOpen(), 'Reply leaves the row open')
+    click('.row.selected textarea')
+    assert.ok(isOpen(), 'a click in the field leaves the row open')
+    down('.row.selected textarea')
+    up('.row.selected .context-line')
+    assert.ok(isOpen(), 'a drag out of the field leaves the row open')
+    click(answer)
+    await tab.until(() => tab.heldActions().includes('answer'))
+    assert.match(find('.row.settled').textContent, /Ship it today\?·Sending: Ship/)
+    tab.releasePresses()
+  } finally {
+    await tab.close()
+  }
+})
+
+test('a row folded and opened again stays open with its box when the server takes the newest press first', async () => {
+  const [first] = task().ledger.items
+  assert.ok(first !== undefined, 'the fixture has a task')
+  const item = { ...first, helps: [{ kind: 'terminal' as const, command: 'npm login', name: 'npm login' }] }
+  const tab = await builtTab([item], {}, { isPressHeld: true })
+  const line = () => {
+    const found = tab.document.querySelector('.row button.line') as { click(): void } | null
+    assert.ok(found !== null, 'the row is drawn')
+    return found
+  }
+  const isOpen = () => tab.document.querySelector('.row.selected') !== null
+  try {
+    await tab.until(isOpen)
+    line().click()
+    line().click()
+    const copy = [...tab.document.querySelectorAll('button')].find(b => b.textContent === 'Copy npm login')
+    assert.ok(copy !== undefined, 'the copy button is drawn')
+    copy.click()
+    await tab.until(() => tab.heldPresses() > 0)
+    let answered = 0
+    while (tab.heldPresses() > 0) {
+      tab.releaseNewestPress()
+      answered++
+      await tab.until(() => tab.answeredPresses() === answered)
+    }
+    const views = tab.answeredViews()
+    await tab.until(() => tab.answeredViews() > views + 1)
+    assert.ok(isOpen(), 'the row folded by itself')
+    assert.ok(tab.document.querySelector('.copy-box') !== null, 'the box with the text to copy is gone')
+  } finally {
+    await tab.close()
   }
 })

@@ -4,6 +4,7 @@ import { PRESS_LABEL } from '../../core/remote/herdr-labels'
 import { herdrIo, queueIoOn } from '../src/io'
 import { REMOTE_APP_HOME, REMOTE_WRITE, addressOn, machineOf } from '../src/machine'
 import { follow } from '../src/follow'
+import type { HeldRead } from '../src/reads'
 import { HOME_LABEL, SESSION_LABEL } from '../../core/remote/herdr-labels'
 import { HostTasks, NO_WAIT } from './host-tasks'
 
@@ -38,6 +39,7 @@ test('the look follows a labeled terminal on another machine, under the app home
     sessionId: 's4',
     machine: 'box',
     appHome: null,
+    agent: 'Claude',
   })
   const named = where({ [SESSION_LABEL]: 's4', [HOME_LABEL]: '/srv/me/herdr' })
   expect(follow(named, 'box/tab1', null)).toMatchObject({ appHome: '/srv/me/herdr' })
@@ -98,10 +100,7 @@ test('a Windows app home a terminal names is kept here and on another machine, w
   expect(follow(where('tab1', 't4'), 'tab1', null)).toMatchObject({ machine: null, appHome: 'D:\\herdr' })
   expect(follow(where('box/tab1', 'box/t4'), 'box/tab1', null)).toMatchObject({ machine: 'box', appHome: 'D:\\herdr' })
   const c = calls()
-  expect(await herdrIo(c.calls).placeOn('box', 'D:\\herdr').read('s4', NO_WAIT)).toEqual({
-    is: 'unsupported',
-    why: 'Reading an inbox on a Windows machine from another machine is not supported yet.',
-  })
+  expect(await herdrIo(c.calls).placeOn('box', 'D:\\herdr').read('s4', NO_WAIT)).toEqual({ is: 'unsupported' })
   expect(c.ran).toEqual([])
   expect(c.reads).toEqual([])
 })
@@ -185,7 +184,7 @@ test('a host that names its app home is read there without asking', async () => 
   expect(c.reads).toEqual([{ path: '/srv/me/herdr/inbox/sessions/s4.json', on: 'box' }])
 })
 
-test('a check reads the file again only when its checksum changed', async () => {
+test('a check reads the file again only when it changed since the read its caller holds', async () => {
   const c = calls()
   let sum = '1 10'
   c.calls.exec = async () => ({ code: 0, stdout: `${sum} /p`, stderr: '' })
@@ -194,15 +193,30 @@ test('a check reads the file again only when its checksum changed', async () => 
     return JSON.stringify({ format: 999 })
   }
   const place = herdrIo(c.calls).placeOn('box', '/h')
-  expect(await place.read('s4', NO_WAIT, true)).toEqual({ is: 'newer', format: 999 })
-  expect(await place.read('s4', NO_WAIT, true)).toEqual({ is: 'unchanged' })
-  expect(await place.read('s4', NO_WAIT)).toEqual({ is: 'newer', format: 999 })
+  const newer: HeldRead = { is: 'newer', format: 999 }
+  const first = (await place.read('s4', NO_WAIT)) as HeldRead
+  expect(first).toEqual(newer)
+  expect(await place.read('s4', NO_WAIT, () => first)).toEqual({ is: 'unchanged' })
+  expect(await place.read('s4', NO_WAIT)).toEqual(newer)
   sum = '2 10'
-  expect(await place.read('s4', NO_WAIT, true)).toEqual({ is: 'newer', format: 999 })
-  expect(c.reads.length).toBe(3)
+  expect(await place.read('s4', NO_WAIT, () => first)).toEqual(newer)
+  expect(await place.read('s4', NO_WAIT, () => first)).toEqual(newer)
+  expect(c.reads.length).toBe(4)
 })
 
-test('a machine Herdr cannot reach makes the read unreachable, and one that names no app home refuses it', async () => {
+test('a file on another machine that read as half-written is read again though its checksum is the same', async () => {
+  const c = calls()
+  let text = '{"format": 9'
+  c.calls.exec = async () => ({ code: 0, stdout: '1 10 /p', stderr: '' })
+  c.calls.readTextFile = async () => text
+  const place = herdrIo(c.calls).placeOn('box', '/h')
+  const torn = (await place.read('s4', NO_WAIT)) as HeldRead
+  expect(torn).toEqual({ is: 'torn' })
+  text = JSON.stringify({ format: 999 })
+  expect(await place.read('s4', NO_WAIT, () => torn)).toEqual({ is: 'newer', format: 999 })
+})
+
+test('a machine Herdr cannot reach makes the read unreachable, and one that names no app home fails it', async () => {
   const c = calls()
   c.calls.exec = async () => {
     throw new Error('machine box is unreachable')
@@ -221,7 +235,7 @@ test('a machine Herdr cannot reach makes the read unreachable, and one that name
   })
   c.calls.exec = async () => ({ code: 255, stdout: '', stderr: 'no shell' })
   expect(await herdrIo(c.calls).placeOn('box').read('s4', NO_WAIT)).toEqual({
-    is: 'refused',
+    is: 'read-failed',
     reason: 'no app home on box',
   })
 })

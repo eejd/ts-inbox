@@ -1,6 +1,6 @@
 import type { PrCheck, PrStatus, PrThread, PrView } from '../../types'
 import { blockingChecks } from './pr-checks'
-import { clip, drawableText } from './text'
+import { clip, drawableText, plural } from './text'
 import { forgeName, forgeOfRef, forgeOfRepo, gitlabParts, prName, prNoun, prNumberText } from './forge'
 
 const NL = '\n'
@@ -49,27 +49,26 @@ function threadsWaiting(count: number): string {
   return `${count} ${count === 1 ? 'thread' : 'threads'} waiting on you`
 }
 
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`
-}
-
 /**
  * "Blocked" names only what waits on the person,
  * since the rows under the block list each check and thread. Once nothing does, "Waiting" names what waits on
  * others: a thread sent to the agent or on changed lines, which is still open on GitHub, an approval, a running check.
  * Requested changes block only while something else waits on the person. After that only the reviewer can clear
  * them, so the PR reads "Waiting on the reviewer". `agent` names the host's agent, as in "sent to Codex".
- * `text` is the whole line. `head` is its status words, as "Blocked". `unlisted` is the reasons no row below the block lists.
+ * `text` is the whole line. `head` is its status words, as "Blocked". `summary` is the head with its first reason, as
+ * "Blocked: 1 failing check", and the head alone once ready. `unlisted` is the reasons no row below the block lists.
  */
 export function readiness(
   pr: PrView,
   isSent: IsThreadSent = () => false,
   agent = 'Claude',
-): { status: PrStatus; text: string; head: string; unlisted: string[] } {
+): { status: PrStatus; text: string; head: string; summary: string; unlisted: string[] } {
   const result = (status: PrStatus, head: string, reasonList: string[] = [], joint = ': ') => {
     const reasons = reasonList.join(', ')
     const unlisted = status === 'ready' ? [] : reasonList.filter(r => !listed.includes(r))
-    return { status, text: reasons ? `${head}${joint}${reasons}` : head, head, unlisted }
+    const [first] = status === 'ready' ? [] : reasonList
+    const summary = first === undefined ? head : `${head}${joint}${first}`
+    return { status, text: reasons ? `${head}${joint}${reasons}` : head, head, summary, unlisted }
   }
   const listed: string[] = []
   if (pr.state === 'MERGED') return result('merged', 'Merged')

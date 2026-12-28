@@ -8,14 +8,15 @@
 # with scripts/check-versions.mjs, that the comparison page matches its parts, with
 # scripts/build-compare-page.mjs, that types/index.d.ts matches its parts, with
 # scripts/build-types.mjs, that the inbox tools' input types match their
-# schemas, with scripts/build-tool-inputs.mjs, that no Codex server test waits on ticks, with
+# schemas, with scripts/build-tool-inputs.mjs, that each host's copy of the skill for faults in Inbox matches its
+# template, with scripts/build-report-skill.mjs, that no Codex server test waits on ticks, with
 # scripts/check-tick-waits.mjs, that the Herdr look resets no lock only in a finally block, with
 # scripts/check-finally-locks.mjs, that every hover and press fill in the Codex tab, the Herdr look and the desktop
 # pane is a rounded box, with scripts/check-fill-shape.mjs, its types with tsc, and its tests with
 # `claude plugin test`. Then that no Status replay pattern's short last word also matches longer words, with
 # scripts/check-replay-patterns.ts. Then the Codex plugin in codex/, the omp extension in
-# omp/, the Herdr look in herdr/ (each built into the working tree), the Exact
-# client tests in exact/tests, and, when the Herdr app is installed, a load of
+# omp/, the Herdr look in herdr/, the Antigravity host in antigravity/ (each
+# built into the working tree), the Exact client tests in exact/tests, and, when the Herdr app is installed, a load of
 # the built Herdr mod in the app's own runtime with `herdr-app check`. Then a short fixed-seed fuzz run of the Herdr
 # look, the omp panel and the shared row stepper, with scripts/fuzz.sh. Last, on a branch other than next or
 # main, that the branch's commits change no built bundle, with
@@ -86,6 +87,7 @@ check "types parts" node "$DIR/scripts/build-types.mjs" --check
 # The inbox tools' inputs come from their schemas, not from the MCP tools of
 # the session that last wrote the engine types, which tsconfig.json leaves out.
 check "tool inputs" node "$DIR/scripts/build-tool-inputs.mjs" --check
+check "report skill" node "$DIR/scripts/build-report-skill.mjs" --check
 check "tick waits" node "$DIR/scripts/check-tick-waits.mjs"
 check "finally locks" node "$DIR/scripts/check-finally-locks.mjs"
 check "fill shape" node "$DIR/scripts/check-fill-shape.mjs"
@@ -112,6 +114,14 @@ check "tests" claude plugin test "$DIR"
 cases=$(mktemp -d)
 check "eval cases" sh -c '"$1/node_modules/.bin/esbuild" "$1/evals/check-cases.ts" --bundle --platform=node \
     --format=esm --outfile="$2/check-cases.mjs" --log-level=warning && node "$2/check-cases.mjs" "$1"' _ "$DIR" "$cases"
+check "eval integrity" sh -c '"$1/node_modules/.bin/esbuild" "$1/evals/check-integrity.ts" --bundle --platform=node \
+    --format=esm --outfile="$2/check-integrity.mjs" --log-level=warning && node "$2/check-integrity.mjs" "$1"' _ "$DIR" "$cases"
+check "eval mutations" sh -c '"$1/node_modules/.bin/esbuild" "$1/evals/check-mutations.ts" --bundle --platform=node \
+    --format=esm --outfile="$2/check-mutations.mjs" --log-level=warning && node "$2/check-mutations.mjs"' _ "$DIR" "$cases"
+check "eval compare power" sh -c '"$1/node_modules/.bin/esbuild" "$1/evals/check-compare-power.ts" --bundle --platform=node \
+    --format=esm --outfile="$2/check-compare-power.mjs" --log-level=warning && node "$2/check-compare-power.mjs"' _ "$DIR" "$cases"
+check "eval release gate" sh -c '"$1/node_modules/.bin/esbuild" "$1/evals/check-release-gate.ts" --bundle --platform=node \
+    --format=esm --outfile="$2/check-release-gate.mjs" --log-level=warning && node "$2/check-release-gate.mjs" "$1"' _ "$DIR" "$cases"
 rm -rf "$cases"
 
 # The patterns the Status replays' facts match a page with, with no model calls.
@@ -147,18 +157,6 @@ else
     check "omp tests" bun test --cwd "$DIR/omp" tests
 fi
 
-# Antigravity runs its type check and tests here. Its local plugin build runs separately.
-if ! command -v bun >/dev/null 2>&1; then
-    echo "  x antigravity: not checked. Install Bun: https://bun.sh"
-    status=1
-elif [ ! -d "$DIR/antigravity/node_modules" ]; then
-    echo "  x antigravity: not checked. Install its tools once: bun install --cwd $DIR/antigravity --frozen-lockfile --ignore-scripts"
-    status=1
-else
-    check "antigravity types" npm --prefix "$DIR/antigravity" run --silent types
-    check "antigravity tests" bun test --cwd "$DIR/antigravity" tests
-fi
-
 # The Herdr look in herdr/: its mod builds, its types and its tests, which load the built mod. Its types check against
 # the type files of the Herdr app installed here, which herdr/herdr-types.ts copies in.
 if ! command -v bun >/dev/null 2>&1; then
@@ -171,6 +169,20 @@ else
     check "herdr build" npm --prefix "$DIR/herdr" run --silent build
     check "herdr types" npm --prefix "$DIR/herdr" run --silent types
     check "herdr tests" bun test --cwd "$DIR/herdr" tests
+fi
+
+# The Antigravity host in antigravity/: its plugin builds, its types and its tests. The build copies the Herdr mod built
+# above.
+if ! command -v bun >/dev/null 2>&1; then
+    echo "  x antigravity: not checked. Install Bun: https://bun.sh"
+    status=1
+elif [ ! -d "$DIR/antigravity/node_modules" ]; then
+    echo "  x antigravity: not checked. Install its tools once: bun install --cwd $DIR/antigravity --frozen-lockfile --ignore-scripts"
+    status=1
+else
+    check "antigravity build" npm --prefix "$DIR/antigravity" run --silent build
+    check "antigravity types" npm --prefix "$DIR/antigravity" run --silent types
+    check "antigravity tests" bun test --cwd "$DIR/antigravity" tests
 fi
 
 # The Exact Web and iOS clients in exact/: types and unit tests for bridge projection, recovery, motion and local actions.

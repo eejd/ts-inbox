@@ -6,10 +6,15 @@ Inbox provides immediately apparent relief here by giving your agent an organize
 
 Even better, Inbox provides your agent a place to surface latent issues and opportunities, ones that it might otherwise gloss over in the interest of exclusively addressing the task at hand.
 
-Inbox is available for Claude Code in the terminal and desktop app, Codex in the ChatGPT desktop app, omp in the terminal, and the Antigravity CLI. In the Herdr app, it can also open in a pane beside the terminal. Each variant is uniquely crafted for each platform, but works in same fundamental way in all of them.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-in-six-apps-dark.png">
+  <img src="docs/images/inbox-in-six-apps-light.png" width="880" alt="Six overlapping inbox panes: Codex in front, then Antigravity, the Claude desktop app, Claude Code, omp and Herdr. Codex's asks how long to keep a guest's cart.">
+</picture>
+
+Inbox is available for Claude Code in the terminal and desktop app, Codex in the ChatGPT desktop app, Antigravity in its desktop app or its CLI inside Herdr, and omp in the terminal. In the Herdr app, it can also open in a pane beside the terminal. Each variant is uniquely crafted for each platform, but works in the same fundamental way in all of them.
 
 ## How it works
-https://github.com/user-attachments/assets/a493119c-4d8b-46e0-a18a-bd0ecf041b6b
+https://github.com/user-attachments/assets/44672164-e88c-4c9a-97a4-56b87d38ab69
 
 
 ## Install
@@ -146,31 +151,25 @@ Only Sonnet is tested. Another model may work, but nobody has checked how well.
 
 Your provider bills each call at that model's rate.
 
-If `@inbox` is unset, or names a model omp cannot use, such as an unknown model
-or one you are not signed in to, the inbox uses the next choice. The panel's
-footer shows the model it uses. A model that omp can use but that fails when
-called does not fall through: that update fails, and the next reply retries it.
-Without a usable model, the footer says "no inbox model: set @inbox" and the
-inbox cannot update.
+[docs/cost.md](docs/cost.md#models-in-omp) says what happens when a model fails.
 
 ### Antigravity
 
-For the Antigravity CLI, `agy`, the inbox shows only in a Herdr app pane.
-It needs agy 1.5.28 or later, signed in, and was last checked live with agy
-1.5.30. It installs from a clone, with Git, Node.js 22 or later and npm:
+Runs in `Antigravity.app`'s side pane (`+` -> **Plugins** -> **Inbox**) or, for `agy` CLI,
+in a Herdr pane. Needs `agy` 1.5.30+ signed in (checked with 1.6.4 and the app 2.43.1) for
+inbox model calls, plus Git and Node.js 22+.
+
+After each reply, Inbox makes about two small model calls through your own `agy` sign-in, and they count toward your plan.
 
 ```sh
 git clone https://github.com/petekp/inbox
 cd inbox
-npm ci --ignore-scripts
-npm --prefix antigravity run build
 node antigravity/plugin/dist/install.mjs --home "$HOME"
 ```
 
-The last command also installs the inbox's Herdr mod. Then start a new agy
-session in a Herdr app terminal, send a first message, and open the pane as
-[antigravity/README.md](antigravity/README.md#open-the-inbox) says. That
-page also covers updating and what keeps the inbox off.
+This also installs the Herdr mod when Herdr is present. See
+[antigravity/README.md](antigravity/README.md#open-the-inbox) for opening,
+updating and what keeps it off.
 
 ### For all
 
@@ -179,8 +178,8 @@ the GitLab CLI, `glab`, signed in.
 
 ## Using it
 
-Type `/inbox` in Claude Code or omp, or open the Inbox tab in the ChatGPT app. The
-inbox has four tabs: Status, Asks, Finds and PRs.
+Type `/inbox` in Claude Code, omp or Antigravity, or open the Inbox tab in the
+ChatGPT app. The inbox has four tabs: Status, Asks, Finds and PRs.
 
 A new session starts empty. As your agent works, it can record questions,
 tasks and findings. After a reply, the inbox updates the rows and Status.
@@ -197,17 +196,16 @@ names what the session is focused on now, then each part of the work with
 where it stands. A part idle for a day says how long. Subagents and other work
 running under a part show beneath it. A part that waits on a question or task
 of yours says so, and View opens it. Once you've seen finished work,
-it folds into a count you can open.
+it leaves the page.
 
 You can set a goal with a finish line, such as "2.5 in the store". The page
-then groups the work under the goal's milestones, and the inbox keeps the goal
-and its milestones current. You can edit or remove the goal at any time. One
-you typed stays until it is met. One the inbox inferred moves on when the work
-does.
+then groups the work under the goal's milestones. Work outside the
+goal and finished work fold to one line each. The inbox keeps the goal and its
+milestones current. You can edit or remove it any time. One you typed stays
+until it is met. One the inbox inferred moves on when the work does.
 
-The inbox updates Status after a reply. During a long turn it can also
-refresh Status on a tool call after ten minutes. A failed update shows on
-the page.
+In a long turn, Status can update on a tool call after ten minutes. A
+failed update shows on the page.
 
 ### Asks
 
@@ -216,7 +214,7 @@ Questions the agent asked you, and tasks only you can do.
 The agent can record a question as it works. After a reply, the inbox also
 looks for unanswered questions. The recommended answer comes first.
 Press an answer and it goes to the agent as your message, a few seconds later,
-so Undo can take back a wrong press. You can also type
+so Cancel can take back a wrong press. You can also type
 your own reply, or press Explain to have the agent say more before you decide.
 
 When a question is a design choice, such as two layouts or two ways to build a
@@ -251,8 +249,8 @@ merge conflicts. You can ask the agent to address comments, draft a reply,
 fix a check, resolve conflicts or merge. Failed checks offer Fix. A cancelled
 check can offer Re-run if no check in that run failed. When a PR merges or closes, you
 can press Undo to keep it on the tab. Clear merged and closed clears any
-that stay, except your current branch's own. You can reopen dismissed PRs
-from Closed.
+that stay, except your current branch's own. To bring back a PR you
+dismissed, ask your agent for it by its number.
 
 Your agent can also put the PRs in an order, such as which to merge first. The
 tab lists them first, in that order, with the reason above them. When
@@ -261,9 +259,9 @@ a ranked PR changes, the tab says so and offers Rank again.
 ### It keeps itself up to date
 
 When you answer a question in your own message, a task gets done, or the
-agent fixes a finding, the inbox closes the item. Closed items fold away under
-the open ones, each with how it ended. One you dismissed keeps Reopen there for
-the rest of the session.
+agent fixes a finding, the inbox closes the item. A closed item shows how it
+ended for a few seconds, with Undo, then leaves the list. To bring one back
+later, ask your agent.
 
 The agent reads the inbox too. Beside each of your prompts, it sees what's
 still open and what you answered, even after the conversation is compacted.
@@ -284,7 +282,13 @@ Help lists the keys and what each mark means.
   the pane are checked on the Claude Code engine 2.1.309 and later.
 - **ChatGPT app:** you click, or press the same keys as in the terminal. The
   tab shows no letters.
-- **Herdr app and agy:** see [Herdr app pane](#herdr-app-pane).
+- **Antigravity app:** type `/inbox` and press Enter twice, and the agent opens
+  Inbox in the side pane. To open it without a model call, click **+** in the
+  side pane, then **Plugins**, then **Inbox**. You click, or press the same keys
+  as in the terminal. The pane shows no letters.
+- **Herdr app and agy:** type `/inbox`, and in agy press Enter twice. The inbox
+  opens in a pane beside the terminal. [docs/herdr.md](docs/herdr.md) has the
+  first-time steps and the keys.
 - **omp:** `/inbox` opens the panel over the conversation, and esc closes it.
   Each action shows the letter that runs it, and Reply is `t`. Arrow keys move
   between rows and between a row's buttons, and enter presses the focused
@@ -294,34 +298,13 @@ Help lists the keys and what each mark means.
 
 Claude Code and omp show counts above the prompt and explain why a turn
 stopped. A sign-in problem replaces the empty count line. Claude Code has
-an Open inbox button. The ChatGPT app has no band.
-
-### Herdr app pane
-
-In a Herdr app terminal, the inbox can open in a pane beside the terminal.
-
-1. Start Claude Code or omp in a Herdr app terminal, and type `/inbox`. The
-   first time, the inbox opens in the terminal and asks "Install the inbox's
-   Herdr mod?". Press Install. The ChatGPT app asks the same question on its
-   Inbox tab.
-2. Type `/inbox` again. The inbox opens in a pane to the right of the
-   terminal.
-3. The pane follows the last terminal you focused in its tab. **All** adds
-   other sessions. Use ← and → to switch tabs, `j` and `k` to move between
-   rows, and esc to return to the terminal.
-
-Don't install saves your answer. Run `/inbox herdr` in Claude Code or omp to be
-asked again.
-
-In agy, type `/inbox:open`, and in the Codex CLI send `$inbox:open`.
-[docs/herdr.md](docs/herdr.md) also says how to show what waits on you in
-Herdr's sidebar.
+an Open inbox button. The ChatGPT and Antigravity apps show no counts there.
 
 ### Several agents at once
 
 A coordinator is a session that starts others to do parts of its work. Their
-questions and tasks show in its inbox. A supervisor runs other coordinators,
-and its Herdr pane opens on **Group**, with the asks of every session under it.
+questions and tasks show in its inbox. In Herdr, its page
+also has the questions, tasks, finds and PRs of every session under it.
 [petekp/coordinator](https://github.com/petekp/coordinator) sets this up, and
 [docs/herdr.md](docs/herdr.md#several-agents-at-once) says how.
 
@@ -337,7 +320,9 @@ exchange.
 This covers the Claude Code mod. [codex/README.md](codex/README.md) covers
 the Codex plugin. The omp extension runs the same `gh` and `glab` queries. Its
 update request goes through omp's own connection to the provider of the model
-it uses, and holds the same things as the Claude Code request.
+it uses, and holds the same things as the Claude Code request. The Antigravity
+plugin runs those queries too, and sends its requests through `agy acp` with
+your `agy` sign-in.
 
 **What leaves your machine.**
 
@@ -370,10 +355,9 @@ it uses, and holds the same things as the Claude Code request.
 | `git` | To read the current branch and the remotes (`git branch --show-current`, `git remote -v`), which say whose PRs the PRs tab shows |
 | `gh` | To fill the PRs tab, and to retry a cancelled check's workflow when you press Re-run |
 | `glab` | To fill the PRs tab with GitLab merge requests, and to retry a pipeline when you press Re-run |
-| `sh -c` | In a repository with no GitHub remote and a remote on a host other than gitlab.com, to list the GitLab hosts in glab's config file |
+| `sh -c` | To list the GitLab hosts in glab's config file, for a remote or merge request on another host. Before opening a file, to find its real path and kind |
 | `ssh -G` | For such a remote on an SSH alias glab does not know, to find the host the alias points to. It connects to nothing. |
-| `open` | When you press a button that opens a link, file or folder |
-| `test -x` | Before opening a file. An executable file is shown in Finder, not run. |
+| `open` | When you press a button that opens a link, file or folder. Folders, executable files and unknown types show in Finder |
 | `herdr pane report-metadata` | Only inside a Herdr pane, to show what waits on you and each tab's count in Herdr's sidebar |
 
 **Messages it sends as you.** When you press an answer or action button, the
@@ -409,11 +393,11 @@ tells Claude a few seconds later, or once Claude's running turn ends.
   conversation's items. It passes the event on unchanged.
 - Your theme setting, to match its colors.
 
-**What it keeps.** Claude Code saves session items and tracked PRs in plugin
-storage. It prunes older saves beyond 40 ended sessions and can remove
-ended sessions sooner if the store fills. It saves question history to find earlier
-answers from the last 180 days across sessions. Items can name people in
-the conversation. Nothing goes to the plugin's author.
+**What it keeps.** Claude Code saves session items, tracked PRs and unsent
+replies locally in plugin storage. It keeps up to 40 ended sessions, or
+fewer if storage fills. Question history finds earlier answers
+across sessions for 180 days. Items can name people. Nothing goes to the
+plugin's author unless you approve a [fault report](docs/fault-reports.md).
 
 It also adds the `/inbox` command.
 

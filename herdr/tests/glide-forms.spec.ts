@@ -1,10 +1,12 @@
 import './gpui-stand-in'
-import { expect, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
 import { SENDING } from '../../core/view/unshown-press'
 import type { Block } from '../src/blocks'
 
 const { framesOf } = await import('./frames')
 const { FRAME_MS } = await import('../../core/view/springs')
+const { CUT_OPACITY } = await import('../../core/view/row-motion')
+const { FIRST_FRAME_AT } = await import('./frame-grid')
 type Step = import('./frames').Step
 const { tabBlocks } = await import('../src/draw')
 const { AGENT, NOW, demoScreen, dismissedPr, dismissedSession, outOn, uiOn, withDismissedAsk } =
@@ -13,6 +15,8 @@ const { demoSession } = await import('../../core/view/demo')
 const { sessionView } = await import('../../core/view/session-view')
 const { NO_HOLDS, SETTLED_MS } = await import('../../core/view/timing')
 const { keyMove } = await import('../src/keys')
+
+setDefaultTimeout(60_000)
 
 const goalFieldOpening = () =>
   framesOf(
@@ -457,5 +461,60 @@ test('a row that settles while its new form reports its height a frame late show
   for (const [name, steps] of cases) {
     const cuts = framesOf(steps, 900, FRAME_MS).cuts.filter(c => c.at >= 0)
     expect({ name, cuts }).toEqual({ name, cuts: [] })
+  }
+})
+
+test('a banner whose text grows by a line shows its new text only once its box holds the whole banner, bottom border included', () => {
+  const banner = (body: string): Block => ({
+    kind: 'banner',
+    id: 'gh notice',
+    banner: { kind: 'hooks-trust', tone: 'notice', lead: 'Notice.', body },
+    buttons: [],
+    feedback: null,
+  })
+  const { fading, heights } = framesOf([
+    [0, [banner('One line')]],
+    [0, [banner('A longer text that takes one more line in the pane than the text it took the place of')]],
+  ])
+  const restsAt = heights.at(-1) ?? NaN
+  const shortBy = new Map(heights.map((height, i) => [FIRST_FRAME_AT + i * FRAME_MS, restsAt - height]))
+  const newText = fading.filter(f => f.id === 'box gh notice' && f.target === 1 && f.at > 100)
+  const cut = newText.filter(f => f.opacity >= CUT_OPACITY && (shortBy.get(f.at) ?? NaN) >= 1)
+  expect({ isTaller: restsAt > (heights[0] ?? NaN), isShown: newText.at(-1)?.opacity, cut }).toEqual({
+    isTaller: true,
+    isShown: 1,
+    cut: [],
+  })
+})
+
+test('a Status line whose Prev line comes or goes keeps the line above it whole', () => {
+  const line = (was: string | null): Block => ({
+    kind: 'status',
+    id: 's1',
+    depth: 0,
+    mark: null,
+    name: 'Sign-in page',
+    isBold: false,
+    nameLevel: 'plain',
+    stall: null,
+    under: [{ text: 'waits on your pick', level: 'muted' }],
+    was,
+    buttons: [],
+  })
+  const prev = 'Prev: write the page'
+  for (const [from, to] of [
+    [prev, null],
+    [null, prev],
+  ] as const) {
+    const { fading, heights } = framesOf([
+      [0, [line(from)]],
+      [0, [line(to)]],
+    ])
+    const dimmed = (part: string) => fading.some(f => f.id === `status ${part} s1` && f.at >= 0 && f.opacity < 1)
+    expect({ isResized: heights[0] !== heights.at(-1), under: dimmed('under'), was: dimmed('was') }).toEqual({
+      isResized: true,
+      under: false,
+      was: true,
+    })
   }
 })

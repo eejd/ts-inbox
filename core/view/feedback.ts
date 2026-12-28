@@ -5,8 +5,9 @@ import type { RowPress } from '../domain/presses'
 import { retryOf, isRepeatOf } from './pressed'
 import { noteText } from './press-reducer'
 import { SETTLED_MS, pendingDeliveryAt, COMPARE_LIMIT_MS, queuedSentAt } from './timing'
-import { isHandedOffDone, isTerminalLike, DOT, deliveryLabel, STOPPED_REASON } from './rows'
-import type { Look, RowView, RowState } from './rows'
+import { isHandedOffDone, isTerminalLike, DOT, deliveryLabel, responseLabel, STOPPED_REASON } from './rows'
+import type { Look, RowView, RowState, SendStep } from './rows'
+import { responseWords } from './response'
 import type { ViewInput } from './view'
 
 export type Feedback =
@@ -15,7 +16,7 @@ export type Feedback =
   | { is: 'working'; label: string; at: number; isHandoff?: true }
   | { is: 'stillOpen'; at: number }
   | { is: 'noComparison'; at: number }
-  /** The labels of a message on its way read as the row draws them, from `deliveryLabel`, as "Queued: Yes" or "Queued reply: Call it hello". */
+  /** The labels of a message on its way read as the row draws them, from `pressLabel`, as "Queued: Fix" or "↳ Queued: Yes". */
   | { is: 'sending'; label: string; at: number; sentAt: number }
   | { is: 'queued'; label: string; at: number }
   | { is: 'unconfirmed'; label: string; at: number }
@@ -47,7 +48,7 @@ export function rowFeedbackText(row: RowView, look: Look): string | null {
  * When a row's press under way began, or null while none is: its talk press waits on the agent's reply, its message is
  * sending, or its open or copy runs. A settled row on its tab that was still in place when the press began waits for it
  * to end, so nothing shifts under the row being worked on. A queued or unconfirmed message does not count, since it can
- * wait a whole turn or for good. A message held for Undo counts from when its host sent it, so a row that folded while
+ * wait a whole turn or for good. A message held for Cancel counts from when its host sent it, so a row that folded while
  * it was held does not come back.
  */
 export function pressUnderWaySince(f: Feedback | null): number | null {
@@ -86,7 +87,7 @@ export function feedbackOf(
   const delivery = last.delivery
   const pending = pendingDeliveryAt(last, now)
   if (pending === 'queued' || pending === 'unconfirmed')
-    return { is: pending, label: deliveryLabel(pending, last.text, last.reply), at: last.at }
+    return { is: pending, label: pressLabel(pending, last), at: last.at }
   if (delivery?.state === 'failed') return { is: 'notSent', reason: delivery.reason, retry: retryOf(id, last) }
   const isAwaiting = isAwaitingReply(last, turns)
   const isUnreported = last.action === 'compare' && !(reportedAt !== undefined && reportedAt >= last.at)
@@ -104,7 +105,7 @@ export function feedbackOf(
   if (pending === 'sending')
     return {
       is: 'sending',
-      label: deliveryLabel('sending', last.text, last.reply),
+      label: pressLabel('sending', last),
       at: last.at,
       sentAt: queuedSentAt(last),
     }
@@ -115,7 +116,7 @@ export function feedbackOf(
 
   return {
     is: 'done',
-    label: deliveryLabel('arrived', doneLabel(last), last.reply),
+    label: pressLabel('arrived', last),
     at: last.at,
     ...(isHandedStep ? { isHandedStep: true as const } : {}),
     ...(STILL_WAITING_AFTER.has(last.action) ? { isStillWaiting: true as const } : {}),
@@ -197,6 +198,14 @@ export function doneLabel(last: Pick<LastAction, 'action' | 'text'>): string {
   return DONE_LABELS[last.action]?.(last.text) ?? last.text
 }
 
+/** What a press reads at each step of its message's way: what the person sent, after the arrow, or the press's own label. */
+export function pressLabel(step: SendStep, last: Pick<LastAction, 'action' | 'text' | 'reply'>): string {
+  const sent = last.reply ?? (last.action === 'answer' ? last.text : undefined)
+  if (sent !== undefined) return responseLabel(step, sent)
+
+  return deliveryLabel(step, step === 'arrived' ? doneLabel(last) : last.text)
+}
+
 /** Presses after which their row still waits on the person, as a failing check does after Fix. */
 const STILL_WAITING_AFTER = new Set(['check-fix'])
 
@@ -204,16 +213,16 @@ export function isFailure(f: Feedback | null): boolean {
   return f?.is === 'notSent' || (f?.is === 'local' && f.result.state === 'failed')
 }
 
-export type FeedbackTone = 'error' | 'done' | 'muted'
+export type FeedbackTone = 'error' | 'muted'
 
-/**
- * A press result's color. A done result carries the ✓ that says the press was made, in its text or in its row's mark
- * column, and takes that ✓'s color.
- */
-export function feedbackTone(f: Feedback | null): FeedbackTone {
-  if (isFailure(f)) return 'error'
+/** A press result's color at rest. A done result starts in the done color and fades to this, as `resultClock` says. */
+export const feedbackTone = (f: Feedback | null): FeedbackTone => (isFailure(f) ? 'error' : 'muted')
 
-  return f?.is === 'done' || (f?.is === 'local' && f.result.state === 'done') ? 'done' : 'muted'
+export type DoneResult = Extract<Feedback, { is: 'done' | 'local' }>
+
+/** Whether a press's result says it was done, with the ✓ that says so in its text or in its row's mark column. */
+export function isDoneResult(f: Feedback | null): f is DoneResult {
+  return f?.is === 'done' || (f?.is === 'local' && f.result.state === 'done')
 }
 
 export function hasAge(
@@ -308,8 +317,8 @@ export const holdsStatusWhileOut = (kind: PressKind | null): boolean => kind ===
 /**
  * Whether a row in the terminal and desktop looks draws a press status after its title, unless
  * `isStatusUnderActions` places it under the buttons. A status with an age and a Local result that did not fail
- * do. A failure takes its own line above an open row's buttons, in the error color, unless it is an open or copy's,
- * which stays under them.
+ * do. A failure takes its own line under an open row's title, in the error color, unless it is an open or copy's, which
+ * stays under the buttons.
  */
 export function isAfterTitle(f: Feedback): boolean {
   return hasAge(f) || (f.is === 'local' && f.result.state !== 'failed')
@@ -332,6 +341,10 @@ const VERBS = {
 const doneText = (p: LocalResult['parts'][number]) =>
   p.kind === 'scroll' ? 'Shown in the conversation' : `${VERBS[p.kind].done} ${p.name}`
 
+/** Each part of a finished result in words, as "Could not refresh PR #12: gh could not read it". */
+export const partsText = (parts: LocalResult['parts']): string =>
+  parts.map(p => (p.error === null ? doneText(p) : `Could not ${VERBS[p.kind].failed} ${p.name}: ${p.error}`)).join(DOT)
+
 function localText(r: LocalResult, look: Look, there: string | null): string {
   const isPrs =
     r.parts.length > 1 &&
@@ -339,9 +352,7 @@ function localText(r: LocalResult, look: Look, there: string | null): string {
   const isMrs = r.parts.every(p => p.name.startsWith('merge request'))
   const parts = isPrs ? [{ ...r.parts[0]!, name: `${r.parts.length} ${isMrs ? 'merge requests' : 'PRs'}` }] : r.parts
   if (r.state === 'pending') return `${parts.map(p => `${VERBS[p.kind].pending} ${p.name}`).join(DOT)}…`
-  const text = parts
-    .map(p => (p.error === null ? doneText(p) : `Could not ${VERBS[p.kind].failed} ${p.name}: ${p.error}`))
-    .join(DOT)
+  const text = partsText(parts)
   if (r.state === 'failed') return text
   const isCommand = parts.some(p => p.kind === 'copy' && p.isCommand)
 
@@ -364,7 +375,7 @@ const warningOf = (isSendHeld: boolean, sends: boolean, shown: string | null): s
 /**
  * The stopped warning for an open row with `buttons` and the press result `shown` on it, or null. It shows while
  * `isSendHeld`, when a button sends a message, and until the row reads the refusal itself. A row's Mark, such as an
- * answer, sends once its Undo runs out.
+ * answer, sends once its Cancel runs out.
  */
 export const stoppedWarningOf = (isSendHeld: boolean, buttons: Buttons, shown: string | null): string | null =>
   warningOf(
@@ -400,6 +411,7 @@ export function feedbackText(f: Feedback, look: Look, there: string | null = nul
     case 'notSent':
       return `Not sent: ${f.reason}`
     case 'done':
+      if (responseWords(f.label) !== null) return f.label
       return f.isHandedStep ? `✓ Handed off: ${f.label}` : `✓ ${f.label}`
     case 'working':
       return f.label

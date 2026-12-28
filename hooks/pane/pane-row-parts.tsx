@@ -1,40 +1,27 @@
-import type { UiPressArgument } from 'claude-code'
-import type { FoldKind } from '../../types'
-import { groupEmptyText } from '../../core/view/banners'
-import { RESULT_MARK_CELLS, toneSvg } from './desktop-svg'
-import { closedTitleTint } from './pane-title-tint'
+import { RESULT_MARK_CELLS } from './desktop-svg'
+import { closedMarkTint, newTitleTint } from './pane-title-tint'
 import { foldGlyph } from '../../core/view/fold-chevron'
-import type { CountsUnits } from '../../core/view/status-folds'
-import type { FoldProps } from './fold-client'
+import { PANE_PAD_PER_CLIENT_PAD } from './client-copy'
 import { foldClient } from './pane-row-clients'
+import { TAB_COUNT_GAP } from './tabs-client'
 import { heldClients } from './held-clients'
-import { LIST_MARGIN_PT, ROW_PAD_PT } from '../../core/view/layout'
-import type { Tone } from './palettes'
+import { CENTERED_MARK_LEFT_PT, LIST_MARGIN_PT } from '../../core/view/layout'
 import type { Entry, PaneHandlers, PaneRowPartsCtx } from './pane-context'
-import { childPos } from './pane-row-lines'
 import { settledScrollKey } from './pane-selection'
-import type { ClosedLineView } from '../../core/view/closed-line'
 import {
-  DESKTOP_BUTTON_PAD_CELLS,
   DESKTOP_CELL_PT,
   DESKTOP_HAIR_LINES,
-  DESKTOP_LINE_PT,
-  DESKTOP_ROW_PT,
   DESKTOP_MARK_CELLS,
-  DESKTOP_LIST_MARGIN,
-  DESKTOP_ROW_PAD,
   DESKTOP_SECTION_SPACE,
   desktopPad,
   TERMINAL_SECTION_GAP,
+  TERMINAL_SIDE_CELLS,
   FRAME_INSET_PT,
   ROW_COLUMNS,
-  TERMINAL_SIDE_CELLS,
   TREE_LINE_AT,
 } from './pane-sizes'
-import { exactly, type Lines } from './pane-status-tops'
 import { pressRowId, type PrPress } from '../../core/view/pr-press'
 import type { RowPress } from '../../core/domain/presses'
-import { foldGapRows } from '../../core/view/row-parts'
 import {
   DOT,
   type ResultMark,
@@ -43,13 +30,11 @@ import {
   settledLabel,
   settledMark,
   type SettledState,
-  settledTone,
-  shortAgo,
 } from '../../core/view/rows'
-import { earlierLabel, foldLabel } from '../../core/view/closed-fold'
 import {
-  SETTLED_LINE_GAP,
+  SETTLED_BUTTON_CELLS,
   desktopSettledLine,
+  glued,
   terminalSettledCells,
   terminalSettledLabel,
   terminalSettledTitle,
@@ -57,10 +42,7 @@ import {
 } from './terminal-text'
 import { paneUndo } from './pane-undo'
 
-export function paneRowParts(
-  ctx: PaneRowPartsCtx,
-  { setFold, showEarlier, runPress }: Pick<PaneHandlers, 'setFold' | 'showEarlier' | 'runPress'>,
-) {
+export function paneRowParts(ctx: PaneRowPartsCtx, { runPress }: Pick<PaneHandlers, 'runPress'>) {
   const {
     hasClient,
     elements,
@@ -74,38 +56,25 @@ export function paneRowParts(
     space,
     now,
     ui,
+    shownTab,
     Button,
     settledLayout,
     desktopFrame,
     treeRow,
-    ToneSvg,
     desktopHairline,
     markGlyph,
-    markWidth,
+    responseArrow,
   } = ctx
-  /** An empty group's note, starting at `textAt`, the column its Closed fold starts at. */
-  const groupEmpty = (title: string, textAt: number = ROW_COLUMNS.tree.textAt) =>
-    look === 'desktop'
-      ? desktopFrame({
-          key: `empty-${title}`,
-          children: <Text color={pal.muted}>{groupEmptyText(title)}</Text>,
-        })
-      : treeRow('last', null, <Text color={pal.muted}>{groupEmptyText(title)}</Text>, `empty-${title}`, 0, textAt)
   /**
-   * A Finds group's title leads with its kind's mark, since its rows draw none. `aside` is muted text at the title's right end. A title with no mark starts at the edge on desktop,
-   * except under a PR, whose title starts at the text column.
+   * A group's title. On desktop it starts where its rows' checkbox does, or under a PR at the text column. The terminal
+   * starts it over its rows' tree. `aside` is muted text at the title's right end.
    */
-  const groupTitle = (
-    title: string,
-    count: number,
-    mark?: { mark: string; tone: Tone },
-    isUnderPr = false,
-    aside?: string,
-  ) => {
+  const groupTitle = (title: string, count: number, isUnderPr = false, aside?: string) => {
+    const countGap = look === 'desktop' ? TAB_COUNT_GAP : ' '
     const titled = (
       <Text>
         <Text bold>{title}</Text>
-        {count > 0 ? <Text color={pal.muted}>{`${DOT}${count}`}</Text> : null}
+        {count > 0 ? <Text color={pal.muted}>{`${countGap}${count}`}</Text> : null}
       </Text>
     )
     const words = aside ? (
@@ -117,40 +86,20 @@ export function paneRowParts(
     ) : (
       titled
     )
-    const markSvg = mark && ToneSvg ? toneSvg(mark.tone, mark.mark) : null
-    const lead = mark ? (
-      <Box width={RESULT_MARK_CELLS} flexShrink={0}>
-        {ToneSvg && markSvg ? (
-          <ToneSvg
-            source={markSvg.source}
-            alt={mark.mark}
-            width={markSvg.cells * DESKTOP_CELL_PT}
-            height={DESKTOP_LINE_PT}
-          />
-        ) : (
-          <Text color={pal.mark[mark.tone]}>{mark.mark}</Text>
-        )}
-      </Box>
-    ) : null
-    const line = lead ? (
-      <Box flexDirection="row">
-        {lead}
-        {words}
-      </Box>
-    ) : (
-      words
-    )
 
     return look === 'desktop' ? (
       desktopFrame({
         padY: 0,
         padBelow: desktopPad(LIST_MARGIN_PT),
-        mark: lead,
-        ...(lead || isUnderPr ? {} : { markCells: 0 }),
-        children: words,
+        ...(isUnderPr
+          ? { children: words }
+          : {
+              markCells: 0,
+              children: <Box marginLeft={CENTERED_MARK_LEFT_PT / DESKTOP_CELL_PT - DESKTOP_MARK_CELLS}>{words}</Box>,
+            }),
       })
     ) : (
-      <Box paddingLeft={TREE_LINE_AT}>{line}</Box>
+      <Box paddingLeft={TREE_LINE_AT}>{words}</Box>
     )
   }
   const section = (children: JSX.Element | JSX.Element[], padTop: number = blankLine) =>
@@ -213,110 +162,33 @@ export function paneRowParts(
     ) : (
       label
     )
-  /** A Closed line's press: the Undo of a refused notification, or Reopen on a row the person dismissed. */
-  const lineAction = (d: ClosedLineView) => {
-    const { action } = d
-    if (!action) return null
-    if (d.isUndoOfRefusal) return undoButton(action.press, null)
-    return (
-      <Box key={`reopen-${d.id}`} flexDirection="row">
-        <Button
-          key={`reopen-${d.id}`}
-          label={action.label}
-          onPress={(press: UiPressArgument) => void runPress(action.press, press)}
-        />
-      </Box>
-    )
-  }
-  /** A Closed list's line, its branch at `lineAt` under the fold's label and its text one mark in. */
-  const closedRow = (d: ClosedLineView, pos: TreePos, lineAt: number) =>
-    look === 'desktop'
-      ? desktopFrame({
-          key: `closed-${d.id}`,
-          indent: DESKTOP_MARK_CELLS,
-          isMarkHung: false,
-          padY: space.rowPad / 2,
-          mark: markGlyph(d.mark, `closed-${d.id}`, pal.age),
-          side: <Text color={pal.faint}>{shortAgo(now - d.at)}</Text>,
-          children: [
-            <Text wrap="wrap" color={pal.muted}>
-              {d.title}
-            </Text>,
-            <Text wrap="wrap" color={d.isFailed ? pal.tone.error : pal.age}>
-              {d.outcome}
-            </Text>,
-            lineAction(d),
-          ],
-        })
-      : treeRow(
-          pos,
-          null,
-          <Box flexDirection="row">
-            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              <Text wrap="wrap" color={pal.muted}>
-                {d.title}
-              </Text>
-              {resultLine(
-                d.mark,
-                `closed-${d.id}`,
-                pal.muted,
-                <Text wrap="wrap" color={d.isFailed ? pal.tone.error : pal.age}>
-                  {d.outcome}
-                </Text>,
-              )}
-              {lineAction(d)}
-            </Box>
-            <Box width={TERMINAL_SIDE_CELLS} flexShrink={0} justifyContent="flex-end">
-              <Text color={pal.faint}>{shortAgo(now - d.at)}</Text>
-            </Box>
-          </Box>,
-          `closed-${d.id}`,
-          1,
-          lineAt + markWidth,
-          lineAt,
-        )
   /** The terminal's fold control: `label`, a space and the chevron, one Button. */
-  const foldButton = (key: string, label: string, isUnfolded: boolean, toggle: () => void, units?: CountsUnits) => (
+  const foldButton = (key: string, label: string, isUnfolded: boolean, toggle: () => void) => (
     <Button plain dimColor key={`fold-${key}`} label={`${label}\u00a0${foldGlyph(isUnfolded)}`} onPress={toggle}>
-      {units
-        ? [
-            ...units.flat().map((part, n) => (
-              <Text key={`${n}`} {...(unitColor(part.tone) ? { color: unitColor(part.tone)! } : {})}>
-                {part.text}
-              </Text>
-            )),
-            `\u00a0${foldGlyph(isUnfolded)}`,
-          ]
-        : undefined}
+      {`${label}\u00a0${foldGlyph(isUnfolded)}`}
     </Button>
   )
-  /** A counts fold's mark draws in its tone; its other words, and a mark with no tone, in the fold's color. */
-  const unitColor = (tone: CountsUnits[number][number]['tone']) =>
-    tone === 'plain' || tone === null ? null : pal.mark[tone]
   // On desktop a Client takes a click on every cell of the line, where a Button takes one only on its label.
-  /** A fold's line: `label`, then the chevron. Desktop posts its click under `fold-` and `key`. */
+  /**
+   * A fold's line: `label`, then the chevron. Desktop posts its click under `fold-` and `key`, and pads the line by
+   * `pad`, as written on a pane Box.
+   */
   const foldRow = (
     key: string,
     label: string,
     isUnfolded: boolean,
     toggle: () => void,
-    padY = DESKTOP_ROW_PAD,
-    units?: CountsUnits,
-    textAt: number = ROW_COLUMNS.tree.textAt,
-    status?: FoldProps['status'],
+    pad: { padY: number; padBelow: number },
   ) =>
     hasClient ? (
       <Box key={`fold-row-${key}`} position="relative" width="100%">
         {foldClient(elements, `fold-${key}`, {
           markCells: DESKTOP_MARK_CELLS,
           label,
-          ...(units
-            ? { units: units.map(unit => unit.map(part => ({ text: part.text, color: unitColor(part.tone) }))) }
-            : {}),
           isUnfolded,
           chevron: foldGlyph(isUnfolded),
-          padY,
-          ...(status ? { status } : {}),
+          padY: pad.padY / PANE_PAD_PER_CLIENT_PAD,
+          padBelow: pad.padBelow / PANE_PAD_PER_CLIENT_PAD,
           colors: {
             rest: isInline ? null : (pal.card ?? null),
             text: pal.age,
@@ -329,186 +201,191 @@ export function paneRowParts(
       treeRow(
         null,
         null,
-        <Box flexDirection="row">{foldButton(key, label, isUnfolded, toggle, units)}</Box>,
+        <Box flexDirection="row">{foldButton(key, label, isUnfolded, toggle)}</Box>,
         `fold-row-${key}`,
         0,
-        textAt,
+        ROW_COLUMNS.tree.textAt,
       )
     )
-  /** The lines a desktop fold row takes: its chevron's height, in the pane's scroll rows. */
-  const desktopFoldLinesOf = (lines: number, padPt = ROW_PAD_PT): Lines | null =>
-    hasClient && 'Svg' in elements ? exactly((2 * padPt + lines * DESKTOP_LINE_PT) / DESKTOP_ROW_PT) : null
-  const desktopFoldLines = desktopFoldLinesOf(1)
-  /** The button that lists the rest of a Closed fold. */
-  const earlierButton = (kind: FoldKind, label: string) => (
-    <Button plain dimColor key={`earlier-${kind}`} label={label} onPress={() => void showEarlier(kind)} />
-  )
-  /**
-   * A group's Closed fold, its label at `textAt`, where the group's rows start their text. `hasSpaceAbove` says the
-   * space above it is drawn already: by an open row above, with its own blank row under its text, or by a section gap.
-   */
-  const closedFold = (
-    kind: FoldKind,
-    closed: ClosedLineView[],
-    total: number,
-    isUnfolded: boolean,
-    hasSpaceAbove: boolean,
-    textAt: number = ROW_COLUMNS.tree.textAt,
-  ) => {
-    const earlier = earlierLabel(total, closed.length)
-    return closed.length === 0
-      ? []
-      : [
-          ...(space.isFoldGapped && foldGapRows(hasSpaceAbove, !isInline) > 0 ? titleGap(false) : []),
-          foldRow(
-            kind,
-            foldLabel(total),
-            isUnfolded,
-            () => void setFold(kind, !isUnfolded),
-            DESKTOP_LIST_MARGIN,
-            undefined,
-            textAt,
-          ),
-          ...(isUnfolded && look !== 'desktop' && !isInline
-            ? [
-                <Box key={`fold-gap-${kind}`} paddingLeft={textAt}>
-                  <Text color={pal.line}>│</Text>
-                </Box>,
-              ]
-            : []),
-          ...(isUnfolded
-            ? closed.map((d, n) => closedRow(d, childPos(n, closed.length + (earlier ? 1 : 0)), textAt))
-            : []),
-          ...(isUnfolded && earlier
-            ? [
-                look === 'desktop'
-                  ? desktopFrame({
-                      key: `earlier-${kind}`,
-                      indent: DESKTOP_MARK_CELLS,
-                      isMarkHung: false,
-                      padY: space.rowPad / 2,
-                      children: <Box marginLeft={-DESKTOP_BUTTON_PAD_CELLS}>{earlierButton(kind, earlier)}</Box>,
-                    })
-                  : treeRow(
-                      childPos(closed.length, closed.length + 1),
-                      null,
-                      earlierButton(kind, earlier),
-                      `earlier-${kind}`,
-                      1,
-                      textAt + markWidth,
-                      textAt,
-                    ),
-              ]
-            : []),
-        ]
-  }
   const { undoButton, undoPlace } = paneUndo(ctx, { runPress })
+  /**
+   * A terminal settled row: its title in the color it had while open, then its result line, which its button ends at the
+   * row's right edge. The button's cells stay empty once it ends.
+   */
   const settledContent = (
-    what: string,
-    { label, at, delivery, closedAs, reply }: SettledState,
+    id: string,
+    title: (JSX.Element | string)[] | string,
+    state: SettledState,
     undo: RowPress | PrPress | null,
-    mark: ResultMark | null,
-    textCells: number,
-    titleColor?: string,
-  ) => (
-    <Box flexDirection="column">
-      <Text wrap="truncate-end" color={titleColor ?? pal.muted}>
-        {what}
-      </Text>
-      <Box position="relative" flexDirection="row" columnGap={SETTLED_LINE_GAP}>
-        {undo ? (
-          <Box
-            key={settledScrollKey(`undo-${pressRowId(undo)}`, settledLayout)}
-            position="absolute"
-            top={0}
-            bottom={0}
-            left={0}
-            width={1}
-          />
-        ) : null}
-        {resultLine(
-          mark,
-          `settled-${what}`,
-          titleColor ?? pal.muted,
-          <Text wrap="truncate-end" color={settledTone({ delivery, closedAs }) === 'done' ? pal.tone.done : pal.muted}>
-            {terminalSettledLabel(settledLabel(label, delivery, reply), textCells, mark !== null, undo !== null)}
-          </Text>,
-        )}
-        {undo ? undoButton(undo, at) : null}
-      </Box>
-    </Box>
-  )
-  const closedTitleColor = closedTitleTint({ look, pal, now, ui })
-  const settledRow = ({ settled: r, state }: Extract<Entry, { settled: RowView }>, pos: TreePos) => {
-    const undo = r.actions.find(a => a.press.action === 'undo')?.press ?? null
+    { textCells, markColor = pal.muted }: { textCells: number; markColor?: string | undefined },
+  ) => {
+    const { at, undoLabel, offersUndo } = state
     const mark = settledMark(state)
-    if (look === 'desktop')
-      return (
-        <Box key={`settled-${r.id}`} flexDirection="column">
-          {desktopRow(r, state, undo, mark, closedTitleColor(r.id, state))}
-          {undo && hasClient ? heldClients(elements, desktopFrame, r.id) : null}
-        </Box>
-      )
+    const line = terminalSettledLabel(settledLabel(state), textCells, {
+      hasMark: mark !== null,
+      hasButton: offersUndo,
+    })
+
     return (
-      <Box key={`settled-${r.id}`} flexDirection="column" paddingY={space.settledPad}>
-        {treeRow(
-          pos,
-          r.type === 'finding' ? null : <Text> </Text>,
-          settledContent(
-            terminalSettledTitle(rowTitle(r, look), listColumns, r.type !== 'finding'),
-            state,
-            undo,
+      <Box flexDirection="column">
+        <Text wrap="truncate-end">{title}</Text>
+        <Box position="relative" flexDirection={line.isButtonUnder ? 'column' : 'row'} width={textCells}>
+          {undo ? (
+            <Box
+              key={settledScrollKey(`undo-${pressRowId(undo)}`, settledLayout)}
+              position="absolute"
+              top={0}
+              bottom={0}
+              left={0}
+              width={1}
+            />
+          ) : null}
+          {resultLine(
             mark,
-            terminalSettledCells(listColumns, r.type !== 'finding'),
-            closedTitleColor(r.id, state),
-          ),
-        )}
+            `settled-${id}`,
+            markColor,
+            <Text wrap="truncate-end" color={pal.muted}>
+              {line.lines.join('\n')}
+            </Text>,
+          )}
+          {line.isButtonUnder ? null : <Box flexGrow={1} />}
+          {offersUndo ? (
+            <Box
+              key={`undo-place-${id}`}
+              marginLeft={line.isButtonUnder && mark ? RESULT_MARK_CELLS : 0}
+              width={SETTLED_BUTTON_CELLS}
+              height={1}
+              flexShrink={0}
+              justifyContent={line.isButtonUnder ? 'flex-start' : 'flex-end'}
+            >
+              {undo ? undoButton(undo, undoLabel, at) : null}
+            </Box>
+          ) : null}
+        </Box>
       </Box>
     )
   }
-  const desktopRow = (
-    r: RowView,
-    state: SettledState,
-    undo: RowPress | null,
-    mark: ResultMark,
-    titleColor?: string,
+  /**
+   * A desktop settled row: its title in the color it had while open, then its result, with the button at the right end of
+   * the line the result is on, or under it where the row is too narrow for both.
+   */
+  const desktopSettled = (
+    { id, title, state, undo }: { id: string; title: string; state: SettledState; undo: RowPress | PrPress | null },
+    { key, padY, markColor = pal.muted }: { key: string; padY: number; markColor?: string | undefined },
+    drawTitle: (shown: string) => (JSX.Element | string)[] | string = shown => shown,
   ) => {
-    const { title, after } = desktopSettledLine(r.title, state, listColumns)
-    const label = <Text color={pal.muted}>{after.text}</Text>
+    const line = desktopSettledLine(title, state, listColumns)
+    const place = undoPlace(id, undo, state)
+    const words = <Text color={pal.muted}>{line.result}</Text>
+    const result = line.isResponse ? (
+      <Box flexDirection="row">
+        {responseArrow(pal.muted)}
+        {words}
+      </Box>
+    ) : (
+      words
+    )
+    const frame = {
+      key,
+      markCells: DESKTOP_MARK_CELLS,
+      mark: markGlyph(settledMark(state), `settled-${id}`, markColor),
+      padY,
+    }
+    if (!line.isResultUnder)
+      return desktopFrame({
+        ...frame,
+        side: place,
+        isSideCentered: true,
+        children: line.isResponse ? (
+          <Box flexDirection="row">
+            <Text>
+              {drawTitle(line.title)}
+              <Text color={pal.muted}>{glued(DOT)}</Text>
+            </Text>
+            {result}
+          </Box>
+        ) : (
+          <Text wrap="wrap">
+            {drawTitle(line.title)}
+            {result}
+          </Text>
+        ),
+      })
 
     return desktopFrame({
-      key: `settled-frame-${r.id}`,
-      markCells: DESKTOP_MARK_CELLS,
-      mark: markGlyph(mark, `settled-${r.id}`, titleColor ?? pal.muted),
-      side: undoPlace(r.id, undo, state.at, state.offersUndo),
-      padY: space.settledPad,
-      isSideCentered: true,
+      ...frame,
+      hasSide: false,
       children: [
         <Text key="title" wrap="wrap">
-          {titleColor ? <Text color={titleColor}>{title}</Text> : title}
-          {after.isUnder ? null : label}
+          {drawTitle(line.title)}
         </Text>,
-        after.isUnder ? (
-          <Text key="label" wrap="wrap">
-            {label}
-          </Text>
+        <Box key="result" flexDirection="row" alignItems="center">
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            {result}
+          </Box>
+          {line.isButtonUnder ? null : place}
+        </Box>,
+        line.isButtonUnder && place ? (
+          <Box key="button" flexDirection="row">
+            {place}
+          </Box>
         ) : null,
       ],
     })
   }
+  const closedMarkColor = closedMarkTint({ look, pal, now, ui })
+  const newTitleColor = newTitleTint({ look, pal, now, ui, shownTab })
+  const settledRow = ({ settled: r, state }: Extract<Entry, { settled: RowView }>, pos: TreePos) => {
+    const undo = r.actions.find(a => a.press.action === 'undo')?.press ?? null
+    const markColor = closedMarkColor(r.id, state)
+    const titleColor = newTitleColor(r.id)
+    /** A row that settles while it is new keeps its tint, so its title does not change color as it folds. */
+    const drawTitle = (shown: string) =>
+      titleColor
+        ? [
+            <Text key="title" color={titleColor}>
+              {shown}
+            </Text>,
+          ]
+        : shown
+    if (look === 'desktop')
+      return (
+        <Box key={`settled-${r.id}`} flexDirection="column">
+          {desktopSettled(
+            { id: r.id, title: r.title, state, undo },
+            { key: `settled-frame-${r.id}`, padY: space.settledPad, markColor },
+            drawTitle,
+          )}
+          {undo && hasClient ? heldClients(elements, desktopFrame, r.id) : null}
+        </Box>
+      )
+    const textCells = terminalSettledCells(listColumns)
+
+    return (
+      <Box key={`settled-${r.id}`} flexDirection="column" paddingY={space.settledPad}>
+        {treeRow(
+          pos,
+          <Text> </Text>,
+          settledContent(
+            r.id,
+            drawTitle(terminalSettledTitle(rowTitle(r, look), textCells - TERMINAL_SIDE_CELLS)),
+            state,
+            undo,
+            { textCells, markColor },
+          ),
+        )}
+      </Box>
+    )
+  }
 
   return {
-    groupEmpty,
     groupTitle,
     section,
     sections,
     titleGap,
     foldButton,
     foldRow,
-    desktopFoldLines,
-    desktopFoldLinesOf,
-    closedFold,
-    undoPlace,
+    desktopSettled,
     settledContent,
     settledRow,
   }

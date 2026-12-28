@@ -17,6 +17,8 @@ import {
   type SummaryPr,
   type TreeNode,
 } from '../domain/session-tree'
+import { consolidateDegraded, type DegradedSource, type ScopedDegradedSource } from './degraded'
+import { settledAsk, settledFinding, type SettledRow } from './scoped-settled'
 
 /** Globally unique key (`${sessionKey}/${rowId}`) for cross-session view reconciliation and motion. */
 type ScopedRowKey = string
@@ -25,42 +27,11 @@ export function scopedRowKey(sessionKey: SessionKey, rowId: string): ScopedRowKe
   return `${sessionKey}/${rowId}`
 }
 
-/**
- * A source whose sessions the view may show out of date. `unreachable`: its host does not answer. `unreadable`: it
- * answers, but a session's file is in a format this build cannot read, such as a newer one.
- */
-export type DegradedSource = {
-  provider: string
-  host: string
-  cause: 'unreachable' | 'unreadable'
-  why: string
-  since: number
-  affectedSessionKeys: SessionKey[]
-}
-
-/** What a degraded view says it cannot see, as in "Can't reach m2. Can't read 1 session.", and what it shows instead. */
-export function degradedNotice(sources: readonly DegradedSource[]): { lead: string; body: string } {
-  const hosts = sources.filter(d => d.cause === 'unreachable').map(d => d.host)
-  const unreadable = new Set(sources.filter(d => d.cause === 'unreadable').flatMap(d => d.affectedSessionKeys)).size
-  const reach = hosts.length > 0 ? `Can't reach ${hosts.join(', ')}.` : null
-  const read = unreadable > 0 ? `Can't read ${unreadable} session${unreadable === 1 ? '' : 's'}.` : null
-  const lead = [reach, read].filter(part => part !== null).join(' ')
-  if (read === null)
-    return {
-      lead,
-      body: 'Showing the last published state for unreachable sessions. Nothing else is marked clear until they answer.',
-    }
-
-  return {
-    lead,
-    body: 'Showing the last state read from these sessions. If an agent writes a newer format, update the inbox. Nothing else is marked clear until they can be read.',
-  }
-}
-
 export type ScopedAskRow = {
   key: ScopedRowKey
   sessionKey: SessionKey
   sessionName: string
+  shortName: string
   parentName: string | null
   lineage: readonly string[]
   lineageKeys?: readonly SessionKey[]
@@ -73,12 +44,15 @@ export type ScopedAskRow = {
   canFocus: boolean
   autoExpand: boolean
   remoteActions?: readonly string[]
+  /** Set on a row of `settled.asks`. */
+  settled?: SettledRow
 }
 
 export type ScopedFindingRow = {
   key: ScopedRowKey
   sessionKey: SessionKey
   sessionName: string
+  shortName: string
   lineage: readonly string[]
   lineageKeys?: readonly SessionKey[]
   host: string
@@ -86,6 +60,8 @@ export type ScopedFindingRow = {
   shownAgent: string | null
   finding: SummaryFinding
   remoteActions?: readonly string[]
+  /** Set on a row of `settled.findings`. */
+  settled?: SettledRow
 }
 
 export type ScopedPrRow = {
@@ -108,13 +84,27 @@ export type ScopedStatusNode = {
   depth: number
   role: SessionSummary['role']
   state: SessionState
+  /** Whether its agent works on a turn now. It can work past a question, but not past a permission prompt or a dialog. */
+  isWorking: boolean
   goal: string | null
   head: SessionSummary['head']
   orphanedUnder: OrphanProvenance | null
   isUnread: boolean
   delegates: readonly SummaryDelegate[]
+  hasCoordinatorLabel?: true
   asks: readonly ScopedAskRow[]
   children: ScopedStatusNode[]
+}
+
+/** A terminal as Herdr lists it now. It needs no saved session file, and says more than a client can publish. */
+export type LiveTerminal = {
+  address: string
+  host: string
+  /** What the Status of the session that started it calls it, from `delegateRef`. */
+  ref: string
+  sessionKey: SessionKey | null
+  /** Its agent waits on the person. */
+  isBlocked: boolean
 }
 
 export type ScopeChip = {
@@ -131,9 +121,11 @@ export type ScopedView = {
   isMultiSession: boolean
   marksChildStatusSeen: boolean
   canSayNothingNeeded: boolean
-  degradedSources: DegradedSource[]
+  degradedSources: ScopedDegradedSource[]
   /** Sessions in the scope that the look knows of but has not read yet. */
   unreadSessions: number
+  /** Every terminal Herdr lists, whatever the scope. Empty from a host that has no such list. */
+  terminals: readonly LiveTerminal[]
   counts: {
     asks: number
     findings: number
@@ -149,49 +141,9 @@ export type ScopedView = {
   asks: ScopedAskRow[]
   findings: ScopedFindingRow[]
   prs: ScopedPrRow[]
+  /** The rows a press settled that keep their place for now. They wait on nobody, so no list or count above has them. */
+  settled: { asks: ScopedAskRow[]; findings: ScopedFindingRow[] }
   chips: ScopeChip[]
-}
-
-function consolidateDegraded(
-  explicit: readonly DegradedSource[],
-  scopedSummaries: readonly SessionSummary[],
-): DegradedSource[] {
-  type Source = Omit<DegradedSource, 'affectedSessionKeys'> & { keys: Set<SessionKey> }
-  const bySource = new Map<string, Source>()
-  const add = (d: Omit<DegradedSource, 'affectedSessionKeys'>, keys: readonly SessionKey[]) => {
-    const { provider, host, cause, why, since } = d
-    const id = `${provider}\0${host}\0${cause}`
-    const prev = bySource.get(id)
-    if (!prev) {
-      bySource.set(id, { provider, host, cause, why, since, keys: new Set(keys) })
-      return
-    }
-    if (why && !prev.why) prev.why = why
-    if (since > 0 && (prev.since === 0 || since < prev.since)) prev.since = since
-    for (const k of keys) prev.keys.add(k)
-  }
-
-  for (const d of explicit) add(d, d.affectedSessionKeys)
-  for (const s of scopedSummaries) {
-    if (s.state !== 'unreachable') continue
-    const why = s.unreachableWhy ?? 'Host is unreachable.'
-    add({ provider: s.provider, host: s.host, cause: 'unreachable', why, since: s.unreachableSince ?? s.writtenAt }, [
-      s.sessionKey,
-    ])
-  }
-
-  return [...bySource.values()]
-    .map(d => ({
-      provider: d.provider,
-      host: d.host,
-      cause: d.cause,
-      why: d.why,
-      since: d.since,
-      affectedSessionKeys: [...d.keys].sort(),
-    }))
-    .sort(
-      (a, b) => a.host.localeCompare(b.host) || a.provider.localeCompare(b.provider) || a.cause.localeCompare(b.cause),
-    )
 }
 
 function isSameScope(a: Scope, b: Scope): boolean {
@@ -212,6 +164,11 @@ function countSubtreeAsks(node: TreeNode): { asks: number; sessions: number } {
   return { asks, sessions }
 }
 
+function isWorking({ state, isTurnRunning, asks }: SessionSummary): boolean {
+  const isHeldByPrompt = asks.some(ask => ask.kind === 'permission' || ask.kind === 'dialog')
+  return state === 'running' || (state === 'waiting' && isTurnRunning && !isHeldByPrompt)
+}
+
 /**
  * Projects a platform-agnostic `SessionSummary[]` list and target `Scope` into a 4-facet `ScopedView`.
  * Guarantees unique row keys (`sessionKey/rowId`), preserves `marksChildStatusSeen = false` in multi-session
@@ -224,8 +181,10 @@ export function buildScopedView(
     scope: Scope
     degradedSources?: readonly DegradedSource[]
     unreadSessionKeys?: readonly SessionKey[]
+    terminals?: readonly LiveTerminal[]
     mode?: 'desktop' | 'mobile'
     focusedSessionKey?: SessionKey | null
+    settled?: ReadonlyMap<SessionKey, readonly SettledRow[]>
   },
   fullTree = buildSessionTree(input.summaries),
 ): ScopedView {
@@ -256,6 +215,7 @@ export function buildScopedView(
 
   const rawAsks: ScopedAskRow[] = []
   const findings: ScopedFindingRow[] = []
+  const settled: ScopedView['settled'] = { asks: [], findings: [] }
   let running = 0
   let waiting = 0
   let activeSessions = 0
@@ -276,6 +236,7 @@ export function buildScopedView(
       key: scopedRowKey(s.sessionKey, ask.id),
       sessionKey: s.sessionKey,
       sessionName: s.name,
+      shortName: sessionShortName(s.name, s.head),
       parentName: lineage.at(-1) ?? null,
       lineage,
       lineageKeys: lin?.keys ?? [],
@@ -290,6 +251,22 @@ export function buildScopedView(
     }
   }
 
+  const toScopedFinding = (s: SessionSummary, finding: SummaryFinding): ScopedFindingRow => {
+    const lin = lineages.get(s.sessionKey)
+    return {
+      key: scopedRowKey(s.sessionKey, finding.id),
+      sessionKey: s.sessionKey,
+      sessionName: s.name,
+      shortName: sessionShortName(s.name, s.head),
+      lineage: lin?.names ?? [],
+      lineageKeys: lin?.keys ?? [],
+      host: s.host,
+      shownAgent: shownAgent(s.agent),
+      finding,
+      remoteActions: s.capabilities.remoteActions,
+    }
+  }
+
   for (const s of inScope) {
     if (s.state !== 'ended') {
       activeSessions++
@@ -298,19 +275,13 @@ export function buildScopedView(
         if (s.state === 'waiting' || s.asks.length > 0) waiting++
       }
       for (const ask of s.asks) rawAsks.push(toScopedAsk(s, ask))
-      for (const finding of s.findings) {
-        const lin = lineages.get(s.sessionKey)
-        findings.push({
-          key: scopedRowKey(s.sessionKey, finding.id),
-          sessionKey: s.sessionKey,
-          sessionName: s.name,
-          lineage: lin?.names ?? [],
-          lineageKeys: lin?.keys ?? [],
-          host: s.host,
-          shownAgent: shownAgent(s.agent),
-          finding,
-          remoteActions: s.capabilities.remoteActions,
-        })
+      for (const finding of s.findings) findings.push(toScopedFinding(s, finding))
+      const openIds = new Set([...s.asks, ...s.findings].map(r => r.id))
+      for (const r of input.settled?.get(s.sessionKey) ?? []) {
+        if (openIds.has(r.row.id)) continue
+        if (r.row.type === 'finding')
+          settled.findings.push({ ...toScopedFinding(s, settledFinding(r.row)), settled: r })
+        else settled.asks.push({ ...toScopedAsk(s, settledAsk(r.row)), settled: r })
       }
       for (const pr of s.prs) {
         const refKey = pr.ref.toLowerCase()
@@ -351,11 +322,13 @@ export function buildScopedView(
     depth,
     role: node.summary.role,
     state: node.summary.state,
+    isWorking: isWorking(node.summary),
     goal: node.summary.goal,
     head: node.summary.head,
     orphanedUnder: node.orphanedUnder,
     isUnread: unreadKeys.has(node.summary.sessionKey),
     delegates: node.summary.delegates,
+    hasCoordinatorLabel: node.summary.hasCoordinatorLabel,
     asks: node.summary.state === 'ended' ? [] : node.summary.asks.map(ask => toScopedAsk(node.summary, ask)),
     children: node.children
       .filter(c => hasLiveSession(c) || c.summary.counts.needsYou > 0)
@@ -464,6 +437,7 @@ export function buildScopedView(
     canSayNothingNeeded: degradedSources.length === 0 && unreadSessions === 0 && asks.length === 0,
     degradedSources,
     unreadSessions,
+    terminals: input.terminals ?? [],
     counts: {
       asks: asks.length,
       findings: findings.length,
@@ -477,6 +451,7 @@ export function buildScopedView(
     asks,
     findings,
     prs,
+    settled,
     chips,
   }
 }
@@ -494,6 +469,10 @@ function agentName(agent: string): string | null {
   const lower = name.toLowerCase()
   return name && lower !== 'agent' && lower !== 'unknown agent' ? name : null
 }
+
+/** What an open row calls the session it came from: the title at the head of that session's Status, else its name. */
+export const sessionShortName = (name: string, head: SessionSummary['head']): string =>
+  head?.title.trim() || sessionDisplayName(name)
 
 /** The row's agent, when the page names it, and its host, when it is not this machine. */
 export function scopedRowOrigin(host: string, shownAgent: string | null, localHost?: string | null): string | null {
@@ -523,43 +502,14 @@ export function isQuietStatusNode(node: ScopedStatusNode): boolean {
   return node.children.every(isQuietStatusNode)
 }
 
-function shiftStatusDepth(node: ScopedStatusNode, delta: number): ScopedStatusNode {
-  return {
-    ...node,
-    depth: Math.max(0, node.depth + delta),
-    children: node.children.map(child => shiftStatusDepth(child, delta)),
-  }
-}
-
-function unwrapFleetRoot(nodes: readonly ScopedStatusNode[], scope?: Scope): readonly ScopedStatusNode[] {
-  if (scope?.kind !== 'fleet' || nodes.length !== 1) return nodes
-  const root = nodes[0]
-  if (!root) return nodes
-  if (
-    root.sessionKey !== scope.rootKey ||
-    root.isUnread ||
-    root.children.length === 0 ||
-    root.state === 'unreachable' ||
-    root.state === 'stopped' ||
-    root.delegates.length > 0 ||
-    !root.children.some(child => child.role !== 'delegate')
-  ) {
-    return nodes
-  }
-  return root.children.map(child => shiftStatusDepth(child, -1))
-}
-
-/** Splits root status nodes into active nodes and quiet (foldable) nodes, unwrapping the root in `fleet` scope. */
-export function partitionStatusNodes(
-  nodes: readonly ScopedStatusNode[],
-  scope?: Scope,
-): {
+/** Splits root status nodes into active nodes and quiet (foldable) nodes. */
+export function partitionStatusNodes(nodes: readonly ScopedStatusNode[]): {
   active: ScopedStatusNode[]
   quiet: ScopedStatusNode[]
 } {
   const active: ScopedStatusNode[] = []
   const quiet: ScopedStatusNode[] = []
-  for (const node of unwrapFleetRoot(nodes, scope)) {
+  for (const node of nodes) {
     if (isQuietStatusNode(node)) quiet.push(node)
     else active.push(node)
   }

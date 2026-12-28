@@ -8,10 +8,8 @@ const FADE_PREFIXES = [
   'tall ',
   'short ',
   'form ',
-  'trunk ',
   'mark ',
   'age ',
-  'spent ',
   'warning ',
   'added ',
   'dropped ',
@@ -21,9 +19,13 @@ const FADE_PREFIXES = [
   'fold chevron ',
   'message ',
   'highlight ',
+  'card ',
+  'bright ',
 ]
 const FADE_ID = new RegExp(`^(?:${FADE_PREFIXES.join('|')})`)
-export const fadesOn = (id: string | null | undefined): boolean => id != null && FADE_ID.test(id)
+const TIMED_BUTTON_ID = /^button .* undo$/
+export const fadesOn = (id: string | null | undefined): boolean =>
+  id != null && (FADE_ID.test(id) || TIMED_BUTTON_ID.test(id))
 
 export function checkFadeIds(root: Painted) {
   const walk = (n: Painted) => {

@@ -12,10 +12,13 @@ import { NO_HOLDS } from '../../core/view/timing'
 import type { RowBlock } from '../src/blocks'
 import { drawScopedScreen } from '../src/draw-scoped'
 import { placesOn } from '../src/place'
-import { footerSummaryOf } from '../src/scope'
+import { RowClock } from '../src/row-clock'
 import { ScopeController } from '../src/scope-controller'
 import { allOf, copyPlace, focusTerminal, openPanel, setExtraTerminals } from './gpui-stand-in'
 import type { Painted } from './gpui-stand-in'
+import { LEAD, WORKER, buttonOf, openedOn, scopedRow } from './agents'
+import { groupScope, listOn } from './list-on'
+import { ownContext } from './own-context'
 
 function makeController(files: Map<string, string>, now: number) {
   const calls = {
@@ -43,7 +46,7 @@ function makeController(files: Map<string, string>, now: number) {
   return new ScopeController(placesOn(calls, io, () => io))
 }
 
-test('A fleet.parent label alone puts a coordinator in the default Group, typing hold, auto-unpin, root subtitle/banners, jump scroll, and option hotkeys', async () => {
+test('A fleet.parent label alone puts a session’s asks on its coordinator’s page, and its draft outlives the session there', async () => {
   const now = 1_700_000_000_000
   const base = emptySession()
   const metaSession = {
@@ -131,7 +134,7 @@ test('A fleet.parent label alone puts a coordinator in the default Group, typing
   ])
 
   const controller = makeController(files, now)
-  const cx = { ...NO_WAIT, notify() {}, spawn() {}, timer: { ...NO_WAIT.timer, every() {} } }
+  const cx = ownContext({ ...NO_WAIT, notify() {}, spawn() {}, timer: { ...NO_WAIT.timer, every() {} } })
   const terms = [
     {
       address: 't-meta',
@@ -162,37 +165,22 @@ test('A fleet.parent label alone puts a coordinator in the default Group, typing
   controller.syncTerminals(terms, false, cx, now)
   await controller.provider.refresh(NO_WAIT, false, now)
 
-  const draw1 = controller.drawZoomed('t-meta', now)
-  expect(draw1.header?.title).toBe('Meta')
-  expect(draw1.header?.subtitle).toBe('Ship supervisor cockpit cleanly')
-  expect(draw1.header?.canEscapeToSession).toBe(true)
-  expect(draw1.footer.isDefaultGroup).toBe(true)
-  expect(draw1.footer.showSessionTab).toBe(false)
-  expect(draw1.banners.some(b => b.kind === 'hooks-trust')).toBe(true)
-  expect(draw1.banners.some(b => b.kind === 'update-failed')).toBe(true)
-
+  const { list, draw } = listOn(controller, groupScope('herdr:local:s-meta'))
+  list.selectRow('scoped:herdr:local:s-dom/q1', cx)
+  const draw1 = draw(now)
   const qRow = draw1.blocks.find((b): b is RowBlock => b.kind === 'row' && b.id === 'scoped:herdr:local:s-dom/q1')
   if (!qRow) throw new Error('Missing qRow')
-  expect(qRow.buttons.slice(0, 6).map(b => b.hotkey)).toEqual(['a', 'b', 'c', 'f', 'g', 'h'])
+  expect(qRow.buttons.slice(0, 5).map(b => b.hotkey)).toEqual(['a', 'b', 'c', 'f', null])
 
-  controller.openField(qRow.id, 'Reply…', cx)
-  controller.editDraft(qRow.id, 'Hold this draft')
+  list.openField(qRow.id, 'Reply…', cx)
+  list.editDraft(qRow.id, 'Hold this draft')
   controller.syncTerminals(terms.slice(0, 1), false, cx, now + 10)
-  expect(controller.isShowingZoomed('t-meta', now + 10)).toBe(true)
-  controller.drawZoomed('t-meta', now + 10)
-  expect(controller.typing).toBeNull()
-  expect(controller.drafts.get(qRow.id)).toBe('Hold this draft')
-  expect(controller.isShowingZoomed('t-meta', now + 10)).toBe(false)
-
-  controller.syncTerminals(terms, false, cx, now + 20)
-  controller.setScope({ kind: 'fleet', rootKey: 'herdr:local:s-meta' }, cx)
-  expect(controller.scope).toEqual({ kind: 'fleet', rootKey: 'herdr:local:s-meta' })
-  controller.syncTerminals(terms.slice(0, 1), false, cx, now + 30)
-  expect(controller.drawnView('t-meta', now + 30).isZoomed).toBe(false)
-  expect(controller.scope).toEqual({ kind: 'follow' })
+  draw(now + 10)
+  expect(list.typing).toBeNull()
+  expect(list.drafts.get(qRow.id)).toBe('Hold this draft')
 })
 
-test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump scroll index, and scoped Explain', async () => {
+test('Scoped Explain reads as out, and ? opens Help from a plain shell', async () => {
   const now = 1_700_000_000_000
   const base = emptySession()
   const askSession = {
@@ -276,34 +264,6 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
   })
   const question = sDom.asks[0]
   if (!question) throw new Error('Missing first question')
-  const sOther = {
-    ...sMeta,
-    sessionKey: 'herdr:local:s-other',
-    sessionId: 's-other',
-    name: 'Other',
-    role: 'standalone' as const,
-    asks: [question],
-  }
-
-  const isolatedNoAsks = footerSummaryOf([sOther, { ...sMeta, asks: [] }], null, { kind: 'follow' }, sOther.sessionKey)
-  expect(isolatedNoAsks.elsewhereAsks).toBe(0)
-  expect(isolatedNoAsks.showAllTab).toBe(false)
-
-  const isolatedWithAsks = footerSummaryOf(
-    [sOther, { ...sDom, explicitParentKey: null }],
-    null,
-    { kind: 'follow' },
-    sOther.sessionKey,
-  )
-  expect(isolatedWithAsks.elsewhereAsks).toBe(2)
-  expect(isolatedWithAsks.showSessionTab).toBe(false)
-
-  const exitAll = footerSummaryOf([sOther, sDom], null, { kind: 'all' }, sOther.sessionKey)
-  expect(exitAll.exitAllLabel).toBe('← Other')
-  expect(exitAll.showAllTab).toBe(false)
-  expect(exitAll.groupRootKey).toBe(null)
-  expect(exitAll.showSessionTab).toBe(false)
-
   const stopAsk = {
     ...question,
     id: 'session',
@@ -311,10 +271,6 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
     title: 'Stopped',
     actions: ['Resume'],
   }
-  const stoppedDelegate = { ...sDom, role: 'delegate' as const, asks: [{ ...stopAsk, stopKind: 'api-error' as const }] }
-  const coordinator = footerSummaryOf([sMeta, stoppedDelegate], null, { kind: 'follow' }, sMeta.sessionKey)
-  expect(coordinator.isDefaultGroup).toBe(false)
-  expect(coordinator.elsewhereAsks).toBe(1)
   const dialogAsk = { ...question, id: 'dialog:1', kind: 'dialog' as const }
   const permAsk = { ...question, id: 'dialog:permission:1', kind: 'permission' as const }
   const scoped = buildScopedView({
@@ -332,14 +288,14 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
       view: scoped,
       tab: 'needsYou',
       selectedKey: `scoped:${sDom.sessionKey}/i1`,
-      now,
+      clock: new RowClock(now),
       lookup: () => undefined,
     }).blocks,
     ...drawScopedScreen({
       view: scoped,
       tab: 'findings',
       selectedKey: `scoped:${sDom.sessionKey}/f1`,
-      now,
+      clock: new RowClock(now),
       lookup: () => undefined,
     }).blocks,
   ]
@@ -361,7 +317,7 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
     view: scoped,
     tab: 'needsYou',
     selectedKey: `scoped:${sDom.sessionKey}/session`,
-    now,
+    clock: new RowClock(now),
     lookup: () => undefined,
   })
   expect(
@@ -373,7 +329,7 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
     view: scoped,
     tab: 'needsYou',
     selectedKey: `scoped:${sDom.sessionKey}/dialog:1`,
-    now,
+    clock: new RowClock(now),
     lookup: () => undefined,
   })
   expect(
@@ -389,84 +345,31 @@ test('Isolated footer (+N elsewhere, All exit), plain-shell ? help toggle, jump 
   panel.paint()
   panel.press('?')
   const helpPainted = panel.paint()
-  expect(panel.panel.ui.isHelpShown).toBe(true)
-  expect(allOf(helpPainted).some(n => n.id === 'inbox-footer')).toBe(true)
+  expect(panel.panel.pages.isHelpShown).toBe(true)
+  expect(allOf(helpPainted).some(n => n.id === 'page-bar')).toBe(true)
   panel.press('escape')
-  expect(panel.panel.ui.isHelpShown).toBe(false)
-
+  panel.paint()
+  expect(panel.panel.pages.isHelpShown).toBe(false)
   focusTerminal('t1')
-  setExtraTerminals([
-    {
-      address: 't-child',
-      parent: 't1',
-      labels: { [SESSION_LABEL]: 's-child', 'fleet.role': 'coordinator' },
-      program: { name: 'Claude Code', shell: false },
-      state: 'live',
-      report: { app: 'claude-code' },
-    },
-  ])
-  const activeJump = panel.panel.scopes.drawZoomed('t1', Date.now())
-  const targetIdx = activeJump.blocks.findIndex(b => b.id === 'all-active')
-  expect(targetIdx).toBeGreaterThanOrEqual(0)
-  panel.panel.scopes.jumpTo(
-    { id: 'jump-active', label: 'Active', count: 1, targetBlockId: 'all-active', foldId: 'all-finds' },
-    panel.cx as never,
-  )
-  expect(panel.panel.scopes.expandedFolds.has('all-finds')).toBe(true)
-  const pRoot = panel.paint()
-  const scroll = allOf(pRoot).find(n => n.id === 'inbox-list')?.scroll
-  expect(scroll?.scrolledTo.at(-1)).toBe(targetIdx + 1)
-  setExtraTerminals([])
 })
 
-test('Following a standalone terminal out of a Group lets go of the Group Reply field and keeps its draft', async () => {
-  const now = 1_700_000_000_000
-  const base = emptySession()
-  const question = {
-    ...{ id: 'q1', kind: 'question' as const, label: '1', ask: 'Ship it?', context: null, options: ['Yes', 'No'] },
-    ...{ rec: 'Yes', helps: [], turn: 1, at: now - 100, from: 'record' as const },
-  }
-  const fileOf = (sessionId: string, terminal: string, items: (typeof question)[]) =>
-    JSON.stringify(
-      herdrEnvelope(
-        { host: 'claude-code', agent: 'Claude', sessionId, terminal, writtenAt: now, remoteActions: REMOTE_ACTIONS },
-        { ...base, ledger: { ...base.ledger, items } } as never,
-      ),
-    )
-  const files = new Map([
-    ['/app/inbox/sessions/s-meta.json', fileOf('s-meta', 't-meta', [])],
-    ['/app/inbox/sessions/s-dom.json', fileOf('s-dom', 't-dom', [question])],
-  ])
-  const controller = makeController(files, now)
-  const cx = { ...NO_WAIT, notify() {}, spawn() {}, timer: { ...NO_WAIT.timer, every() {} } }
-  const agent = (address: string, labels: Record<string, string>) => ({
-    address,
-    labels: { [HOME_LABEL]: '/app', ...labels },
-    program: { name: 'Claude Code', shell: false },
-    state: 'live',
-    report: { app: 'claude-code' },
-  })
-  controller.syncTerminals(
-    [
-      agent('t-meta', { [SESSION_LABEL]: 's-meta', 'inbox.role': 'meta-coordinator' }),
-      agent('t-dom', { [SESSION_LABEL]: 's-dom', 'fleet.parent': 't-meta', 'fleet.role': 'coordinator' }),
-      agent('t-solo', { [SESSION_LABEL]: 's-solo' }),
-    ],
-    false,
-    cx,
-    now,
-  )
-  await controller.provider.refresh(NO_WAIT, false, now)
-  const rowId = 'scoped:herdr:local:s-dom/q1'
-  expect(controller.drawZoomed('t-meta', now).blocks.some(b => b.id === rowId)).toBe(true)
-  controller.openField(rowId, 'Reply…', cx)
-  controller.editDraft(rowId, 'Hold this draft')
+test('Following a terminal away from a coordinator’s page lets go of the reply field there and keeps its draft', async () => {
+  const panel = await openedOn(LEAD)
+  panel.click(buttonOf(panel, scopedRow(WORKER, 'd13'), 'Reply'))
+  const list = panel.panel.pages.under?.list
+  const rowId = list?.typing
+  if (!list || !rowId) throw new Error('the page opened no reply field')
+  list.editDraft(rowId, 'Hold this draft')
+  panel.paint()
+  expect(panel.panel.input?.rowId).toBe(rowId)
 
-  expect(controller.viewFor('t-solo', now).isZoomed).toBe(false)
-  expect(controller.typing).toBe(rowId)
-  expect(controller.drawnView('t-solo', now).isZoomed).toBe(false)
-  expect(controller.typing).toBeNull()
-  expect(controller.drafts.get(rowId)).toBe('Hold this draft')
+  focusTerminal('t2')
+  panel.paint()
+  panel.paint()
+  expect([list.typing, panel.panel.input]).toEqual([null, null])
+  expect(list.drafts.get(rowId)).toBe('Hold this draft')
+  focusTerminal('t1')
+  setExtraTerminals([])
 })
 
 const isUnseen = (node: Painted): boolean => {
@@ -474,7 +377,7 @@ const isUnseen = (node: Painted): boolean => {
   return false
 }
 
-test("A supervisor's default Group keeps its Help words seen through its terminal's session change, with no new measure", async () => {
+test("A supervisor's page keeps its Help words seen through its terminal's session change, with no new measure", async () => {
   copyPlace.agentSession = 's-before'
   const panel = await openPanel()
   setExtraTerminals([
@@ -506,13 +409,13 @@ test("A terminal's session change forgets its old page's sizes once the new page
   const sizeOf = () => ({ width: 300, height: 20 })
   panel.measure(sizeOf)
   const oldKeys = allOf(panel.paint()).flatMap(n =>
-    n.id?.startsWith('title ') && panel.panel.heights.get(n.id) !== undefined ? [n.id] : [],
+    n.id?.startsWith('title ') && panel.panel.drawn.heights.get(n.id) !== undefined ? [n.id] : [],
   )
   copyPlace.agentSession = 's-other'
   await panel.settle()
   panel.measure(sizeOf)
   panel.paint()
-  const keptOldKeys = oldKeys.filter(k => panel.panel.heights.get(k) !== undefined)
+  const keptOldKeys = oldKeys.filter(k => panel.panel.drawn.heights.get(k) !== undefined)
   copyPlace.agentSession = 's1'
 
   expect(oldKeys.length).toBeGreaterThan(0)

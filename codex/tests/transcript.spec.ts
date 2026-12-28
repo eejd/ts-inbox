@@ -65,6 +65,26 @@ test('the fixture rollout reads as the conversation, with no injected context, e
   )
 })
 
+test('the prompt a schedule sent is not a message of the person, and one they steer into its turn is', async () => {
+  const start = (turn_id: string, turn_trigger: string) => ({
+    type: 'event_msg',
+    payload: { type: 'task_started', turn_id, turn_attribution: { turn_trigger } },
+  })
+  const path = rolloutOf(
+    rows(
+      start('t1', 'automation_heartbeat_scheduled'),
+      message('user', 'Use Blue for the preview'),
+      message('user', 'Green'),
+      start('t2', 'composer'),
+      message('user', 'Go on'),
+    ),
+  )
+  assert.equal(
+    (await readRollout(path, '/repo', undefined))?.conversation,
+    'Agent got a scheduled prompt: Use Blue for the preview\nPerson: Green\nPerson: Go on',
+  )
+})
+
 test('earlier turns are the finished turns and the turns with a person message, other than the turn a hook runs in', async () => {
   assert.equal((await readRollout(ROLLOUT_FIXTURE, '/repo', undefined))?.earlierTurns, 4)
   assert.equal((await readRollout(ROLLOUT_FIXTURE, '/repo', '00000000-0000-7000-8000-000000000004'))?.earlierTurns, 3)
@@ -203,6 +223,26 @@ test('a rollout reads no line for a command the person declined or a hook blocke
     'Person: Clean up',
     'Agent ran: ls',
   ])
+})
+
+test('a repeated turn keeps its own messages across starts with an attributed turn id', async () => {
+  const attributed = (id: string) => ({
+    type: 'event_msg',
+    payload: { type: 'task_started', turn_attribution: { turn_id: id } },
+  })
+  const path = rolloutOf(
+    rows(
+      started('first'),
+      message('assistant', 'Before'),
+      attributed('other'),
+      message('assistant', 'Separate turn'),
+      attributed('first'),
+      message('assistant', 'After'),
+    ),
+  )
+  assert.deepEqual((await turnIn(path, 'first')).texts, ['Before', 'After'])
+  assert.deepEqual((await turnIn(path, 'other')).texts, ['Separate turn'])
+  assert.deepEqual((await turnIn(path, undefined)).texts, ['Before', 'After'])
 })
 
 test('a rollout over the size limit keeps its newest turns and drops the cut line, compressed or not', async () => {

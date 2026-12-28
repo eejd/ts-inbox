@@ -1,7 +1,4 @@
-import { foldGlyph } from '../../core/view/fold-chevron'
-import { foldKey } from './fold-keys'
 import type { PaneBase } from './pane-context'
-import type { PaneRowParts } from './pane-row-parts'
 import {
   DESKTOP_ARM_GAP,
   DESKTOP_CELL_PT,
@@ -13,11 +10,12 @@ import {
   DESKTOP_TREE_AT,
   desktopPad,
   FRAME_INSET_PT,
+  NO_BUTTON_ROOM,
 } from './pane-sizes'
 import { PATH_MARK_CLEAR_PT } from '../../core/view/layout'
 import { milestonePadPt } from '../../core/view/status-gaps'
 import type { PaneStatusLines } from './pane-status-lines'
-import { inkLines, stackedIn } from './pane-status-tops'
+import { stackedIn } from './pane-status-tops'
 import type { Drawn } from './pane-status-tops'
 import type { MilestoneRow } from '../../core/view/status-goal-page'
 import type { PathLine, WorkJoint } from '../../core/view/status-path'
@@ -30,8 +28,7 @@ const pathTexts: Record<NonNullable<PathLine>, string> = {
 }
 
 /**
- * The goal's path in the terminal and desktop looks: the line in the milestones' mark column, `depth` steps in, and a
- * done milestone folded to its name.
+ * The goal's path in the terminal and desktop looks: the line in the milestones' mark column, `depth` steps in.
  */
 export function paneStatusPath(
   {
@@ -42,14 +39,8 @@ export function paneStatusPath(
     statusStep,
     statusMarkAt,
     statusFrameEdge,
-    statusTextWidth,
-    foldRow,
-    foldButton,
-    desktopFoldLinesOf,
   }: Pick<PaneBase, 'look' | 'Box' | 'Text' | 'pal'> &
-    Pick<PaneStatusLines, 'statusMarkAt' | 'statusFrameEdge' | 'statusTextWidth'> &
-    Pick<PaneRowParts, 'foldRow' | 'foldButton' | 'desktopFoldLinesOf'> & { statusStep: number },
-  { isUnfolded, toggleFold }: { isUnfolded: (id: string) => boolean; toggleFold: (id: string) => void },
+    Pick<PaneStatusLines, 'statusMarkAt' | 'statusFrameEdge'> & { statusStep: number },
   depth = 0,
 ) {
   /** The milestones' mark column in the terminal, in cells. */
@@ -103,7 +94,7 @@ export function paneStatusPath(
       ? parts
       : [
           stackedIn(
-            <Box key={key} flexDirection="column">
+            <Box key={key} flexDirection="column" {...NO_BUTTON_ROOM}>
               {parts.map(p => p.el)}
               {desktopLine(m, next)}
             </Box>,
@@ -134,7 +125,7 @@ export function paneStatusPath(
   const connectorDown = (key: string, milestone: Drawn, edge = statusFrameEdge): Drawn => ({
     ...milestone,
     el: (
-      <Box key={key} flexDirection="column" {...clip}>
+      <Box key={key} flexDirection="column" {...NO_BUTTON_ROOM} {...clip}>
         {milestone.el}
         {look === 'terminal' ? (
           lineEl('continues', milestone.isSelected)
@@ -209,51 +200,13 @@ export function paneStatusPath(
       : {
           ...row,
           el: (
-            <Box key={key} flexDirection="column" {...clip}>
+            <Box key={key} flexDirection="column" {...NO_BUTTON_ROOM} {...clip}>
               {row.el}
               {jointEl(joint, edge, row.isSelected)}
             </Box>
           ),
         }
-  /**
-   * A done milestone folded to its name, or a met goal's milestones folded into the line that names them. The terminal
-   * draws the name muted with the fold's chevron after it, as one button. Desktop draws a fold line, since only a
-   * `Client` takes a click across the line, padded `padPt` above and below, as the milestone's own frame would be.
-   */
-  const foldedName = (
-    m: Pick<MilestoneRow, 'id' | 'name'> & { foldId: string },
-    mark: { text: string; color: string | null } | null = null,
-    padPt?: number,
-  ) => {
-    const toggle = () => toggleFold(m.foldId)
-    const isOpen = isUnfolded(m.foldId)
-    const key = foldKey({ statusId: m.foldId })
-    if (look === 'desktop')
-      return {
-        el: (
-          <Box key={`status-${m.id}`} paddingLeft={DESKTOP_MARK_CELLS * 2 * depth}>
-            {foldRow(
-              key,
-              m.name,
-              isOpen,
-              toggle,
-              padPt === undefined ? undefined : padPt / DESKTOP_LINE_PT,
-              undefined,
-              undefined,
-              { mark },
-            )}
-          </Box>
-        ),
-        lines: desktopFoldLinesOf(1, padPt),
-      }
-
-    return {
-      el: <Box key={`goal-${m.id}-fold`}>{foldButton(key, m.name, isOpen, toggle)}</Box>,
-      lines: inkLines(`${m.name} ${foldGlyph(false)}`, statusTextWidth(depth)),
-    }
-  }
-
-  return { pathGroup, lineBeside, connectorDown, jointed, foldedName }
+  return { pathGroup, lineBeside, connectorDown, jointed }
 }
 
 export type PaneStatusPath = ReturnType<typeof paneStatusPath>

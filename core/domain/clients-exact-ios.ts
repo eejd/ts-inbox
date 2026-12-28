@@ -12,11 +12,7 @@ export const EXACT_IOS: LookTable = {
     'dialog-answer': { kind: 'host' },
     'dialog-answer-closes-copy': { kind: 'host' },
     'dialog-descriptions': { kind: 'host' },
-    'open-dialog-asks': {
-      kind: 'different',
-      reason:
-        'Shows a waiting notice when Asks is empty instead of projecting a live dialog row or remote approval button.',
-    },
+    'open-dialog-asks': { kind: 'full' },
     'tool-output-urls': { kind: 'host' },
     'pr-link-from-output': { kind: 'host' },
     'pr-arrivals': { kind: 'full' },
@@ -43,9 +39,9 @@ export const EXACT_IOS: LookTable = {
     'turn-working': { kind: 'host' },
     'host-task-list': { kind: 'host' },
     'hooks-need-trust': {
-      kind: 'unsupported',
+      kind: 'different',
       reason:
-        'Published Herdr sessions carry no Codex hook-trust state; desktop companion hook warnings surface through the view error banner.',
+        'Shows the hook-trust banner only for a Codex chat whose hooks ran once in its Codex run, as when an update changed the plugin; desktop companion hook warnings surface through the view error banner.',
     },
     'compare-in-background': { kind: 'host' },
     'compare-page': { kind: 'host' },
@@ -94,17 +90,17 @@ export const EXACT_IOS: LookTable = {
     'pr-order': { kind: 'full' },
     'pr-rank-again': { kind: 'full' },
     'clear-merged-and-closed-prs': { kind: 'full' },
-    'pr-closed-list': {
-      kind: 'unsupported',
-      reason:
-        "Not drawn yet. Exact's PR pane is a contract that compiles only with the Exact framework, which the inbox's checks do not build, so it lists no closed PRs and offers no Reopen.",
-    },
     'pr-check-rerun': { kind: 'full' },
     'pr-fetch-notice': { kind: 'full' },
     'help-page': {
       kind: 'different',
       reason: 'Help opens from the header button without keyboard shortcuts since iOS is touch-first.',
     },
+    'status-view-link': {
+      kind: 'different',
+      reason: 'View takes taps only, with no key, since Status is touch-driven on iOS.',
+    },
+    'status-waits-on-pr': { kind: 'full' },
     'status-view-ask': {
       kind: 'different',
       reason: 'View takes taps only, with no key, since Status is touch-driven on iOS.',
@@ -113,11 +109,7 @@ export const EXACT_IOS: LookTable = {
       kind: 'different',
       reason: "The goal's buttons take taps only, since Status is touch-driven on iOS.",
     },
-    'status-done-fold': {
-      kind: 'different',
-      reason:
-        'A done fold takes taps only, since Status is touch-driven on iOS, and lists every finished row, since its contracts have no Show earlier line.',
-    },
+    'goal-bar': { kind: 'full' },
     'status-named-fold': { kind: 'full' },
     'status-faint-text': { kind: 'full' },
     'supporting-text': { kind: 'full' },
@@ -155,6 +147,11 @@ export const EXACT_IOS: LookTable = {
       kind: 'different',
       reason:
         'Draws the banner with the fix as text, with no Copy command or Go to session, since an Exact banner has one button and it sends a press.',
+    },
+    'fault-report': { kind: 'host' },
+    'next-session': {
+      kind: 'unsupported',
+      reason: 'An empty tab points to no session. The session picker opens another one.',
     },
   },
 }

@@ -7,16 +7,13 @@ import { STATUS_TEXT_LINES } from '../../core/view/status-page'
 import { EMPTY_STATUS_TEXT } from '../../core/view/empty-tab'
 import { sessionView } from '../../core/view/session-view'
 import { cellWidth } from '../../core/domain/text'
-import { PAGE_MARK_AT, PAGE_TEXT_AT, pageNesting } from '../src/panel-page'
+import { PAGE_MARK_AT, PAGE_TEXT_AT, pageStep } from '../src/panel-page'
 import { STATUS_STEP_CELLS } from '../../core/view/layout'
 import { render } from '../src/panel'
 import type { Style } from '../src/panel'
 import { demoState } from '../src/demo'
 import { emptyState } from '../src/state'
 import { drawn, ESC, labelOf, NOW, onPage, screenOf, strip, style, text } from './panel-harness'
-import { emptySession } from '../../core/view/session-files'
-import { statusFoldIds } from '../../tests/view-contract'
-import { after } from '../../tests/status-helpers'
 
 const toneNamed: Style = { ...style, tone: (name, s) => `<${name}>${s}</${name}>` }
 
@@ -43,7 +40,7 @@ test('the Status page shows the head’s title and description, then its rows in
   const order = [
     page.head!.title,
     page.head!.description!,
-    ...page.rows.filter(r => !(r.kind === 'part' && r.isTitle)).map(labelOf),
+    ...page.rows.filter(r => !(r.kind === 'part')).map(labelOf),
   ].map(at)
   expect(order.every(n => n >= 0)).toBe(true)
   expect(order).toEqual([...order].sort((a, b) => a - b))
@@ -64,21 +61,21 @@ test('the Status page shows the head’s title and description, then its rows in
 test('on the Status page, the rows under a subject hang from its mark, ├─ for each and └─ for the last, and the line runs beside each wrapped line', () => {
   const lines = text(screenOf(), onPage, 28).split('\n')
   const at = (s: string) => lines.findIndex(l => l.includes(s))
-  const [subject, first, mid, last, next] = [
+  const [subject, link, first, last, next] = [
     at('Dismiss gesture'),
+    at('#31 Add'),
     at('Review the'),
     at('Tune how hard'),
-    at('Time the'),
-    at('Flick'),
+    at('Beta build'),
   ]
   const col = lines[subject]!.indexOf('Dismiss gesture') - 2
   const glyphs = (from: number, to: number) => lines.slice(from, to).map(l => l.slice(col, col + 2))
 
-  expect(subject).toBeLessThan(first)
-  expect(glyphs(subject + 1, first).every(g => g.startsWith('│'))).toBe(true)
-  expect(glyphs(first, mid)).toEqual(['├─', ...Array<string>(mid - first - 1).fill('│ ')])
-  expect(glyphs(mid, last)).toEqual(['├─', ...Array<string>(last - mid - 1).fill('│ ')])
-  expect(last - mid).toBeGreaterThan(1)
+  expect(subject).toBeLessThan(link)
+  expect(glyphs(subject + 1, link).every(g => g.startsWith('│'))).toBe(true)
+  expect(glyphs(link, first)).toEqual(['├─', ...Array<string>(first - link - 1).fill('│ ')])
+  expect(glyphs(first, last)).toEqual(['├─', ...Array<string>(last - first - 1).fill('│ ')])
+  expect(last - first).toBeGreaterThan(1)
   expect(glyphs(last, next).map(g => g.trim())).toEqual(['└─', ...Array<string>(next - last - 1).fill('')])
 })
 
@@ -87,7 +84,7 @@ test('on the Status page, a blocked delegate, running work and work waiting on s
   expect(wide.some(l => l.includes('◆') && l.includes('Tune how hard a pinch must be') && !l.includes(' · '))).toBe(
     true,
   )
-  expect(wide.some(l => l.includes('Time the fade-out') && !l.includes(' · '))).toBe(true)
+  expect(wide.some(l => l.includes('Review the gesture code') && !l.includes(' · '))).toBe(true)
   expect(wide.some(l => l.includes('Search the pairing errors') && !l.includes(' · '))).toBe(true)
   expect(wide.some(l => l.includes('Glasses trial') && !l.includes(' · '))).toBe(true)
 
@@ -97,7 +94,7 @@ test('on the Status page, a blocked delegate, running work and work waiting on s
   }
 })
 
-test('on the Status page, the list after the goal’s milestones starts with Other work’s labelled rule, and no bare rule falls between rows', () => {
+test('on the Status page, no bare rule falls between the goal’s milestones and the list after them, or between rows', () => {
   const bareRules = (screen: ReturnType<typeof screenOf>) => {
     const rule = new RegExp(`^ {${PAGE_TEXT_AT}}─+$`)
 
@@ -105,10 +102,8 @@ test('on the Status page, the list after the goal’s milestones starts with Oth
       .split('\n')
       .filter(l => rule.test(l))
   }
-  const screen = screenOf()
 
-  expect(screen.view.statusPage.rows[0]!.kind).toBe('part')
-  expect(bareRules(screen)).toEqual([])
+  expect(bareRules(screenOf())).toEqual([])
   expect(bareRules(noGoalScreen())).toEqual([])
 })
 
@@ -141,7 +136,7 @@ test('on the Status page, a subject’s name stays plain, and where it stands go
 test('each subject’s mark takes its tone, and a mark with no tone is muted', () => {
   const screen = trialChangedScreen()
   const page = screen.view.statusPage
-  const drawnRows = [...page.rows, ...(page.goal?.milestones ?? []).flatMap(m => (m.foldId === null ? m.rows : []))]
+  const drawnRows = [...page.rows, ...(page.goal?.milestones ?? []).flatMap(m => m.rows)]
   const subjects = drawnRows.flatMap(r => (r.kind === 'subject' ? [r] : []))
   const lines = render(screen, onPage, 200, NOW, toneNamed)
   const lineOf = (s: string) => lines.find(l => l.includes(s))!
@@ -216,48 +211,18 @@ test('in a narrow panel, a nested Status row wraps its text inside the edge', ()
   expect(lines.slice(at, at + 3).every(l => l.length < width)).toBe(true)
 })
 
-test('the omp panel takes the full step while its deepest row keeps a long word, then the narrow step, then levels an open done fold, two cells sooner under a met goal', () => {
-  const full = { step: STATUS_STEP_CELLS.full, isDoneFoldLevel: false }
-  const narrow = { step: STATUS_STEP_CELLS.narrow, isDoneFoldLevel: false }
-  const level = { step: STATUS_STEP_CELLS.narrow, isDoneFoldLevel: true }
+test('the omp panel takes the full step while its deepest row keeps a long word, then the narrow step, two cells sooner under a met goal', () => {
+  const { full, narrow } = STATUS_STEP_CELLS
 
-  expect([22, 21, 20, 19].map(w => pageNesting(w))).toEqual([full, narrow, narrow, level])
-  expect([24, 23, 22, 21].map(w => pageNesting(w, true))).toEqual([full, narrow, narrow, level])
+  expect([21, 20, 19, 18].map(w => pageStep(w))).toEqual([full, full, narrow, narrow])
+  expect([23, 22, 21, 20].map(w => pageStep(w, true))).toEqual([full, full, narrow, narrow])
 })
 
 test('in a panel too narrow for the full step, a child steps in two cells with its mark after its arm, and keeps whole words', () => {
-  const lines = text(screenOf(), onPage, 21).split('\n')
+  const lines = text(screenOf(), onPage, 19).split('\n')
   const at = lines.findIndex(l => l.includes('Review the'))
 
   expect(lines[at]).toContain('├─◎ Review the')
-  expect(lines[at + 1]).toContain('│   gesture code')
-})
-
-test('in a panel too narrow for the narrow step, an open done fold’s rows hang from the milestone level with the fold', () => {
-  const started = after(
-    null,
-    'HEAD: Import | Making CSV import ready to demo\nNEW: working | CSV import | bad rows skipped\nNEW: queued | Demo script | outline not started',
-    10,
-  )
-  const withGoal = after(started, 'GOAL: Import ready to demo | done Parsing works; queued Demo script', 20)
-  const doneWork = [
-    'SERVES: s2 | m2',
-    'NEW: working | Script outline | drafting',
-    'NEW: working | Voice over | recording',
-    'SERVES: s3 | m2',
-    'SERVES: s4 | m2',
-    'DONE: s3 | outline written',
-    'DONE: s4 | voice recorded',
-  ].join('\n')
-  const overview = { ...after(withGoal, doneWork, 30), lastLookAt: 40 }
-  const session = emptySession()
-  const view = sessionView({ ...session, ledger: { ...session.ledger, overview } }, 50, SETTLED_MS, NO_HOLDS)
-  const screen = screenOf({ view })
-  const lines = text(screen, { ...onPage, statusUnfolded: statusFoldIds(view.statusPage) }, 19).split('\n')
-
-  expect(lines.filter(l => /^ [├└]─/.test(l)).map(l => l.slice(3).trim())).toEqual([
-    '2 done v',
-    '✓ Script',
-    '✓ Voice over',
-  ])
+  expect(lines[at + 1]).toMatch(/│   gesture$/)
+  expect(lines[at + 2]).toMatch(/│   code$/)
 })

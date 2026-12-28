@@ -3,8 +3,8 @@ import { PANEL_LABEL } from '../../core/remote/herdr-labels'
 import type { HerdrFile } from '../../core/remote/herdr-press-file'
 import { LOOK_MIN_MS } from '../../core/domain/status-children'
 import type { ReportedLook } from '../../core/domain/status-children'
-import { statusListRows } from '../../core/view/status-folds'
-import { seenSubjectIds } from '../../core/view/status-page'
+import { everyStatusRow } from '../../core/view/status-folds'
+import { seenMilestoneIds, seenWorkIds } from '../../core/view/status-page'
 import type { StatusPage } from '../../core/view/status-page'
 import { HEIGHT_SETTLE_MS } from '../../core/view/springs'
 import type { SessionView } from '../../core/view/session-view'
@@ -15,10 +15,9 @@ import { padOf, spacesOf } from './paint-gaps'
 import { LINE_HEIGHT } from './paint-theme'
 import { newPressId, pressPath } from './press-file'
 import { addressOn, machineOf } from './machine'
-import type { QueueIo } from './press-queue'
+import type { QueueIo } from './queue-io'
+import type { Place } from './place'
 
-/** How often a pointer moving or scrolling over the list counts as list use, so a move does not run the controller per frame. */
-export const LIST_INPUT_STEP_MS = 250
 /** How often the look checks whether its Status is on screen. A look ends at the last check that found it shown. */
 export const LOOK_TICK_MS = 1_000
 /** How often the look reads its session again when no folder change came, and how long it waits to watch again. */
@@ -35,6 +34,8 @@ const LOOK_GAP_MS = 3 * LOOK_TICK_MS
 /**
  * The look's own pane: `knownPane`, the one its props lead to, else the tab's one inbox pane, else, among several, the
  * one the `inbox.panel` label names on the terminal the look follows. A panel opened with no props has no known pane.
+ * A panel split beside a terminal takes no pane by guess, since the tab's one inbox pane may be another panel's: until
+ * the host labels that terminal it has none, and after that it keeps the pane it had, `current`, while that is open.
  */
 export function ownPaneId(
   knownPane: string | undefined,
@@ -42,8 +43,10 @@ export function ownPaneId(
   tab: string,
   terminals: readonly { address: string; labels?: Record<string, string> | null }[],
   followed: string | null,
+  { isBeside, current }: { isBeside: boolean; current: string | undefined },
 ): string | undefined {
   if (knownPane) return knownPane
+  if (isBeside) return panes.some(p => p.pane === current && p.mod === 'inbox') ? current : undefined
   const inboxPanes = panes.filter(p => p.tab === tab && p.mod === 'inbox').map(p => p.pane)
   if (inboxPanes.length === 1) return inboxPanes[0]
   const labelled = terminals.find(t => t.address === followed)?.labels?.[PANEL_LABEL]
@@ -63,18 +66,29 @@ export function isPaneShown(
   tabId?: string | null,
 ): boolean {
   const own = panes.find(p => p.pane === paneId)
-  const shownTabId = own?.tab ?? (paneId === undefined ? (tabId ?? undefined) : undefined)
-  const tab = spaces.find(s => s.active)?.tabs.find(t => t.id === shownTabId)
-  if (!own) return paneId === undefined && tabId != null && window?.active === true && tab?.active === true
+  const isTabShown = window?.active === true && isTabInFront(paneId, panes, spaces, tabId)
+  const isTabZoomed = spaces.some(s => s.active && s.tabs.some(t => t.id === own?.tab && t.zoomed))
 
-  return window?.active === true && tab?.active === true && (!tab.zoomed || own.zoomed)
+  return isTabShown && (own === undefined || !isTabZoomed || own.zoomed)
+}
+
+/** Whether the look's tab is the one its app shows, whichever pane is zoomed. An overlay is drawn over a zoomed pane. */
+export function isTabInFront(
+  paneId: string | undefined,
+  panes: readonly { pane: string; tab: string }[],
+  spaces: readonly { active: boolean; tabs: readonly { id: string; active: boolean }[] }[],
+  tabId?: string | null,
+): boolean {
+  const ownTab = paneId === undefined ? tabId : panes.find(p => p.pane === paneId)?.tab
+
+  return spaces.some(s => s.active && s.tabs.some(t => t.id === ownTab && t.active))
 }
 
 /**
  * The Status rows as the list lays them out at rest: each row's first line, from the list's first block, with the
- * subjects it stands for, and the height of all the blocks. `room` is the list's height between its edge fades.
+ * subjects and delegates it stands for, by id, and the height of all the blocks. `room` is the list's height between its edge fades.
  */
-type StatusPlaced = { rows: { top: number; subjects: string[] }[]; height: number; room: number }
+type StatusPlaced = { rows: { top: number; work: string[] }[]; height: number; room: number }
 
 /**
  * Where each Status row sits in the list, from the heights the look measured. Null while a block has no measured
@@ -86,59 +100,94 @@ export function statusPlaced(
   page: StatusPage,
   room: number,
 ): StatusPlaced | null {
-  const standIns = (page.goal?.milestones ?? []).flatMap(m =>
-    m.subject ? [[m.id, seenSubjectIds(m.subject)] as const] : [],
-  )
-  const subjects = new Map([...statusListRows(page).map(r => [r.id, seenSubjectIds(r)] as const), ...standIns])
+  const milestones = (page.goal?.milestones ?? []).map(m => [m.id, seenMilestoneIds(m)] as const)
+  const work = new Map([...everyStatusRow(page).map(r => [r.id, seenWorkIds(r)] as const), ...milestones])
   const rows: StatusPlaced['rows'] = []
   let y = 0
   for (const { block, above } of spacesOf(blocks, () => false)) {
     const height = heightOf(block.id)
     if (height === undefined) return null
     y += above
-    const ids = subjects.get(block.id) ?? []
-    if (ids.length > 0) rows.push({ top: y + padOf(block), subjects: ids })
+    const ids = work.get(block.id) ?? []
+    if (ids.length > 0) rows.push({ top: y + padOf(block), work: ids })
     y += height
   }
 
   return { rows, height: y, room }
 }
 
-/** The subjects whose row's first line lies between the edge fades with the list scrolled `scrollY` down. */
+/** The subjects and delegates whose row's first line lies between the edge fades with the list scrolled `scrollY` down. */
 export function inViewAt({ rows, room }: StatusPlaced, scrollY: number): string[] {
-  return rows.filter(r => r.top >= scrollY && r.top - scrollY + LINE_HEIGHT <= room).flatMap(r => r.subjects)
+  return rows.filter(r => r.top >= scrollY && r.top - scrollY + LINE_HEIGHT <= room).flatMap(r => r.work)
+}
+
+/** Where a report on a session goes: the place its host publishes, and the terminal its file names. */
+export type Host = { sessionId: string; place: Pick<Place, 'appHome'> & { io: LookIo }; terminal: string }
+
+type LookIo = Pick<QueueIo, 'random' | 'write' | 'wake'>
+
+/** Whether `a` and `b` are the same session. Two machines can each have a session of the same id. */
+export const isSameHost = (a: Host | null, b: Host | null): boolean =>
+  a !== null && b !== null && a.sessionId === b.sessionId && a.place === b.place
+
+/** Writes `file` to the press folder of `host`, then wakes it on its terminal. */
+export async function writeReport({ sessionId, place, terminal }: Host, file: HerdrFile): Promise<void> {
+  const home = place.appHome()
+  const path = pressPath(home, sessionId, file.id)
+  const text = JSON.stringify(file)
+  let failure = await place.io.write(path, text)
+  // An ended look gets no periodic report. Only a definite refusal means the host could not have read it.
+  if ('look' in file && typeof failure === 'string' && place.appHome() === home)
+    failure = await place.io.write(path, text)
+  if (failure === null) await place.io.wake(terminal, file.id)
 }
 
 /**
  * What the look drew last: the session whose Status it drew, when the host wrote the file it drew, and its rows' places
  * once they rest, else null.
  */
-export type StatusDrawn = { sessionId: string; terminal: string; writtenAt: number; placed: StatusPlaced | null }
+export type StatusDrawn = Host & { writtenAt: number; placed: StatusPlaced | null }
 
 /**
- * What a draw drew of the Status, from the session it read, or null when it drew no Status. The rows' places count
+ * What a draw drew of the Status of the session `entry`, from its file `read`, or null when it drew no Status. The rows' places count
  * only from a draw at rest in a list `room` high, and `room` is null otherwise.
  */
 export function statusDrawn(
-  sessionId: string | null,
+  entry: Pick<Host, 'sessionId' | 'place'> | null,
   read: Extract<ReadSession, { is: 'read' }> | null,
   view: SessionView,
   blocks: Block[],
   heights: Heights,
   room: number | null,
 ): StatusDrawn | null {
-  if (sessionId === null || read === null) return null
+  if (entry === null || read === null) return null
   const placed = room === null ? null : statusPlaced(blocks, k => heights.get(k), view.statusPage, room)
 
-  return { sessionId, terminal: read.envelope.terminal, writtenAt: read.envelope.writtenAt, placed }
+  const { sessionId, place } = entry
+  const { terminal, writtenAt } = read.envelope
+
+  return { sessionId, place, terminal, writtenAt, placed }
 }
 
-/** A look at a session's Status that ended, for the host on its terminal. */
-type EndedLook = { sessionId: string; terminal: string; look: ReportedLook }
+function samePlaces(a: StatusPlaced | null, b: StatusPlaced | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.height !== b.height || a.room !== b.room || a.rows.length !== b.rows.length) return false
+  return a.rows.every((row, i) => {
+    const other = b.rows[i]
+    return (
+      other !== undefined &&
+      row.top === other.top &&
+      row.work.length === other.work.length &&
+      row.work.every((id, j) => id === other.work[j])
+    )
+  })
+}
+
+/** A look at a session's Status that ended, for its host. */
+type EndedLook = { host: Host; look: ReportedLook }
 
 type Run = {
-  sessionId: string
-  terminal: string
+  host: Host
   startedAt: number
   lastShownAt: number
   drawnWrittenAt: number
@@ -157,8 +206,8 @@ export class StatusLook {
   private run: Run | null = null
 
   drew(drawn: StatusDrawn | null, now: number): void {
-    const isSamePlaces = JSON.stringify(drawn?.placed ?? null) === JSON.stringify(this.drawn?.placed ?? null)
-    if (!isSamePlaces) this.restsFrom = now
+    if (!isSameHost(drawn, this.drawn) || !samePlaces(drawn?.placed ?? null, this.drawn?.placed ?? null))
+      this.restsFrom = now
     this.drawn = drawn
   }
 
@@ -166,12 +215,11 @@ export class StatusLook {
   check(isPaneShown: boolean, now: number, scrollY = 0): EndedLook | null {
     const d = isPaneShown ? this.drawn : null
     const run = this.run
-    const goesOn = d !== null && run?.sessionId === d.sessionId && now - run.lastShownAt <= LOOK_GAP_MS
+    const goesOn = d !== null && run !== null && isSameHost(run.host, d) && now - run.lastShownAt <= LOOK_GAP_MS
     const ended = run && !goesOn ? lookOf(run) : null
     if (!goesOn)
       this.run = d && {
-        sessionId: d.sessionId,
-        terminal: d.terminal,
+        host: { sessionId: d.sessionId, place: d.place, terminal: d.terminal },
         startedAt: now,
         lastShownAt: now,
         drawnWrittenAt: d.writtenAt,
@@ -189,16 +237,12 @@ export class StatusLook {
   }
 }
 
-function lookOf({ sessionId, terminal, startedAt, lastShownAt, drawnWrittenAt, shown }: Run): EndedLook | null {
+function lookOf({ host, startedAt, lastShownAt, drawnWrittenAt, shown }: Run): EndedLook | null {
   if (lastShownAt - startedAt < LOOK_MIN_MS) return null
 
-  return { sessionId, terminal, look: { startedAt, endedAt: lastShownAt, shown, drawnWrittenAt } }
+  return { host, look: { startedAt, endedAt: lastShownAt, shown, drawnWrittenAt } }
 }
 
-/** Writes an ended look to its session's press folder, then wakes the host on the session's terminal. */
-export async function writeLook(io: Pick<QueueIo, 'random' | 'write' | 'wake'>, appHome: string, ended: EndedLook) {
-  const id = newPressId(ended.look.endedAt, io.random())
-  const file: HerdrFile = { format: HERDR_FORMAT, id, look: ended.look }
-  if ((await io.write(pressPath(appHome, ended.sessionId, id), JSON.stringify(file))) === null)
-    await io.wake(ended.terminal, id)
+export function writeLook({ host, look }: EndedLook): Promise<void> {
+  return writeReport(host, { format: HERDR_FORMAT, id: newPressId(look.endedAt, host.place.io.random()), look })
 }

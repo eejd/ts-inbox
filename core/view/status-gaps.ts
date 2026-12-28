@@ -1,19 +1,18 @@
 import { CHILD_GAP_PT, HEAD_GAP_PT, ITEM_GAP_PT, LIST_GAP_PT, SECTION_GAP_PT } from './layout'
-import { milestoneKeyPlan, statusKeyPlan } from './status-keys'
+import { statusKeyPlan } from './status-keys'
 import type { MilestoneRow } from './status-goal-page'
 import type { StatusRow } from './status-page'
 
 /** A Status row that shows its name line alone, with no line or button under it. */
 function isOneLineStatusRow(r: StatusRow): boolean {
-  if (r.kind === 'ask') return false
+  if (r.kind === 'ask' || r.kind === 'link') return false
   if (r.kind !== 'subject') return true
 
   return !r.text && !r.merged && !r.was && statusKeyPlan(r).length === 0
 }
 
-/** A milestone that shows its name line alone, or a done milestone folded to its name. */
-export const isOneLineMilestone = (m: MilestoneRow): boolean =>
-  m.foldId !== null || (!m.text && !m.was && !m.subject?.merged && milestoneKeyPlan(m).length === 0)
+/** A milestone that shows its name line alone. */
+export const isOneLineMilestone = (m: MilestoneRow): boolean => !m.text && !m.was && !m.subject?.merged
 
 /**
  * The gap above each row of a Status list, in points, from the last line of the row above to this row's first line.
@@ -21,7 +20,8 @@ export const isOneLineMilestone = (m: MilestoneRow): boolean =>
  *
  * Two one-line rows sit `list` apart. A row under a parent sits `child` from the row above when either shows more than
  * its name. A top-level row sits `item` from the item above, a top-level row with the rows under it, when either takes
- * more than one line, so a parent's rows sit closer to each other than to the next item.
+ * more than one line, so a parent's rows sit closer to each other than to the next item. A fold of work sits `item`
+ * under the rows above it, and `list` under a shut fold. Its first row sits `list` under it.
  */
 export function statusGaps(rows: StatusRow[]): (number | null)[] {
   return rows.map((r, n) => {
@@ -29,6 +29,8 @@ export function statusGaps(rows: StatusRow[]): (number | null)[] {
     if (prev === undefined || prev.kind === 'part' || r.kind === 'part') return null
     const isPairOneLine = isOneLineStatusRow(prev) && isOneLineStatusRow(r)
     if (r.depth > 0) return isPairOneLine ? LIST_GAP_PT : CHILD_GAP_PT
+    if (prev.kind === 'work-fold') return LIST_GAP_PT
+    if (r.kind === 'work-fold') return ITEM_GAP_PT
     const itemStart = rows.findLastIndex((p, k) => k < n && p.depth === 0)
 
     return isPairOneLine && itemStart === n - 1 ? LIST_GAP_PT : ITEM_GAP_PT

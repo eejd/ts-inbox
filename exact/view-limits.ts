@@ -1,3 +1,5 @@
+import { VIEW_SCHEMA } from './wire-schema'
+
 export const VIEW_REQUEST_BYTES = 64 * 1024
 export const VIEW_ENTRY_LIMIT = 256
 export const SCOPE_ALL_ID = 'scope:all'
@@ -16,7 +18,11 @@ export function isExactSessionOrScopeId(id: string): boolean {
   return /^[a-f0-9]{64}$/.test(id) || isScopeId(id)
 }
 
-type Preferences = { folds: string[]; collapsed: string[]; collapses: { id: string; value: string }[] }
+type Preferences = {
+  folds: string[]
+  collapsed: string[]
+  collapses: { id: string; value: string }[]
+}
 
 export function viewLimitError(preferences: Preferences): string {
   const ids = [...preferences.folds, ...preferences.collapsed, ...preferences.collapses.map(entry => entry.id)]
@@ -29,7 +35,7 @@ export function viewLimitError(preferences: Preferences): string {
   if (tooMany || tooLong) return 'Too many rows to fold at once.'
   const bytes = new TextEncoder().encode(
     JSON.stringify({
-      schema: '2',
+      schema: VIEW_SCHEMA,
       session: 's'.repeat(64),
       viewer: 'v'.repeat(100),
       since: Number.MAX_VALUE,

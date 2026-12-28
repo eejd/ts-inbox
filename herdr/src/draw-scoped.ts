@@ -1,31 +1,27 @@
-import { groupScopedAsks, groupScopedFindings, scopedRowSource } from '../../core/view/scoped-groups'
-import { prNumberText, prPageOf } from '../../core/domain/forge'
+import { groupScopedAsks, groupScopedFindings } from '../../core/view/scoped-groups'
 import type { Precondition } from '../../core/domain/preconditions'
 import type { RowPress } from '../../core/domain/presses'
 import type { PrPress } from '../../core/view/pr-press'
 import { sessionDisplayName, type SessionKey } from '../../core/domain/session-tree'
-import type { BannerView } from '../../core/view/banners'
-import { ROW_COPY, shortAgo } from '../../core/view/rows'
-import { scopedAskId, scopedFindingButtons, scopedPrButtons } from '../../core/view/scoped-plan'
+import type { PageBanner } from './draw-scoped-tree'
+import type { ShownOrder } from '../../core/view/scoped-cards'
+import { scopedAskId } from '../../core/view/scoped-plan'
 import type { ScopedAskRow, ScopedView } from '../../core/view/scoped-view'
 import type { ShownTab } from '../../core/view/tabs'
 import { shownTabs, tabBadge } from '../../core/view/tabs'
-import { button, type Block, type Button } from './blocks'
+import type { Block } from './blocks'
 import type { TabCell } from './draw'
-import { askRowBlock, rowFeedbackOf, scopedFieldOf } from './draw-scoped-ask'
-import { plannedButtons, rowPreconditions } from './draw-scoped-buttons'
-import { degradedBanners, drawScopedStatus, emptyTabBlock } from './draw-scoped-tree'
-import type { CachedSession } from './herdr-provider'
+import type { CoordinatorRows } from './draw-coordinator'
+import type { NextRows } from './draw-next-row'
+import { addReplyTarget, askGroupBlocks } from './draw-ask-groups'
+import { findingRowBlock, prRowBlock, type PageRows } from './draw-scoped-rows'
+import { degradedBanners, drawScopedStatus, emptyTabBlock, onlyOfItsKind } from './draw-scoped-tree'
+import type { RowClock } from './row-clock'
+import type { RowSession } from './row-inputs'
 import type { HereEffect } from './run-here'
 import type { LocalResult } from '../../types'
-import {
-  API_ERROR_STOPS,
-  resumeAllHeading,
-  resumeAllPress,
-  showsResumeResult,
-  type ResumeAllPress,
-} from '../../core/view/scoped-resume'
-import { RESUME_ALL_ID, type ResumeAllDraw } from './resume-all'
+import type { ResumeAllPress } from '../../core/view/scoped-resume'
+import { isResumeResultDue, type ResumeAllDraw } from './resume-all'
 import { notTakingPressesBanners } from './draw-press-reading'
 
 export type ScopedActionTarget = {
@@ -37,6 +33,10 @@ export type ScopedActionTarget = {
   focusTerminal?: string
   /** The opens a Local press runs on this computer, with `press` naming the press. */
   opens?: HereEffect[]
+  /** For an Undo or Cancel, when its row closed. */
+  closedAt?: number
+  /** The words of the held reply this Cancel takes back, with the hint of the field they go back in. */
+  heldReply?: { text: string; hint: string }
 }
 
 export type ScopedReplyTarget = {
@@ -47,46 +47,21 @@ export type ScopedReplyTarget = {
   label: string
 }
 
-export type ZoomedJump = {
-  id: string
-  label: string
-  count: number
-  targetBlockId: string
-  selectRow?: string
-  foldId: string | null
-}
-
-export type ZoomedHeader = {
-  title: string
-  subtitle: string | null
-  canEscapeToSession: boolean
-  jumps: ZoomedJump[]
-}
-
 export type ScopedDrawResult = {
   tabs: TabCell[]
-  header?: ZoomedHeader | null
-  banners: BannerView[]
+  banners: PageBanner[]
   blocks: Block[]
   actions: Map<string, ScopedActionTarget>
   replyTargets: Map<string, ScopedReplyTarget>
   selectedKey: string | null
+  /** All's order, for its next draw to keep. */
+  order?: ShownOrder
+  /** On a coordinator's page, what the sessions it runs add to the tab shown. `blocks` has the same blocks in one list. */
+  under?: CoordinatorRows
+  /** On a session's page, the row of the next session that needs the person, which `blocks` ends with. */
+  next?: NextRows
   /** The press Resume all sends if pressed now, and whether its last press's result drew. */
   resumeAll?: { offered: ResumeAllPress | null; isResultShown: boolean }
-}
-
-function groupViewButtons(
-  groupIdPrefix: string,
-  group: { id: string; direct?: boolean; urgent?: boolean; sessionKey?: SessionKey },
-  lookup: (key: SessionKey) => CachedSession | undefined,
-  actions: Map<string, ScopedActionTarget>,
-): Button[] {
-  if (group.direct || group.urgent || !group.sessionKey) return []
-  const entry = lookup(group.sessionKey)
-  if (!entry?.terminal) return []
-  const id = `${groupIdPrefix}-${group.id}`
-  actions.set(id, { id, sessionKey: group.sessionKey, label: 'View', preconditions: [], focusTerminal: entry.terminal })
-  return [button(id, 'View', 'quiet', { is: 'focusTerminal' })]
 }
 
 /**
@@ -98,39 +73,31 @@ export function drawScopedScreen(o: {
   tab: ShownTab
   selectedKey: string | null
   collapsedRows?: ReadonlySet<string>
+  optionsShown?: ReadonlySet<string>
   showQuietStatus?: boolean
   pressErrors?: ReadonlyMap<string, string>
   localResults?: ReadonlyMap<string, LocalResult>
   section?: Pick<ScopedDrawResult, 'actions' | 'replyTargets'>
   typing?: string | null
   drafts?: ReadonlyMap<string, string>
-  now: number
-  lookup: (key: SessionKey) => CachedSession | undefined
+  clock: RowClock
+  lookup: (key: SessionKey) => RowSession | undefined
   resumeAll?: ResumeAllDraw
+  /** What Resume all continues, when the page draws one of those stops elsewhere. Else the group's own rows. */
+  apiErrorStops?: readonly ScopedAskRow[]
 }): ScopedDrawResult {
-  const { view, tab, selectedKey, now, lookup } = o
+  const { view, tab, selectedKey, clock, lookup } = o
   const collapsedRows = o.collapsedRows ?? new Set<string>()
+  const optionsShown = o.optionsShown ?? new Set<string>()
   const showQuietStatus = o.showQuietStatus ?? false
   const pressErrors = o.pressErrors ?? new Map<string, string>()
   const typing = o.typing ?? null
   const drafts = o.drafts
-  const rowUi = { selectedKey, collapsedRows, typing, drafts, pressErrors }
+  const rowUi = { selectedKey, collapsedRows, optionsShown, typing, drafts, pressErrors }
   const actions = o.section?.actions ?? new Map<string, ScopedActionTarget>()
   const replyTargets = o.section?.replyTargets ?? new Map<string, ScopedReplyTarget>()
-  const registerAskReply = (row: ScopedAskRow) => {
-    if (row.ask.kind !== 'question' && row.ask.kind !== 'task') return
-    const blockId = scopedAskId(row)
-    const entry = lookup(row.sessionKey)
-    const version = row.ask.rowVersion ?? entry?.view?.drawnVersions.rows[row.ask.id]
-    const preconditions: Precondition[] = version ? [{ kind: 'row-version', row: row.ask.id, version }] : []
-    replyTargets.set(blockId, {
-      blockId,
-      sessionKey: row.sessionKey,
-      rowId: row.ask.id,
-      preconditions,
-      label: ROW_COPY.send,
-    })
-  }
+  const rows: PageRows = { ui: rowUi, actions, replyTargets, lookup, clock }
+  const registerAskReply = (row: ScopedAskRow) => addReplyTarget(replyTargets, row, lookup(row.sessionKey))
   const counts = { needsYou: view.counts.asks, findings: view.counts.findings, prs: view.counts.prs }
   const tabs: TabCell[] = shownTabs().map(t => ({
     id: t.id,
@@ -139,81 +106,42 @@ export function drawScopedScreen(o: {
     badge: tabBadge(t.id, counts),
     isSelected: t.id === tab,
   }))
-  const banners = [...degradedBanners(view), ...notTakingPressesBanners(view.status.nodes, lookup)]
+  const banners = [...degradedBanners(view), ...notTakingPressesBanners(view.status.nodes, lookup).map(onlyOfItsKind)]
 
   if (tab === 'overview') {
     for (const row of view.asks) registerAskReply(row)
     if (view.status.nodes.length === 0) {
-      const block = emptyTabBlock(view, tab, now)
+      const block = emptyTabBlock(view, tab, clock.now())
       return { tabs, banners, actions, replyTargets, selectedKey: null, blocks: block ? [block] : [] }
     }
-    const blocks = drawScopedStatus(view, showQuietStatus, { ui: rowUi, actions, lookup, now })
+    const blocks = drawScopedStatus(view, showQuietStatus, { ui: rowUi, actions, lookup, clock })
     const isSelectedDrawn = blocks.some(b => b.kind === 'row' && b.isSelected)
     return { tabs, banners, blocks, actions, replyTargets, selectedKey: isSelectedDrawn ? selectedKey : null }
   }
 
   if (tab === 'needsYou') {
-    const isResumeResultDue = showsResumeResult(o.resumeAll?.press ?? null, now)
-    if (view.asks.length === 0 && !isResumeResultDue) {
-      const block = emptyTabBlock(view, tab, now)
+    const isResultDue = isResumeResultDue(o.resumeAll, clock)
+    if (view.asks.length === 0 && !isResultDue) {
+      const block = emptyTabBlock(view, tab, clock.now())
       return { tabs, banners, actions, replyTargets, selectedKey: null, blocks: block ? [block] : [] }
     }
-    const groups = groupScopedAsks(view.asks, view.scope, isResumeResultDue)
+    const groups = groupScopedAsks(view.asks, view.scope, isResultDue)
     const rowIds = groups.flatMap(g => g.rows.map(scopedAskId))
     const effectiveSelected =
       o.section || (selectedKey && rowIds.includes(selectedKey)) ? selectedKey : (rowIds[0] ?? null)
-    const blocks: Block[] = []
-    let resumeAll: ScopedDrawResult['resumeAll']
-    for (const group of groups) {
-      const heading =
-        group.id === API_ERROR_STOPS.id && o.resumeAll
-          ? resumeAllHeading(group.rows, o.resumeAll.press, o.resumeAll.look, now)
-          : null
-      const resume = heading?.button
-      if (heading) {
-        const offered = resume && !resume.isOut ? resumeAllPress(group.rows, resume.sessionKeys) : null
-        resumeAll = { offered, isResultShown: heading.isResultShown }
-      }
-      blocks.push({
-        kind: 'heading',
-        id: `scoped-group-${group.id}`,
-        text: group.title,
-        count: group.rows.length > 0 ? group.rows.length : null,
-        mark: group.urgent ? { text: '!', tone: 'needsYou', isRunning: false } : null,
-        buttons: resume
-          ? [{ ...button(RESUME_ALL_ID, resume.label, 'normal'), isOut: resume.isOut, labels: resume.labels }]
-          : groupViewButtons('scoped-group-view', group, lookup, actions),
-        ...(heading?.result ? { result: heading.result } : {}),
-        isLabel: !group.urgent,
-        isNameCut: true,
-      })
-      for (const row of group.rows) {
-        registerAskReply(row)
-        const source = scopedRowSource(row, group)
-        blocks.push(
-          askRowBlock(row, {
-            ui: rowUi,
-            isSelected: scopedAskId(row) === effectiveSelected,
-            actions,
-            entry: lookup(row.sessionKey),
-            groupLinksSession: !!o.section && (group.direct || group.sessionKey === row.sessionKey),
-            age: shortAgo(Math.max(0, now - row.ask.at)),
-            ...(source ? { source } : {}),
-            context: row.goal,
-          }),
-        )
-      }
-    }
-    return { tabs, banners, blocks, actions, replyTargets, selectedKey: effectiveSelected, resumeAll }
+    const { apiErrorStops } = o
+    const asks: PageRows = { ...rows, ui: { ...rowUi, selectedKey: effectiveSelected } }
+    const drawn = askGroupBlocks(groups, asks, { resumeAll: o.resumeAll, apiErrorStops })
+    return { tabs, banners, ...drawn, actions, replyTargets, selectedKey: effectiveSelected }
   }
 
   if (tab === 'findings') {
     if (view.findings.length === 0) {
-      const block = emptyTabBlock(view, tab, now)
+      const block = emptyTabBlock(view, tab, clock.now())
       return { tabs, banners, actions, replyTargets, selectedKey: null, blocks: block ? [block] : [] }
     }
     const groups = groupScopedFindings(view.findings, view.scope)
-    const rowIds = groups.flatMap(g => g.rows.map(r => `scoped:${r.key}`))
+    const rowIds = groups.flatMap(g => g.rows.filter(r => !r.settled).map(r => `scoped:${r.key}`))
     const effectiveSelected =
       o.section || (selectedKey && rowIds.includes(selectedKey)) ? selectedKey : (rowIds[0] ?? null)
     const blocks: Block[] = []
@@ -222,69 +150,15 @@ export function drawScopedScreen(o: {
         kind: 'heading',
         id: `scoped-finding-group-${group.id}`,
         text: group.title,
-        count: group.rows.length,
+        count: group.rows.filter(r => !r.settled).length || null,
         mark: null,
-        buttons: groupViewButtons('scoped-finding-view', group, lookup, actions),
+        buttons: [],
+        ...(group.sessionKey ? { opens: group.sessionKey } : {}),
         isLabel: true,
         isNameCut: true,
       })
       for (const row of group.rows) {
-        const blockId = `scoped:${row.key}`
-        const isSelected = blockId === effectiveSelected
-        const isCollapsed = collapsedRows.has(blockId)
-        const entry = lookup(row.sessionKey)
-        const preconditions = rowPreconditions(row.finding.id, row.finding.rowVersion, entry)
-        replyTargets.set(blockId, {
-          blockId,
-          sessionKey: row.sessionKey,
-          rowId: row.finding.id,
-          preconditions,
-          label: ROW_COPY.send,
-        })
-        const feedback = rowFeedbackOf(blockId, row.finding.id, entry, pressErrors, undefined, row.finding.feedback)
-        const isOpen = isSelected && !isCollapsed
-        const isTyping = isOpen && typing === blockId
-        const hasDraft = (drafts?.get(blockId)?.trim().length ?? 0) > 0
-        const groupLinksSession = o.section && (group.direct || group.sessionKey === row.sessionKey)
-        const findingButtons: Button[] =
-          isOpen && !isTyping
-            ? plannedButtons(scopedFindingButtons(row, Boolean(entry?.terminal) && !groupLinksSession), {
-                rowKey: row.key,
-                blockId,
-                rowId: row.finding.id,
-                sessionKey: row.sessionKey,
-                sessionName: row.sessionName,
-                entry,
-                preconditions,
-                actions,
-              })
-            : []
-        const source = scopedRowSource(row, group)
-
-        const findingBody =
-          isOpen && row.finding.detail ? [{ part: 'detail' as const, text: row.finding.detail, tone: null }] : []
-        blocks.push({
-          kind: 'row',
-          id: blockId,
-          depth: 0,
-          mark: {
-            text: row.finding.kind === 'issue' ? '!' : '✦',
-            tone: row.finding.kind === 'issue' ? 'issue' : 'opportunity',
-            isRunning: false,
-          },
-          title: row.finding.title,
-          age: shortAgo(Math.max(0, now - row.finding.at)),
-          ...(source ? { source } : {}),
-          feedback,
-          settled: null,
-          isDim: false,
-          isSelectable: true,
-          isSelected,
-          ...(isCollapsed ? { isCollapsed: true as const } : {}),
-          body: findingBody,
-          buttons: findingButtons,
-          field: isTyping ? scopedFieldOf(blockId, hasDraft) : null,
-        })
+        blocks.push(findingRowBlock(row, rows, `scoped:${row.key}` === effectiveSelected, group))
       }
     }
     return { tabs, banners, blocks, actions, replyTargets, selectedKey: effectiveSelected }
@@ -292,47 +166,16 @@ export function drawScopedScreen(o: {
 
   // PRs tab
   if (view.prs.length === 0) {
-    const block = emptyTabBlock(view, tab, now)
+    const block = emptyTabBlock(view, tab, clock.now())
     return { tabs, banners, actions, replyTargets, selectedKey: null, blocks: block ? [block] : [] }
   }
-  const blocks: Block[] = view.prs.map((row): Block => {
-    const blockId = `scoped:${row.key}`
-    const rowId = `pr:${row.pr.ref}`
-    const entry = lookup(row.owningSessionKey)
-    const feedback = rowFeedbackOf(blockId, rowId, entry, pressErrors, o.localResults?.get(blockId))
-    const url = prPageOf(row.pr.url, row.pr.ref)
-    const prButtons = plannedButtons(scopedPrButtons(row, Boolean(url)), {
-      rowKey: row.key,
-      blockId,
-      rowId,
-      sessionKey: row.owningSessionKey,
-      sessionName: row.owningSessionName,
-      entry,
-      preconditions: [],
-      actions,
-      ...(url ? { openUrl: url } : {}),
-      prNumber: row.pr.number,
-    })
-
-    const owner = sessionDisplayName(row.owningSessionName)
-    const unlisted = [
-      ...(view.scope.kind === 'all' ? [owner] : []),
+  const blocks = view.prs.map(row =>
+    prRowBlock(row, rows, o.localResults, [
+      sessionDisplayName(row.owningSessionName),
       ...(row.alsoMentionedNames.length > 0
         ? [`Also mentioned in ${row.alsoMentionedNames.map(n => sessionDisplayName(n)).join(', ')}`]
         : []),
-    ]
-    return {
-      kind: 'pr',
-      id: blockId,
-      number: prNumberText(row.pr.ref, row.pr.number),
-      title: row.pr.title,
-      status: { text: row.pr.status, tone: row.pr.tone },
-      unlisted,
-      error: null,
-      warning: null,
-      buttons: prButtons,
-      feedback,
-    }
-  })
+    ]),
+  )
   return { tabs, banners, blocks, actions, replyTargets, selectedKey: null }
 }

@@ -3,15 +3,31 @@ import { isScopeId } from '../view-limits'
 import { NO_VIEW_PREFERENCES } from './collapse-view'
 import type { ViewPreferences } from './collapse-view'
 
+export function parseViewSchema(value: unknown): number | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid view request.')
+  const rawSchema = (value as Record<string, unknown>).schema
+  if (rawSchema === undefined || rawSchema === null || rawSchema === '') return null
+  const parsed =
+    typeof rawSchema === 'number'
+      ? Number.isInteger(rawSchema) && rawSchema >= 1
+        ? rawSchema
+        : null
+      : typeof rawSchema === 'string' && /^[1-9]\d*$/.test(rawSchema)
+        ? Number(rawSchema)
+        : null
+  if (parsed === null) throw new Error('Invalid view schema.')
+  return parsed
+}
+
 export function viewRequest(value: unknown): {
   session: string
   viewer: string
   since: number
-  schema: string | null
+  schema: number | null
   mode: 'mobile' | 'desktop'
   preferences: ViewPreferences
 } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid view request.')
+  const schema = parseViewSchema(value)
   const input = value as Record<string, unknown>
   if (
     Object.keys(input).some(
@@ -59,7 +75,7 @@ export function viewRequest(value: unknown): {
     session,
     viewer,
     since,
-    schema: input.schema === 2 || input.schema === '2' ? '2' : null,
+    schema,
     mode: input.mode === 'mobile' ? 'mobile' : 'desktop',
     preferences: { folds, collapsed, collapses },
   }

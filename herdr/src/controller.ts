@@ -7,22 +7,25 @@ import { GOAL_KEYS_ID, goalSubmitLabel } from '../../core/view/status-keys'
 import type { SessionView } from '../../core/view/session-view'
 import { isRowTab } from '../../core/view/tabs'
 import type { ShownTab } from '../../core/view/tabs'
-import { PERSON_EVENTS, keptUiStates, reduceUi } from '../../core/view/ui-controller'
-import { selectedOf } from '../../core/view/ui-controller-selection'
+import { PERSON_EVENTS, reduceUi } from '../../core/view/ui-controller'
+import { openRowOf, selectedOf } from '../../core/view/ui-controller-selection'
 import type { HostFacts, InputKind, LookConfig, UiCommand, UiEvent, UiState } from '../../core/view/ui-controller-types'
-import { MAX_KEPT_UI } from '../../core/view/ui-controller-types'
-import type { Block, Button, Does, ViewChange } from './blocks'
+import { isOpenRow, type Block, type Button, type Does, type ViewChange } from './blocks'
 import type { LookUi } from './draw'
 import type { ReadSession } from '../../core/remote/herdr-read'
 import { rowSignature } from './out'
 import type { Out } from './out'
 import { foldClickOpens } from './fold-all'
-import type { PressQueue, PressTarget } from './press-queue'
-import { readTarget } from './press-queue'
+import type { SendOptions } from './press-queue'
 import type { HeldRead } from './reads'
 
 /** The Herdr look pulses running marks on the GPU, steps title tints, and times Undo from the session's close. */
-export const HERDR_LOOK: LookConfig = { runningMarks: 'pulse', titleTint: 'steps', undoClock: 'session' }
+export const HERDR_LOOK: LookConfig = {
+  runningMarks: 'pulse',
+  titleTint: 'steps',
+  undoClock: 'session',
+  countsClicks: true,
+}
 
 type Applied = { ui: UiState; commands: UiCommand[]; nextWakeAt: number | null }
 
@@ -48,24 +51,17 @@ export const hostFactsOf = (read: Extract<ReadSession, { is: 'read' }>): HostFac
 export const lookUiOf = (ui: UiState, view: SessionView | null): LookUi => ({
   tab: ui.tab,
   selected: view !== null && isRowTab(ui.tab) ? selectedOf(ui, view, ui.tab) : null,
-  unfolded: ui.unfolded,
-  closedAll: ui.closedAll,
   optionsShown: ui.optionsShown,
   statusUnfolded: ui.statusUnfolded,
-  statusEarlier: ui.statusEarlier,
   typing: ui.typing,
 })
 
 function changeEvents(c: ViewChange, ui: UiState, by: InputKind): UiEvent[] {
   if ('showOptions' in c) return [{ type: 'show-options', id: c.showOptions }]
-  if ('closedFold' in c) return [{ type: 'fold', fold: c.closedFold, isOpen: !ui.unfolded.includes(c.closedFold) }]
-  if ('earlier' in c) return [{ type: 'earlier', fold: c.earlier }]
   if ('toggleFold' in c)
     return [{ type: 'status-fold', id: c.toggleFold, isOpen: !ui.statusUnfolded.includes(c.toggleFold) }]
-  if ('statusEarlier' in c) return [{ type: 'status-earlier', id: c.statusEarlier }]
-  if ('showAsk' in c) return [{ type: 'show-ask', id: c.showAsk, by }]
 
-  return [{ type: 'show-help', isShown: !ui.isHelpShown }]
+  return [{ type: 'show-row', ...c.showRow, by }]
 }
 
 /**
@@ -79,8 +75,7 @@ export function buttonEvents(d: Does, ui: UiState, by: InputKind, isAll = false)
   if (d.is === 'collapse') return [{ type: 'collapse', id: d.id, isCollapsed: d.isCollapsed }]
   if (d.is === 'press') return [{ type: 'press', press: d.press, by }]
   if (d.is === 'type') {
-    const isSeeded = ui.drafts[d.rowId] === undefined && d.text !== ''
-    return [{ type: 'open-field', id: d.rowId, ...(isSeeded ? { seed: d.text } : {}) }]
+    return [{ type: 'open-field', id: d.rowId, ...(d.text === '' ? {} : { seed: d.text }) }]
   }
   if (d.is === 'send') {
     const text = ui.drafts[d.rowId]?.text ?? ''
@@ -103,6 +98,13 @@ export function titleClickEvents(ui: UiState, id: string, isCollapsed: boolean, 
   return [{ type: 'collapse', id, isCollapsed }]
 }
 
+/** The events that open row `id` again when a move closed it but `blocks`, the ones on screen, still show it open. */
+export function reopenEvents(blocks: readonly Block[], ui: UiState, view: SessionView | null, id: string): UiEvent[] {
+  const isOpenOnScreen = blocks.some(b => b.kind === 'row' && b.id === id && isOpenRow(b))
+  const isOpen = view !== null && openRowOf(ui, view, ui.tab) === id
+  return isOpenOnScreen && !isOpen ? [{ type: 'title-press', id, by: 'key' }] : []
+}
+
 const isSamePress = (a: RowPress | PrPress, b: RowPress | PrPress) => JSON.stringify(a) === JSON.stringify(b)
 
 const buttonsIn = (blocks: readonly Block[]): Button[] =>
@@ -116,42 +118,29 @@ export function buttonOf(blocks: readonly Block[], press: RowPress | PrPress): B
 }
 
 /**
- * What a press command sends through the queue: where to, and its label, kind and effects from the drawn button. A
- * reply's label is Send, or the goal's own. With no session, read or view there is no target, and the queue refuses it.
+ * What a press command on `view` sends besides its press: its label, kind and effects from the drawn button. A reply's
+ * label is Send, or the goal's own.
  */
 export function pressSending(
   c: Extract<UiCommand, { kind: 'press' }>,
   b: Button | null,
-  at: {
-    appHome: string
-    machine: string | null
-    sessionId: string | null
-    read: Extract<ReadSession, { is: 'read' }> | null
-  },
   view: SessionView | null,
-) {
-  const { sessionId, read } = at
-  const target: PressTarget | null =
-    sessionId && read && view
-      ? {
-          appHome: at.appHome,
-          sessionId,
-          ...readTarget(read),
-          view,
-          holds: c.holds,
-          when: c.when,
-          machine: at.machine,
-        }
-      : null
+): SendOptions {
   const p = c.press
   const d = b?.does.is === 'press' ? b.does : null
   const isGoal = p.action === 'type' && p.id === GOAL_KEYS_ID
   const label =
     p.action !== 'type' ? (b?.label ?? '') : isGoal && view ? goalSubmitLabel(view.statusPage) : ROW_COPY.send
   const reply = p.action === 'type' && !isGoal ? p.text.trim() : undefined
-  const options = { effects: d?.effects ?? [], label, kind: d?.kind ?? null, uiPressId: c.pressId }
+  const sending = {
+    effects: d?.effects ?? [],
+    label,
+    kind: d?.kind ?? null,
+    sender: 'session',
+    uiPressId: c.pressId,
+  } as const
 
-  return { target, options: reply === undefined ? options : { ...options, reply } }
+  return reply === undefined ? sending : { ...sending, reply }
 }
 
 /**
@@ -161,40 +150,24 @@ export function pressSending(
 export const isLookMove = (e: UiEvent): boolean =>
   PERSON_EVENTS.has(e.type) && e.type !== 'list-input' && e.type !== 'edit-draft'
 
+/** Whether `e` only presses a button, which leaves the selection, the folds and the page as they are. */
+export const isPressOnly = (e: UiEvent): boolean => e.type === 'press' || e.type === 'undo-key'
+
+const PICKS: ReadonlySet<UiEvent['type']> = new Set(['show-tab', 'show-row', 'select', 'title-press', 'open-field'])
+
+/** Whether `e` picks the tab or the row the person goes to, whatever was selected before. */
+export const isPick = (e: UiEvent): boolean => PICKS.has(e.type)
+
 /** The placeholder of each field the drawn buttons open, by row. */
 export const fieldHints = (blocks: readonly Block[]): Record<string, string> =>
   Object.fromEntries(buttonsIn(blocks).flatMap(b => (b.does.is === 'type' ? [[b.does.rowId, b.does.hint]] : [])))
 
-/** A session the look left: its controller state, and when the look last showed it. */
-export type LeftSession = { ui: UiState; shownAt: number }
-
-/**
- * The sessions whose state the look keeps: those holding a draft or a sent reply, the most recently shown first, and
- * those with a press still out, whose answer the state's press ids match.
- */
-export function keptLeft(
-  left: Record<string, LeftSession>,
-  hasPressOut: (id: string) => boolean,
-): Record<string, LeftSession> {
-  const out = Object.entries(left).filter(([id]) => hasPressOut(id))
-
-  return { ...keptUiStates(left, null), ...Object.fromEntries(out) }
-}
-
-/**
- * The left sessions' press queues the look keeps: each with a press out, and each whose Copy result waits for its
- * banner among the `MAX_KEPT_UI` sessions shown most recently.
- */
-export function keptQueues<Q extends Pick<PressQueue, 'holdsPresses' | 'copies'>>(
-  queues: Record<string, Q>,
-  left: Record<string, LeftSession>,
-): Record<string, Q> {
-  const byRecency = Object.entries(left).sort(([, a], [, b]) => b.shownAt - a.shownAt)
-  const recent = new Set(byRecency.slice(0, MAX_KEPT_UI).map(([id]) => id))
-  const isKept = (id: string, q: Q) => q.holdsPresses() || (recent.has(id) && q.copies.isHolding())
-
-  return Object.fromEntries(Object.entries(queues).filter(([id, q]) => isKept(id, q)))
-}
+/** Whether `blocks` have a place for the text field of row `rowId`. */
+export const hasField = (blocks: readonly Block[], rowId: string): boolean =>
+  blocks.some(b => {
+    const field = b.kind === 'row' || b.kind === 'field' ? b.field : b.kind === 'empty' ? b.under?.field : null
+    return field?.rowId === rowId
+  })
 
 /**
  * A press the look had out at a draw: its id, its row, the row as the look drew it when pressed, and whether the opens

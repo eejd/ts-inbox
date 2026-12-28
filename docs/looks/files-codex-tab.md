@@ -7,8 +7,11 @@ Part of [the look map](../looks.md#files). The Codex host, server and hooks are 
 | `codex/src/tab.tsx` | Codex adapter. The tab's entry: `App`, `draw`, the key and pointer listeners, and the start that connects to Codex. |
 | `codex/src/tab-state.ts` | Codex adapter. The page's state. `tabState` holds each value that more than one tab file sets, and the file also holds the shared maps and sets and the row types. |
 | `codex/src/tab-host.ts` | Codex adapter. The bridge to Codex: timers, `request` and `callTool`, the message listener, the host's theme, and `dispose`. |
+| `codex/src/tab-config.ts` | Shared MCP App tab config. Selects Codex or Antigravity host name, client id, connect error and gone notice from `TAB_HOST`. |
+| `codex/src/tab-delivery.ts` | Shared MCP App delivery. Drains server-queued `pendingMessages` sequentially over SEP-1865 `ui/message`, deduplicates by `deliveryId`, and reports outcomes to `inbox_delivery`. |
 | `codex/src/tab-motion.ts` | Codex adapter. Motion: measured heights, the animation each row state starts, tab widths and folds. |
-| `codex/src/tab-end-lines.ts` | Codex adapter. Fades in an Asks group's new empty note or Closed fold once the group's end has nearly grown to hold it, and grows in a Closed list a draw brings in under an open fold. |
+| `codex/src/tab-sight.ts` | Codex adapter. Whether a draw moves nothing: the person asked for less motion, the page is hidden, or it shows again and has not drawn its first read since. |
+| `codex/src/tab-group-steps.ts` | Codex adapter. Steps the groups of Asks and Finds: a group that lost its last row stays drawn while it closes, and one that gets its first row opens from nothing. |
 | `codex/src/tab-count-motion.ts` | Codex adapter. A tab's count that comes or goes fades while its box's width springs, so the tabs after it glide. |
 | `codex/src/tab-collapse.ts` | Codex adapter. A closing or settling row's collapse: the height it comes to rest at and the fades of what it drew open. A closing row whose closed form changes during the close moves to its new rest height. |
 | `codex/src/tab-panel-fade.ts` | Codex adapter. A row's panel fades: through a list of steps, the parts of a closing panel that fade, and a faint panel's close (`isFaintShort`). |
@@ -22,7 +25,9 @@ Part of [the look map](../looks.md#files). The Codex host, server and hooks are 
 | `codex/src/tab-page-variables.ts` | Codex adapter. The shared spacing scale and motion lengths, set as the CSS variables the tab's styles read. |
 | `codex/src/tab-fold-all.ts` | Codex adapter. `toggleStatusFold` opens or shuts a Status fold, with `foldMotion`, its list's motion key. `foldAllHere` applies a fold-all to the tab's folds through each fold's own toggle, so each animates and saves as a single click would, and `clickFold` turns an Option-click on a fold into a fold-all. |
 | `codex/src/tab-title-cut.tsx` | Codex adapter. A row's title part, whose clamped form cuts the title at a word (`cutLine`), measured in a hidden copy at the part's width, and a settled row's title part, cut at a word to one line. |
+| `codex/src/tab-settled-line.tsx` | Codex adapter. A settled row's or PR's line: its title, then its result with Cancel or Undo at the end, beside the title when all three fit and on a line of their own when they do not. |
 | `codex/src/tab-title-tint.tsx` | Codex adapter. A row's title in a span whose tint a Web Animation fades from the clock's point, so a row drawn again mid-fade does not start over. |
+| `codex/src/tab-response.tsx` | Codex adapter. The arrow before what the person sent, as an icon a screen reader names, and a press's result whose words wrap after it. |
 | `codex/src/tab-motion-keys.ts` | Codex adapter. The motion keys of the Status page's rows, and which row draws the same line in the other list. |
 | `codex/src/tab-line-move.ts` | Codex adapter. Moves a Status row that enters while the row for the same line in the other list leaves, as a subject does when Remove or Undo on the goal moves it, from the leaving row's box to its place, with its tree lines. |
 | `codex/src/tab-line-holds.ts` | Codex adapter. Holds rows and tree lines out of sight during line glides or distant Status list shifts, keeps cleared rows faded across redraws, and restores them once glides settle. |
@@ -33,26 +38,29 @@ Part of [the look map](../looks.md#files). The Codex host, server and hooks are 
 | `codex/src/tab-line-steps.ts` | Codex adapter. Steps lines that come and go, such as banners and a press's status, through the row states, so a line enters and leaves from its place. Says how a Status connector moves with the rows it joins. |
 | `codex/src/tab-connectors.ts` | Codex adapter. Fades a Status connector in on the fade of the first row it joins, so the line waits with that row for its space to open. |
 | `codex/src/tab-status-steps.ts` | Codex adapter. Steps the Status page's lines, the goal's milestones and the lines under the goal's text with `stepLines`. |
-| `codex/src/tab-done-fold-steps.ts` | Codex adapter. Steps the rows of each open done fold on the Status page, a row's or a done milestone's, through the row states, and provides them to the lines that draw them. |
+| `codex/src/tab-goal-bar.tsx` | Codex adapter. The bar under the goal: its segments, and a place for each milestone a goal may still gain. |
+| `codex/src/tab-work-fold-steps.ts` | Codex adapter. Steps the rows of an open fold of Status work through the row states, and provides them to the line that draws them. |
 | `codex/src/tab-swap.ts` | Codex adapter. The swap to the server's newer page, and the state the old page hands to it. |
+| `codex/src/tab-server-note.ts` | Codex adapter. `serverNoteOf`: the banner that says what keeps the server from running the installed build, or the page from matching it. |
 | `codex/src/tab-ui.ts` | Codex adapter. Runs the tab on the shared controller: `dispatch` sends each event to `reduceUi` and runs the commands it returns, `read` and `poll` read the view, `pressRow` sends a press, and one timer wakes the tab at the controller's `nextWakeAt`. A press on a row waits behind a press drawn applied on it. |
 | `codex/src/tab-press.ts` | Codex adapter. Reads of the presses out in the controller's state that need no rows: the press out on a row, the Undos under way, and when the oldest press began. |
+| `codex/src/tab-typed.ts` | Codex adapter. Sends edits to the server before the next input event, retries failed saves by row and restores drafts on a fresh page. Antigravity's pane uses it too. |
 | `codex/src/tab-shown-press.ts` | Codex adapter. The tab view with the presses the tab draws applied before the server answers them, kept for as long as the view and those presses stay the same. |
 | `codex/src/tab-rows.tsx` | Codex adapter. Each tab's rows, built from the view, with the actions each row's buttons press. |
 | `codex/src/tab-part-gap.ts` | Codex adapter. `partAttrs` names a part of an open row and sets its top padding, and `--above` for the tree's strokes, from `partGap`. |
-| `codex/src/tab-ask-tree.tsx` | Codex adapter. An open row's Holds up line, context and option lines as the `.tree` its ? or □ starts. |
+| `codex/src/tab-ask-tree.tsx` | Codex adapter. An open row's Holds up line, context and earlier answer, then its answers on the trunk under them, as the panel's `.tree`. |
 | `codex/src/tab-parts.tsx` | Codex adapter. Parts several views draw: marks, group titles, banners, key buttons, the Undo place, inline text, and a row's feedback. |
 | `codex/src/tab-parted.tsx` | Codex adapter. `Sep`, the ` · ` that leads each part of a `.parted` line, so a part that starts a line hides its dot. Its layout is in `tab-css/parted.css`. |
 | `codex/src/tab-list.tsx` | Codex adapter. A list's rows: the motion state of each, the row line, its open panel, and settled rows with Undo. |
+| `codex/src/tab-row-click.ts` | Codex adapter. Whether a press on an open row is on a control (`isOnControl`) or within its reach (`isByControl`), so the row keeps its form. |
 | `codex/src/tab-panel-lines.ts` | Codex adapter. A row's press as its line draws it, and the motion state of the press status under an open row's buttons and its status lines above them, on every tab. |
 | `codex/src/tab-held-after.ts` | Codex adapter. The status an open row's line keeps after its title while the row's status goes under its buttons, by `core/view/held-line.ts:stepHeldLine`. A status that lets go fades out, and the tab draws again when its fade ends. |
-| `codex/src/tab-groups.tsx` | Codex adapter. The Asks and Finds tabs: their groups, empty lines and Closed folds. |
+| `codex/src/tab-groups.tsx` | Codex adapter. The Asks and Finds tabs: their groups and empty lines. |
 | `codex/src/tab-prs.tsx` | Codex adapter. The PRs tab: PR blocks, their keys, the order lines, and settled PRs. |
-| `codex/src/tab-closed-steps.ts` | Codex adapter. Each Closed fold of the drawn tab, on Asks, Finds and PRs: its count, and the motion state of each line of its open Closed list, through the row states. |
 | `codex/src/tab-pr-steps.ts` | Codex adapter. The motion state of each PR block, PR row, PR group, press line and the tab's own buttons on the PRs tab, through the row states. |
 | `codex/src/tab-pr-lines.ts` | Codex adapter. The press status under a PR block's buttons and under the order's changed line. |
 | `codex/src/tab-status.tsx` | Codex adapter. The Status tab: the goal, its text field, offers, errors, and the main list of rows. |
-| `codex/src/tab-status-milestones.tsx` | Codex adapter. Renders the Status tab's milestone groups, jointed work lines, Later separators, and met-goal milestone folds. |
+| `codex/src/tab-status-milestones.tsx` | Codex adapter. Renders the Status tab's milestone groups, jointed work lines, Later separators, and the line that names a met goal's milestones. |
 | `codex/src/tab-status-milestone.tsx` | Codex adapter. A milestone's line on the Status tab, with what a subject's row draws when one stands in its place. |
 | `codex/src/tab-status-line.tsx` | Codex adapter. A Status row with its keys and presses, and the fitting of merged lines to the width. |
 | `codex/src/tab-shown.ts` | Codex adapter. The Status subject rows the tab had on screen since its last view request, which the request sends. |

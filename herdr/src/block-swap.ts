@@ -4,27 +4,56 @@ import { NEXT_FRAME_MS } from './block-glide'
 import type { RowTrack } from '../../core/view/row-motion'
 import type { Glide } from './block-glide'
 import type { Block, StatusLine } from './blocks'
+import type { CardBlock, UnderwayBlock } from './card-block'
 
-/** The parts of a Status line, or of a label heading, that fade on their own as they change. */
-export type StatusPart = 'mark' | 'name' | 'under' | 'buttons'
+/** The parts of a Status line, of a label heading, or of a session's name or underway row on All, that fade on their own as they change. */
+export type StatusPart = 'mark' | 'name' | 'note' | 'under' | 'was' | 'buttons'
 
 type LabelHeading = Extract<Block, { kind: 'heading' }>
 
-/** A block whose parts fade on their own as they change: a Status line, or a label heading, as the goal's with its buttons. */
-type Parted = StatusLine | LabelHeading
+/**
+ * A block whose parts fade on their own as they change: a Status line, a label heading, as the goal's with its buttons,
+ * a session's name on All, or what it does now there.
+ */
+type Parted = StatusLine | LabelHeading | CardBlock | UnderwayBlock
 
-const isParted = (b: Block): b is Parted => b.kind === 'status' || (b.kind === 'heading' && b.isLabel)
+const isParted = (b: Block): b is Parted =>
+  b.kind === 'status' || b.kind === 'card' || b.kind === 'underway' || (b.kind === 'heading' && b.isLabel)
 
-const PART_KEYS: Record<StatusPart, (s: Parted) => string> = {
-  mark: s => (s.mark ? `${s.mark.text} ${s.mark.tone}` : ''),
-  name: s => (s.kind === 'heading' ? s.text : `${s.name} ${s.nameTone ?? ''}`),
-  under: s => (s.kind === 'heading' ? '' : s.under.map(l => l.text).join('\n')),
-  buttons: s => s.buttons.map(b => b.label).join('\n'),
+const STATUS_PARTS: readonly StatusPart[] = ['mark', 'name', 'note', 'under', 'was', 'buttons']
+
+const markKeyOf = (mark: StatusLine['mark']) => (mark ? `${mark.text} ${mark.tone}` : '')
+const labelsOf = (buttons: StatusLine['buttons']) => buttons.map(b => b.label).join('\n')
+
+/** What each part of `s` shows, for the parts it has. */
+function partTextsOf(s: Parted): Partial<Record<StatusPart, string>> {
+  if (s.kind === 'heading') return { mark: markKeyOf(s.mark), name: s.text, buttons: labelsOf(s.buttons) }
+  if (s.kind === 'underway')
+    return {
+      mark: `${s.isWorking}`,
+      name: `${s.isWorking} ${s.text}`,
+      buttons: labelsOf(s.goThere ? [s.goThere] : []),
+    }
+  if (s.kind === 'card')
+    return {
+      name: `${s.name} ${s.isOneLine ? 'line' : s.isInside ? 'inside' : ''}`,
+      note: s.note ?? '',
+      under: `${s.origin ?? ''}\n${s.sentence ?? ''}\n${s.isOneLine ? `one line after ${s.note ?? ''}` : ''}`,
+    }
+
+  return {
+    mark: markKeyOf(s.mark),
+    name: `${s.name} ${s.nameTone ?? ''}`,
+    under: s.under.map(l => l.text).join('\n'),
+    was: s.was ?? '',
+    buttons: labelsOf(s.buttons),
+  }
 }
-const STATUS_PARTS = Object.keys(PART_KEYS) as StatusPart[]
+
+const partKeyOf = (s: Parted, part: StatusPart): string => partTextsOf(s)[part] ?? ''
 
 const changedParts = (was: Parted, b: Parted): StatusPart[] =>
-  STATUS_PARTS.filter(part => PART_KEYS[part](was) !== PART_KEYS[part](b))
+  STATUS_PARTS.filter(part => partKeyOf(was, part) !== partKeyOf(b, part))
 
 /**
  * A block that changes form and has no motion of its own for it. A block that keeps its id and changes kind, as a PR's
@@ -72,11 +101,20 @@ export const endsAt = (s: Pick<BlockSwap, 'inAt'>): number =>
   (s.inAt ?? Infinity) + NEXT_FRAME_MS + HEIGHT_SETTLE_MS + ENTER_FADE_MS
 
 /**
- * A note's, a rule's or a line's text, which changes the whole block, or null for a block whose text has motion of its
- * own. A rule's text changes as the Status head does with no goal above it.
+ * A note's, a rule's, a line's, a banner's or a top empty text's words, which change the whole block, or null for a block whose text has
+ * motion of its own, as the goal's progress bar. A banner's `cause` stands in for its text, so a passing time in it changes in place. A rule's text
+ * changes as the Status head does with no goal above it.
  */
 const wordsOf = (b: Block): string | null =>
-  b.kind === 'note' || b.kind === 'rule' ? b.text : b.kind === 'line' ? `${b.text ?? ''}\n${b.under ?? ''}` : null
+  (b.kind === 'note' && b.bar === undefined) || b.kind === 'rule'
+    ? b.text
+    : b.kind === 'line'
+      ? `${b.text ?? ''}\n${b.under ?? ''}`
+      : b.kind === 'banner'
+        ? (b.cause ?? `${b.banner.lead}\n${b.banner.body ?? ''}`)
+        : b.kind === 'empty' && b.isAtTop
+          ? `${b.empty.title}\n${b.empty.hint ?? ''}`
+          : null
 
 /**
  * The parts of `was` that change in `b`: null when the whole block changes, as when it changes kind or a note's or a
@@ -100,7 +138,7 @@ function startSwap(
   isInput: boolean,
   height: number | undefined,
 ): BlockSwap {
-  const isAdded = isParted(was) && parts !== null && parts.every(part => PART_KEYS[part](was) === '')
+  const isAdded = isParted(was) && parts !== null && parts.every(part => partKeyOf(was, part) === '')
 
   return {
     from: was,
@@ -165,10 +203,11 @@ export function stepBlockSwap(
 }
 
 /**
- * Whether a block whose box still glides keeps its last drawn form, `was`, for now. While the box shows its content
- * (`isShown`), a change that would fade its form, as a Status head's new text, waits for the box to come to rest and
- * then fades as `stepBlockSwap` says, so the growing box never cuts new text that shows whole. A change the person's
- * input brings starts at once (`isSwapStartable`), and one in a box that hides its content draws at once.
+ * Whether a block whose box still glides keeps its last drawn form, `was`, for now, at its new place in the Status
+ * tree (`reshapedAs`). While the box shows its content (`isShown`), a change that would fade its form, as a Status
+ * head's new text, waits for the box to come to rest and then fades as `stepBlockSwap` says, so the growing box never
+ * cuts new text that shows whole. A change the person's input brings starts at once (`isSwapStartable`), and one in a
+ * box that hides its content draws at once.
  */
 export const waitsForBoxRest = (
   live: BlockSwap | null,
@@ -181,6 +220,27 @@ export const waitsForBoxRest = (
 /** `b` with the parts of `from` that fade out in place of its own. */
 function withPartsOf(b: Parted, from: Parted, parts: StatusPart[]): Block {
   const held = (part: StatusPart) => parts.includes(part)
+  if (b.kind === 'card' || from.kind === 'card') {
+    if (b.kind !== 'card' || from.kind !== 'card') return from
+    return {
+      ...b,
+      name: held('name') ? from.name : b.name,
+      isInside: held('name') ? from.isInside : b.isInside,
+      note: held('note') ? from.note : b.note,
+      origin: held('under') ? from.origin : b.origin,
+      sentence: held('under') ? from.sentence : b.sentence,
+      isOneLine: held('under') ? from.isOneLine : b.isOneLine,
+    }
+  }
+  if (b.kind === 'underway' || from.kind === 'underway') {
+    if (b.kind !== 'underway' || from.kind !== 'underway') return from
+    return {
+      ...b,
+      isWorking: held('mark') ? from.isWorking : b.isWorking,
+      text: held('name') ? from.text : b.text,
+      goThere: held('buttons') ? from.goThere : b.goThere,
+    }
+  }
   if (b.kind === 'heading' || from.kind === 'heading') {
     if (b.kind !== 'heading' || from.kind !== 'heading') return from
     return {
@@ -196,6 +256,7 @@ function withPartsOf(b: Parted, from: Parted, parts: StatusPart[]): Block {
     name: held('name') ? from.name : b.name,
     nameTone: held('name') ? from.nameTone : b.nameTone,
     under: held('under') ? from.under : b.under,
+    was: held('was') ? from.was : b.was,
     buttons: held('buttons') ? from.buttons : b.buttons,
   }
 }

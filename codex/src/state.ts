@@ -67,6 +67,7 @@ function callFailureOf(f: SavedModelFailure): CallFailure {
 export type SessionState = Session & {
   version: typeof SESSION_VERSION
   sessionId: string
+  draftGeneration?: number
   root: string
   /** The session's rollout file, from the latest hook input that named one. Null until a hook does. */
   transcriptPath: string | null
@@ -84,6 +85,8 @@ export type SessionState = Session & {
    * up to it. A turn that ended after it in the rollout reached no Stop. Null when the inbox has covered none.
    */
   coveredTurn: string | null
+  /** The prompts that no press and no other agent sent, oldest first, until a Stop reads what started their turns. */
+  untaggedPrompts: UntaggedPrompt[]
   /**
    * The ledger and turns, from `openCatchUpKey`, when the tab's view last started a catch-up for a ledger that failed or
    * fell behind. The view starts another only once the ledger takes an answer or a turn starts. Null until one starts.
@@ -143,6 +146,9 @@ export type SessionState = Session & {
   endedAt: number | null
 }
 
+/** A prompt whose sender its hook does not name: the id of its Codex turn, and the ledger turn it started. */
+type UntaggedPrompt = { turnId: string; ledgerTurn: number; text?: string }
+
 type DelegateCall = { command: string; at: number; before: Child[] }
 
 /**
@@ -186,6 +192,7 @@ export function emptyState(sessionId: string): SessionState {
     shownTab: 'needsYou',
     heard: NOTHING_HEARD,
     coveredTurn: null,
+    untaggedPrompts: [],
     openCatchUpKey: null,
     delegateCalls: [],
     shellLines: {},
@@ -209,6 +216,8 @@ type Saved = Omit<Partial<SessionState>, 'turn' | 'pending' | 'sent'> & {
   top?: unknown
   subagents?: unknown
   remoteViewers?: unknown
+  /** The id of the newest turn with a prompt that no press and no other agent sent. */
+  typedTurn?: string
   turn?: Partial<SessionState['turn']> & { sentBack?: unknown }
   pending?: { ex: Exchange & { checks?: unknown }; turnsStarted: number; failed?: true }[]
 }
@@ -225,6 +234,7 @@ function upgraded(saved: Saved, sessionId: string): SessionState {
     top: _top,
     subagents: _subagents,
     remoteViewers: _viewers,
+    typedTurn,
     ...kept
   } = saved
   const { sentBack: _sentBack, ...turn } = saved.turn ?? {}
@@ -240,6 +250,8 @@ function upgraded(saved: Saved, sessionId: string): SessionState {
         stops: saved.presence?.turnsStarted ?? 0,
       }
 
+  const isTypedTurnRunning = (turn.person ?? null) !== null && heard.promptTurns.at(-1) === typedTurn
+
   return {
     ...base,
     ...kept,
@@ -251,6 +263,11 @@ function upgraded(saved: Saved, sessionId: string): SessionState {
     shownTab: isShownTab(saved.shownTab) ? saved.shownTab : base.shownTab,
     heard,
     ...(saved.callFailures ? {} : { callFailures: withSavedFailure(saved) }),
+    untaggedPrompts:
+      saved.untaggedPrompts ??
+      (typedTurn !== undefined && isTypedTurnRunning
+        ? [{ turnId: typedTurn, ledgerTurn: saved.ledger?.turn ?? 0 }]
+        : []),
     coveredTurn: saved.coveredTurn !== undefined ? saved.coveredTurn : coveredBefore(heard, turn.person ?? null),
   }
 }
@@ -266,4 +283,5 @@ function coveredBefore(heard: Heard, person: string | null): string | null {
 const store = sessionFileStore({ empty: emptyState, upgrade: upgraded })
 
 export { statePath }
-export const { readState, updateState, pruneSessions, useQuestionHistory, recordMatchesNow, sessionStore } = store
+export const { readState, updateState, saveTyped, pruneSessions, useQuestionHistory, recordMatchesNow, sessionStore } =
+  store

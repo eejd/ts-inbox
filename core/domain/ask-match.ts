@@ -1,10 +1,7 @@
 import type { Closed, ClosedFinding, Item } from '../../types'
 import type { Update } from './reply-parse'
-import { stem } from './status-limits'
-
-export function words(text: string): string[] {
-  return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-}
+import { rewordsRequest } from './ask-request'
+import { contrasts, GENERIC, keyWords, meaningOf, words } from './ask-words'
 
 const folded = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 
@@ -41,28 +38,6 @@ export function isQuestionBack(answer: string): boolean {
   return text.endsWith('?') && QUESTION_WORD.test(text)
 }
 
-const FILLER = new Set([
-  'the',
-  'and',
-  'for',
-  'with',
-  'use',
-  'into',
-  'from',
-  'that',
-  'this',
-  'your',
-  'you',
-  'should',
-  'make',
-  'add',
-  'all',
-])
-
-export function keyWords(text: string): Set<string> {
-  return new Set(words(text).filter(w => /\p{N}/u.test(w) || (w.length > 2 && !FILLER.has(w))))
-}
-
 export function restates(a: string, b: string): boolean {
   return sharesKeyWords(keyWords(a), keyWords(b)) ?? sameAsk(a, b)
 }
@@ -82,107 +57,6 @@ function sharesKeyWords(x: Set<string>, y: Set<string>): boolean | null {
   if (numbers(x) !== '' && numbers(y) !== '' && numbers(x) !== numbers(y)) return false
 
   return fewer >= 2 ? shared / fewer >= 0.7 : null
-}
-
-/**
- * Key words that fit an ask or a finding about anything, so they never tell two apart: question words, verbs of
- * choosing, auxiliaries, words that point at the thing in context, and adverbs of time.
- */
-const GENERIC = new Set([
-  'which',
-  'what',
-  'how',
-  'when',
-  'where',
-  'whether',
-  'why',
-  'who',
-  'pick',
-  'choose',
-  'select',
-  'prefer',
-  'want',
-  'decide',
-  'need',
-  'like',
-  'are',
-  'was',
-  'were',
-  'been',
-  'being',
-  'can',
-  'could',
-  'would',
-  'will',
-  'shall',
-  'might',
-  'may',
-  'must',
-  'does',
-  'did',
-  'has',
-  'have',
-  'had',
-  'new',
-  'current',
-  'existing',
-  'its',
-  'our',
-  'their',
-  'now',
-  'still',
-  'also',
-  'just',
-  'again',
-  'already',
-  'instead',
-  'yet',
-])
-
-const STATES = new Set(['new', 'current', 'existing', 'old', 'previous'])
-const QUESTIONS = new Set(['how', 'when', 'where', 'why', 'who', 'whether'])
-const PAST = new Set(['was', 'were', 'did', 'had'])
-const FUTURE = new Set(['will', 'shall'])
-
-/**
- * Pairs of word groups that tell two asks apart when one ask's own words hold a word from one group and the other's
- * hold a word from the other: "Migrate new accounts to SSO?" and "Migrate existing accounts to SSO?" are two asks.
- */
-const CONTRASTS: [ReadonlySet<string>, ReadonlySet<string>][] = [
-  [STATES, STATES],
-  [QUESTIONS, QUESTIONS],
-  [PAST, FUTURE],
-]
-
-function contrasts(x: Set<string>, y: Set<string>): boolean {
-  const onlyX = [...x].filter(w => !y.has(w))
-  const onlyY = [...y].filter(w => !x.has(w))
-  const holds = (own: string[], group: ReadonlySet<string>) => own.some(w => group.has(w))
-
-  return CONTRASTS.some(
-    ([one, other]) => (holds(onlyX, one) && holds(onlyY, other)) || (holds(onlyX, other) && holds(onlyY, one)),
-  )
-}
-
-/**
- * Groups of words that name the same thing in an ask or a finding about code, so swapping one for another keeps the
- * subject. Each word is matched by its stem, so "vanished" counts as "vanish". A group holds only words that mean the
- * same in every context: a pair like "slow" and "laggy" stays out when one can name a different problem.
- */
-const SYNONYMS = [
-  ['vanish', 'disappear'],
-  ['remove', 'delete'],
-  ['folder', 'directory', 'directories'],
-  ['config', 'configuration'],
-]
-
-const MEANING = new Map(SYNONYMS.flatMap(group => group.map(w => [stem(w), stem(group[0]!)])))
-
-/** A word cut to its stem, with a SYNONYMS word replaced by the first word of its group. */
-function meaningOf(word: string): string {
-  const s = stem(word)
-
-  return MEANING.get(s) ?? s
 }
 
 /**
@@ -209,9 +83,16 @@ export function repeatsSubject(a: string, b: string): boolean {
 /**
  * An open question or task of a session under this one in its fleet: a session it started, or one such a session
  * started, at any depth. `tab` and `terminal` name the Herdr tab and terminal that session runs in. `ask` is cut as the
- * session's summary cuts it: at most its length, ending in "…" when cut.
+ * session's summary cuts it: at most its length, ending in "…" when cut. `mayHaveEnded` says that nothing could tell
+ * whether the session still runs.
  */
-export type AskBelow = { kind: 'question' | 'task'; ask: string; tab: string; terminal: string }
+export type AskBelow = {
+  kind: 'question' | 'task'
+  ask: string
+  tab: string
+  terminal: string
+  mayHaveEnded?: true
+}
 
 /**
  * The stems of words a session uses to pass on another session's ask: who asks or waits, and for what. "approving"
@@ -274,16 +155,20 @@ export function sameAsk(a: string, b: string): boolean {
  * prefer?" from one dialog are two questions.
  */
 export function matchOpen(
-  items: Pick<Item, 'id' | 'kind' | 'ask'>[],
+  items: (Item | Closed)[],
   a: Update['added'][number],
   sameBatch: ReadonlySet<string> = new Set(),
+  turn?: number,
 ): number {
-  return items.findIndex(
-    i =>
-      i.id === a.label ||
-      sameAsk(i.ask, a.ask) ||
-      (!sameBatch.has(i.id) && i.kind === a.kind && restates(i.ask, a.ask)),
-  )
+  const direct = items.findIndex(i => i.id === a.label || sameAsk(i.ask, a.ask))
+  if (direct >= 0) return direct
+
+  return items.findIndex(i => {
+    if (sameBatch.has(i.id) || i.kind !== a.kind) return false
+    const item = 'from' in i ? i : i.item
+
+    return item?.from === 'record' && item.turn === turn ? rewordsRequest(item, a) : restates(i.ask, a.ask)
+  })
 }
 
 /**
@@ -316,20 +201,26 @@ export function rewordedQuestion(
 
 /**
  * An ask closed this turn repeats on its label too. An expired one from before can be asked again, as in addAgentItem.
- * An ask closed before the prompt repeats a settled item as `repeatsSettled` says. An ask that raises a finding the
- * person dismissed repeats it too.
+ * An ask closed before the prompt repeats a settled item as `repeatsSettled` says, and so does a dismissed one the
+ * agent did not record this turn. An ask that raises a finding the person dismissed repeats it too.
  */
 export function repeatsClosed(
   closed: Closed[],
   a: Update['added'][number],
   since: number,
   closedFindings: ClosedFinding[] = [],
+  turn?: number,
 ): boolean {
-  const recent = closed.filter(c => c.at >= since && !isAskedForChoices(c))
-  const settled = closed.filter(c => c.at < since && c.how !== 'expired')
+  const isRecent = (c: Closed) => {
+    const isRecordedNow = c.item?.from === 'record' && c.item.turn === turn
+
+    return isRecordedNow ? c.at >= since || c.how !== 'answered' : c.at >= since && c.how !== 'dismissed'
+  }
+  const recent = closed.filter(c => isRecent(c) && !isAskedForChoices(c))
+  const settled = closed.filter(c => !isRecent(c) && c.how !== 'expired')
 
   return (
-    matchOpen(recent, a) >= 0 ||
+    matchOpen(recent, a, undefined, turn) >= 0 ||
     (a.label !== null && recent.some(c => c.label === a.label)) ||
     settled.some(c => repeatsSettled(c, a)) ||
     dismissedFindingOf(closedFindings, a.ask) !== undefined
@@ -364,15 +255,96 @@ export function isAskedForChoices(c: Closed): boolean {
   return c.how === 'answered' && c.outcome.trim().toLowerCase() === LIST_CHOICES.toLowerCase()
 }
 
+/** Words that ask without saying what for. Any other word can make a different request, as "again" and "all" do. */
+const PLAIN_ASKING = new Set(
+  `a an the i we you me my our your its their this that these those which what whether should shall can could would will
+may might must do does is are be want need like prefer pick choose select decide please ok okay now just also to into
+onto in on of for with it use`.split(/\s+/),
+)
+/** Phrases that ask for a yes and say nothing of the request. "Ready" elsewhere does, as in "Mark the PR as ready?". */
+const ASKS_FOR_YES =
+  /^\W*(?:(?:is it|are you|do i have your)\s+)?(?:ready|happy|good|fine|ok|okay|approval)\s+(?:(?:for|with) me(?:\s+to)?|to)\s|\bgo ahead(?:\s+(?:and|with))?\b|\bproceed with\b/gi
+/** "Go with" as choosing. Written with a capital inside an ask, "Go" is the language. */
+const GOES_WITH = /\bgo with\b|^\W*Go with\b/g
+/** A reason an ask gives, which limits nothing. A dropped "after the backup" would widen the request. */
+const REASON = /\s(?:now that|because)\s+([^,;:]+)$/i
+const MERGE_TARGET = /\binto\s+(?:the\s+)?[\w./-]+(?:\s+branch)?/i
+/** The merge a PR's own work ends in. Any other verb, as "before wiping", can name an action of its own. */
+const BEFORE_MERGING = /\s(before\s+merging)\W*$/i
+/**
+ * A clause at the end of an ask that waits for passing checks, as "once CI is green". Any other state can come from an
+ * action of its own, as "once the database is wiped" and "after the wipe is ready" do, so it stays in the request.
+ */
+const GREEN_CLAUSE =
+  /\s(?:after|once|when|if|since|because|now that)\s+((?!(?:no|not|none|nothing|neither|few|some|only)\b)(?:(?:the|this|that|its|our|your|all)\s+)?(?:[^\s,;:]+\s+){1,2}(?:is|are)\s+green)\W*$/i
+/** Clauses that ask for nothing more when a later ask adds one. */
+const ADDS_NO_REQUEST = [BEFORE_MERGING, GREEN_CLAUSE]
+/** Words that can carry a second action or a target, so a clause holding one is read as part of the request. */
+const CARRIES_MORE = /\b(?:and|or|then|to|into|onto|in|on|for|with|from|at)\b/i
+
+/** `ask` without the words that only ask for a yes, and with one way to write a pull request: "PR", or "#212". */
+const requestText = (ask: string) =>
+  ask
+    .replace(ASKS_FOR_YES, ' ')
+    .replace(GOES_WITH, ' ')
+    .replace(/\busing\b/gi, 'with')
+    .replace(/\bpull request(s?)\b/gi, 'PR$1')
+    .replace(/\bPRs?\s*#?(?=\d)/gi, '#')
+
+/** `text` without the clause `opener` finds at its end, unless that clause can carry more of the request. */
+function withoutClause(text: string, opener: RegExp): string {
+  const clause = opener.exec(text)
+
+  return clause && !CARRIES_MORE.test(clause[1] ?? '') ? text.slice(0, clause.index) : text
+}
+
+/** `dismissed` without the branch it merges into, when `candidate` merges a numbered PR and names no branch. */
+function withoutMergeTarget(dismissed: string, candidate: string): string {
+  const isMergeOfPr = [dismissed, candidate].every(text => /\bmerge\b/i.test(text) && /#\d/.test(text))
+
+  return isMergeOfPr && !MERGE_TARGET.test(candidate) ? dismissed.replace(MERGE_TARGET, ' ') : dismissed
+}
+
+const tellingWords = (text: string) =>
+  new Set(
+    words(text)
+      .filter(w => !PLAIN_ASKING.has(w))
+      .map(meaningOf),
+  )
+
+/**
+ * Whether `a` asks for what the person dismissed as `c`, no more and no less. A request hidden by mistake costs more
+ * than one shown twice, so each telling word of one must be in the other: "Deploy the API to production?" does not
+ * repeat "Deploy the API?", and "Delete the logs?" does not repeat "Delete the old logs?". `a` may still name `c`'s own
+ * options, end with an ADDS_NO_REQUEST clause `c` lacks, as "once CI is green", or leave out `c`'s reason or the branch
+ * a numbered PR merges into, since the number names the same PR.
+ */
+function repeatsDismissed(c: Closed, a: Update['added'][number]): boolean {
+  if (c.kind !== a.kind) return false
+  const options = c.item?.options ?? []
+  const again = requestText(a.ask)
+  const first = withoutMergeTarget(withoutClause(requestText(c.ask), REASON), again)
+  const dismissed = tellingWords(first)
+  const known = new Set([...dismissed, ...tellingWords(options.join(' '))])
+  const candidate = tellingWords(again)
+  const isWhole = [...dismissed].every(w => candidate.has(w))
+  const request = ADDS_NO_REQUEST.reduce(withoutClause, again)
+  const addsNothing = [...tellingWords(request)].every(w => known.has(w))
+
+  return isWhole && addsNothing && rewordsRequest({ ask: first, options }, { ...a, ask: again })
+}
+
 /**
  * An answered question repeats only in the same words or label: a follow-up shares its words but asks something new,
- * as "Which cache size should the product API use?" after "Which cache should the product API use?". A dismissed or
- * handled item repeats in other words too, as `repeatsSubject` says: "Which engines should package.json use?" does not
- * repeat "Which license should package.json use?". A question answered with LIST_CHOICES repeats nothing.
+ * as "Which cache size should the product API use?" after "Which cache should the product API use?". A dismissed item
+ * repeats in other words too, as `repeatsDismissed` says, and a handled one as `repeatsSubject` says: "Which engines
+ * should package.json use?" does not repeat "Which license should package.json use?". A question answered with
+ * LIST_CHOICES repeats nothing.
  */
 export function repeatsSettled(c: Closed, a: Update['added'][number]): boolean {
   if (isAskedForChoices(c)) return false
-  if (c.how === 'answered') return c.id === a.label || sameAsk(c.ask, a.ask)
+  if (c.id === a.label || sameAsk(c.ask, a.ask)) return true
+  if (c.how === 'answered') return false
 
-  return c.id === a.label || sameAsk(c.ask, a.ask) || (c.kind === a.kind && repeatsSubject(c.ask, a.ask))
+  return c.how === 'dismissed' ? repeatsDismissed(c, a) : c.kind === a.kind && repeatsSubject(c.ask, a.ask)
 }

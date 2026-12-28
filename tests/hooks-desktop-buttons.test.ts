@@ -1,6 +1,5 @@
 import { expect, mock } from 'claude-code/testing'
 import { test } from './test-with-timeout'
-import type { FoldProps } from '../hooks/pane/fold-client'
 import type { LinksProps } from '../hooks/pane/links-client'
 import type { RowProps } from '../hooks/pane/row-client'
 import type { TabsProps } from '../hooks/pane/tabs-client'
@@ -9,7 +8,7 @@ import { LEDGER_REPLY, w, arrive, world } from './hooks-world'
 import { click, PANE } from './hooks-helpers'
 import { sendDraft } from '../hooks/mod/mod-pane-input'
 
-test('the desktop task keeps help before Done, puts Try again first when its send fails, and keeps Undo’s place after Done once Undo ends while its message is on its way', async ($, on) => {
+test('the desktop task keeps help before Done, keeps a step’s label whole in the narrowest dock, puts Try again first when its send fails, and keeps Undo’s place after Done once Undo ends while its message is on its way', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   w.paneState = { isShown: true, isFocused: true }
@@ -25,9 +24,14 @@ test('the desktop task keeps help before Done, puts Try again first when its sen
   const actions = async () =>
     (await pane.findAll({ type: 'Button' })).filter(b => /^(retry|help|done)-i1/.test(b.key ?? '')).map(b => b.key)
   expect(await actions()).toEqual(['help-i1-0', 'done-i1'])
+  const helpLabel = async () => (await pane.find({ key: 'help-i1-0' }))?.props.label
+  const wholeLabel = await helpLabel()
+  await pane.redraw({ ...PANE.props, bodyColumns: 26 })
+  expect(await helpLabel()).toBe(wholeLabel)
+  await pane.redraw({ ...PANE.props, bodyColumns: 69 })
   w.submitAnswer = { drop: 'blocked' }
   await pane.press({ key: 'help-i1-0' })
-  await clock.settle()
+  await clock.advance(SETTLED_MS)
   expect(await actions()).toEqual(['retry-i1', 'help-i1-0', 'done-i1'])
   expect(await pane.find({ text: /Not sent/ })).toBeDefined()
 
@@ -88,6 +92,8 @@ test('the desktop pane draws each action as one button and the tabs as one click
       links.links.findIndex(l => l.key === 'explain-i2'),
     )
     .reduce((x, l) => x + l.width + links.gap, 0)
+  const terminal = await $.ui.mount(PANE)
+  await terminal.redraw({ ...PANE.props, bodyColumns: 45 })
   await click(pane, { x: explainAt, y: 0, in: 'links-i2' })
   await clock.settle()
   expect(w.sent).toHaveLength(1)
@@ -103,34 +109,6 @@ test('the desktop pane draws each action as one button and the tabs as one click
   await click(pane, { x: tabs[0]!.width, y: 1, in: 'tabs' })
   await clock.settle()
   expect((await tabBar()).shown).toBe('findings')
-
-  await $.tool.call({
-    tool: 'mcp__inbox__record',
-    kind: 'finding',
-    finding_kind: 'issue',
-    title: 'README is stale',
-    detail: 'Old.',
-  })
-  await $.tool.call({ tool: 'mcp__inbox__close', id: 'f3', reason: 'fixed' } as never)
-  await clock.advance(9000)
-  expect(await pane.find({ key: 'settled-f3' })).toBeUndefined()
-  await click(pane, { x: tabs[0]!.width + gap + 1, y: 1.1, in: 'tabs' })
-  await clock.settle()
-  expect((await tabBar()).shown).toBe('needsYou')
-  await click(pane, { x: findingsEnd - 1, y: 1.1, in: 'tabs' })
-  await clock.settle()
-  const fold = async () => (await pane.find({ key: 'fold-issue' }))?.props.props as FoldProps
-  const closedItem = { text: /^Closed by Claude: fixed$/ } as const
-  expect((await pane.find({ key: 'fold-issue' }))?.type).toBe('Client')
-  expect(await pane.find(closedItem)).toBeUndefined()
-  await click(pane, { x: 3, y: 0, in: 'fold-issue' })
-  await clock.settle()
-  expect((await fold()).isUnfolded).toBe(true)
-  expect(await pane.find(closedItem)).toBeDefined()
-  await pane.post({ isUnfolded: true }, { in: 'fold-issue' })
-  await clock.settle()
-  expect((await fold()).isUnfolded).toBe(true)
-  expect(await pane.find(closedItem)).toBeDefined()
 
   await $.tool.call({
     tool: 'mcp__inbox__record',

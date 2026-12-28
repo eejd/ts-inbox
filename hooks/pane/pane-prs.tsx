@@ -1,9 +1,7 @@
 import { prNumberText } from '../../core/domain/forge'
 import type { PrView } from '../../types'
 import { bannerOf } from '../../core/view/banners'
-import { emptyTab, noOpenPrsText } from '../../core/view/empty-tab'
-import { closedLineView } from '../../core/view/closed-line'
-import { drawnPrIds } from '../../core/view/pr-closed'
+import { emptyTab } from '../../core/view/empty-tab'
 import type { PaneAskTabs } from './pane-asks'
 import type { PaneBase, Row } from './pane-context'
 import type { PaneFrame } from './pane-frame'
@@ -13,7 +11,7 @@ import { childPos, type PaneRowLines } from './pane-row-lines'
 import type { PaneRowParts } from './pane-row-parts'
 import type { PaneRows } from './pane-rows'
 import { OTHER_PRS_TEXT, otherPrsStart } from '../../core/view/pr-order'
-import type { PrPress } from '../../core/view/pr-press'
+import { longestLabel, type PrPress } from '../../core/view/pr-press'
 import {
   ghNoticeOf,
   PR_GROUP_TITLES,
@@ -29,11 +27,12 @@ import {
 } from '../../core/view/pr-rows'
 import { prBlockActions } from '../../core/view/pr-tab'
 import { type DrawnPr, isDismissed } from '../../core/view/pr-views'
-import { DOT, settledMark, type SettledState } from '../../core/view/rows'
-import { closedShown, closedTotal, earlierPresses } from '../../core/view/closed-fold'
-import { desktopTextPt } from './desktop-metrics'
-import { desktopSettledLine, glued, partedLines } from './terminal-text'
+import { DOT, type SettledState } from '../../core/view/rows'
+import { desktopButtonPt, desktopTextPt } from './desktop-metrics'
+import { glued, partedLines, terminalSettledTitle } from './terminal-text'
 import { cellWidth } from '../../core/domain/text'
+import { openRowStep } from './pane-open-step'
+import { DESKTOP_CELL_PT, DESKTOP_SIDE_CELLS } from './pane-sizes'
 import type { PanePrRows } from './pane-pr-rows'
 
 export function panePrBlocks({
@@ -54,13 +53,12 @@ export function panePrBlocks({
   prClearKeys,
   prGroups,
   section,
-  undoPlace,
+  desktopSettled,
   settledContent,
   groupTitle,
   titleGap,
   sections,
   desktopFrame,
-  markGlyph,
   divided,
   pressLine,
   listRow,
@@ -72,13 +70,8 @@ export function panePrBlocks({
   keyRow,
   emptyState,
   banner,
-  closedFold,
-  unfolded,
-  closedAll,
 }: Pick<
   PaneBase,
-  | 'unfolded'
-  | 'closedAll'
   | 'listColumns'
   | 'look'
   | 'pal'
@@ -97,50 +90,35 @@ export function panePrBlocks({
   | 'prClearKeys'
   | 'prGroups'
 > &
-  Pick<
-    PaneRowParts,
-    'section' | 'undoPlace' | 'settledContent' | 'groupTitle' | 'titleGap' | 'sections' | 'closedFold'
-  > &
+  Pick<PaneRowParts, 'section' | 'desktopSettled' | 'settledContent' | 'groupTitle' | 'titleGap' | 'sections'> &
   Pick<PaneRowFrame, 'desktopFrame'> &
-  Pick<PaneRowLines, 'markGlyph' | 'divided' | 'pressLine'> &
+  Pick<PaneRowLines, 'divided' | 'pressLine'> &
   Pick<PaneRows, 'listRow' | 'isRowOpen'> &
   Pick<PanePrRows, 'prKeyAction'> &
   Pick<PaneRowKeys, 'desktopLabel' | 'desktopRowTextPt' | 'keyRow'> &
   Pick<PaneAskTabs, 'emptyState'> &
   Pick<PaneFrame, 'banner'>) {
+  const prNumberColor = look === 'desktop' ? pal.mark.prs : pal.tone.prs
   const settledPrBlock = (pr: PrView, state: SettledState) => {
-    const what = `${prNumberText(pr.ref, pr.number)} ${pr.title}`
+    const number = prNumberText(pr.ref, pr.number)
+    const title = `${number}\u2002${pr.title}`
     const undo: PrPress | null = state.canUndo ? { action: 'pr-undo', ref: pr.ref } : null
     const key = `settled-pr:${pr.ref}`
-    const mark = settledMark(state)
-    if (look === 'desktop') {
-      const desktopLine = desktopSettledLine(what, state, listColumns)
-
-      return section(
-        desktopFrame({
-          key,
-          mark: markGlyph(mark, key, pal.muted),
-          side: undoPlace(prMarkId(pr.ref), undo, state.at, state.offersUndo),
-          padY: 0,
-          isSideCentered: true,
-          children: [
-            <Text wrap="wrap">
-              {desktopLine.title}
-              {desktopLine.after.isUnder ? null : <Text color={pal.muted}>{desktopLine.after.text}</Text>}
-            </Text>,
-            desktopLine.after.isUnder ? (
-              <Text key="label" wrap="wrap" color={pal.muted}>
-                {desktopLine.after.text}
-              </Text>
-            ) : null,
-          ],
-        }),
-      )
-    }
+    const drawTitle = (shown: string) => [
+      <Text key="number" color={prNumberColor}>
+        {shown.slice(0, number.length)}
+      </Text>,
+      shown.slice(number.length),
+    ]
+    if (look === 'desktop')
+      return section(desktopSettled({ id: prMarkId(pr.ref), title, state, undo }, { key, padY: 0 }, drawTitle))
+    const textCells = listColumns - 2
 
     return section(
       <Box key={key} paddingLeft={1}>
-        {settledContent(what, state, undo, mark, listColumns - 2)}
+        {settledContent(prMarkId(pr.ref), drawTitle(terminalSettledTitle(title, textCells)), state, undo, {
+          textCells,
+        })}
       </Box>,
     )
   }
@@ -149,7 +127,7 @@ export function panePrBlocks({
       ? []
       : [
           <Box key={`group-${key}`} marginTop={blankLine}>
-            {groupTitle(title, group.length, undefined, true)}
+            {groupTitle(title, group.length, true)}
           </Box>,
           ...titleGap(),
           ...divided(
@@ -188,15 +166,21 @@ export function panePrBlocks({
     const titleLine = (
       <Box flexDirection="column">
         <Text wrap="wrap">
-          <Text
-            color={look === 'desktop' ? pal.mark.prs : pal.tone.prs}
-          >{`${prNumberText(pr.ref, pr.number)}\u2002`}</Text>
+          <Text color={prNumberColor}>{`${prNumberText(pr.ref, pr.number)}\u2002`}</Text>
           <Text bold>{pr.title}</Text>
           {besideLine === undefined ? null : ['\u2002', ...statusText(besideLine, 0)]}
         </Text>
         {isStatusBeside ? null : statusLines.map((line, n) => <Text wrap="wrap">{statusText(line, n)}</Text>)}
       </Box>
     )
+    const { step: rowStep } = openRowStep(look, look === 'desktop' ? desktopRowTextPt : listColumns - 2)
+    const widestButtonPt = Math.max(
+      0,
+      ...prActions.map(a => desktopButtonPt(longestLabel(desktopLabel(a)), a.emphasis === 'primary')),
+    )
+    const blockPt = desktopRowTextPt + DESKTOP_SIDE_CELLS * DESKTOP_CELL_PT
+    const roomBesideButtonPt = Math.max(0, blockPt - widestButtonPt)
+    const step = look === 'desktop' ? Math.min(rowStep, roomBesideButtonPt / DESKTOP_CELL_PT) : rowStep
     const statusBlock = (
       <Box flexDirection="column">
         {pr.error ? (
@@ -212,6 +196,7 @@ export function panePrBlocks({
           columnGap={space.buttonGap}
           rowGap={look === 'desktop' ? 1 : 0}
           marginTop={blankLine}
+          marginLeft={step}
         >
           {prActions.map(a =>
             a.emphasis === 'quiet' ? (
@@ -229,17 +214,23 @@ export function panePrBlocks({
             ),
           )}
         </Box>
-        {prLast ? <Box marginTop={look === 'desktop' ? 1 : 0}>{prLast}</Box> : null}
+        {prLast ? (
+          <Box marginTop={look === 'desktop' ? 1 : 0} marginLeft={step}>
+            {prLast}
+          </Box>
+        ) : null}
       </Box>
     )
 
     return section([
-      ...(look === 'desktop'
-        ? [
-            desktopFrame({ key: `pr-title-${pr.ref}`, padY: 0, hasSide: false, children: titleLine }),
-            desktopFrame({ key: `pr-status-${pr.ref}`, padY: 0, hasSide: false, children: statusBlock }),
-          ]
-        : [<Box paddingLeft={1}>{titleLine}</Box>, <Box paddingLeft={1}>{statusBlock}</Box>]),
+      <Box key={`view-${prMarkId(pr.ref)}`} flexDirection="column">
+        {look === 'desktop'
+          ? [
+              desktopFrame({ key: `pr-title-${pr.ref}`, padY: 0, hasSide: false, children: titleLine }),
+              desktopFrame({ key: `pr-status-${pr.ref}`, padY: 0, hasSide: false, children: statusBlock }),
+            ]
+          : [<Box paddingLeft={1}>{titleLine}</Box>, <Box paddingLeft={1}>{statusBlock}</Box>]}
+      </Box>,
       ...prRowGroup(PR_GROUP_TITLES.threads, threads, `${pr.ref}-threads`),
       ...prRowGroup(PR_GROUP_TITLES.checks, checks, `${pr.ref}-checks`),
       ...prRowGroup(PR_GROUP_TITLES.cancelled, cancelled, `${pr.ref}-cancelled`),
@@ -326,21 +317,10 @@ export function panePrBlocks({
   }
   const prClearLines = () =>
     prClearKeys.length === 0 ? [] : prTabLine('pr-clear', keyRow(CLEAR_FINISHED_ID, prClearKeys))
-  const closedPrs = view.prs.closed
-  const drawnIds = drawnPrIds(prGroups)
-  const closedPrTotal = closedTotal(closedPrs, drawnIds)
-  /** The PRs tab's Closed fold, after every PR, its label at the PR titles' edge. */
-  const closedPrLines = () => {
-    const shown = closedShown(closedPrs, drawnIds, earlierPresses(closedAll, 'pr')).map(d => closedLineView(d))
-    const fold = closedFold('pr', shown, closedPrTotal, unfolded.includes('pr'), true, 1)
-    return fold.length === 0 ? [] : [section(fold)]
-  }
-  const noOpenPrs = () =>
-    prGroups.length === 0 ? prTabLine('no-open-prs', mutedLine(noOpenPrsText(prState.isFetching))) : []
   const emptyPrs = emptyTab(view, {
     tab: 'prs',
     place: 'session',
-    drawn: prGroups.length + closedPrTotal,
+    drawn: prGroups.length,
     isFetchingPrs: prState.isFetching,
   })
   /** The space a PR draws under its last row: on desktop the row's padding, and in the terminal an open row's blank row. */
@@ -367,11 +347,7 @@ export function panePrBlocks({
     ]
     const trims = [0, ...above.map(() => 0), ...prGroups.map(prPadBelow)]
 
-    return sections(
-      [...above, ...prGroups.map(prBlockIn), ...olderPrs(), ...noOpenPrs(), ...closedPrLines()],
-      [],
-      trims,
-    )
+    return sections([...above, ...prGroups.map(prBlockIn), ...olderPrs()], [], trims)
   }
   const prsView = () =>
     emptyPrs ? (

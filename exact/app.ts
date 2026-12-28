@@ -1,77 +1,127 @@
 import { loadSavedNavigation, storeNavigation } from './client-navigation'
 /// <reference path="./clipboard.d.ts" />
-import { loadCachedInbox, loadCachedDirectory } from './client-cache'
+import { cachedGoal, loadCachedInbox, loadCachedDirectory } from './client-cache'
+import { planReplies } from './saved-reply-lines'
 import {
-  loadSavedDrafts,
-  readPending,
+  ConnectionError,
+  appOlderError,
+  classifyHttpFailure,
+  classifyTransportFailure,
+  helperOlderError,
+  isLocalOrigin,
+  isPermanentDiscoveryRefusal,
+} from './client-connection'
+import {
+  loadSavedReplies,
+  nextRecovery,
   settlePending,
   prepareSubmission,
   SubmissionRefusedError,
   storeDrafts,
   discardSavedDraft,
 } from './client-recovery'
+import { codeDigits, deviceKeyHeader, saveDeviceKey } from './device-key'
 import { writeText } from '@exact/clipboard'
-import { advanceMotion, advanceSelection, formatLocal, helpLegend, loadKeys, changeFolds } from './client-shared.js'
-import { record, strings, isReceipt } from './client-view'
-import type { Answer, Result, Sources } from './app.contract.d.ts'
+import {
+  advanceMotion,
+  advanceSelection,
+  formatLocal,
+  helpLegend,
+  loadKeys,
+  changeFolds,
+  planConnection,
+} from './client-shared.js'
+import { record, strings, isReceipt, isSnapshot } from './client-view'
+import { HELPER_HEADER, VIEW_SCHEMA, VIEW_SCHEMA_HEADER } from './wire-schema'
+import type { Answer, Result, Sources, Store } from './app.contract.d.ts'
 
 const CONFIGURED_API = import.meta.env.API_BASE_URL ?? 'http://127.0.0.1:8877'
 const ALLOWED_ORIGINS = [CONFIGURED_API, 'http://127.0.0.1:8877', 'http://localhost:8877']
+const ORIGIN_DISCOVERY_TIMEOUT_MS = 3000
 let resolvedApi: string | null = null
 let resolvingApi: Promise<string> | null = null
+let discoveryEpoch = 0
 
-function isPermanentDiscoveryRefusal(error: unknown): boolean {
-  if (error instanceof TypeError) return true
-  if (record(error) && error.kind === 'Refused') return true
-  const message = error instanceof Error ? error.message : String(error)
-  return /invalid url|outside the app's grants/i.test(message)
-}
-
-function resolveApi(): Promise<string> {
+function resolveApi(forceReset = false): Promise<string> {
   if (resolvedApi !== null) return Promise.resolve(resolvedApi)
-  return (resolvingApi ??= fetch('/assets/runtime-origin.json')
+  if (forceReset) {
+    discoveryEpoch += 1
+    resolvingApi = null
+  }
+  if (resolvingApi !== null) return resolvingApi
+  const epoch = discoveryEpoch
+  const lookup = fetch('/assets/runtime-origin.json', {
+    exactTimeout: ORIGIN_DISCOVERY_TIMEOUT_MS,
+    redirect: 'error',
+  })
     .then(async response => {
       if (!response.ok) return CONFIGURED_API
       const value: unknown = await response.json().catch(() => null)
       if (record(value) && typeof value.origin === 'string' && ALLOWED_ORIGINS.includes(value.origin)) {
-        resolvedApi = value.origin
-        return resolvedApi
+        if (epoch === discoveryEpoch) resolvedApi = value.origin
+        return value.origin
       }
       return CONFIGURED_API
     })
     .catch((error: unknown) => {
-      if (isPermanentDiscoveryRefusal(error)) resolvedApi = CONFIGURED_API
+      if (epoch === discoveryEpoch && isPermanentDiscoveryRefusal(error)) resolvedApi = CONFIGURED_API
       return CONFIGURED_API
     })
     .finally(() => {
-      resolvingApi = null
-    }))
+      if (resolvingApi === lookup) resolvingApi = null
+    })
+  resolvingApi = lookup
+  return lookup
 }
-export const grants = `net.fetch ${CONFIGURED_API}\nnet.fetch http://127.0.0.1:8877\nnet.fetch http://localhost:8877\nfs.read app:/data/drafts.json\nfs.write app:/data/drafts.json\nfs.read app:/data/navigation.json\nfs.read app:/data/navigation-v2.json\nfs.write app:/data/navigation-v2.json\nfs.read app:/data/pending\nfs.write app:/data/pending\nfs.read app:/data/views.json\nfs.write app:/data/views.json`
-const viewingTimes = new Map<string, number>()
+export const grants = `net.fetch ${CONFIGURED_API}\nnet.fetch http://127.0.0.1:8877\nnet.fetch http://localhost:8877\nfs.read app:/data/drafts.json\nfs.write app:/data/drafts.json\nfs.read app:/data/navigation.json\nfs.read app:/data/navigation-v2.json\nfs.write app:/data/navigation-v2.json\nfs.read app:/data/pending\nfs.write app:/data/pending\nfs.read app:/data/views.json\nfs.write app:/data/views.json\nsecret.keep inbox-device-key`
+let deviceStore: Store | null = null
+let viewing: { session: string; since: number } | null = null
 
-async function request(path: string, init: RequestInit = {}): Promise<unknown> {
-  const api = await resolveApi()
-  const response = await fetch(`${api}${path}`, {
-    ...init,
-    exactTimeout: 10000,
-    headers: { 'content-type': 'application/json', ...init.headers },
-  })
+async function request(
+  path: string,
+  init: RequestInit = {},
+  options: { expectViewSchema?: number; origin?: string } = {},
+): Promise<unknown> {
+  const api = options.origin ?? (await resolveApi())
+  const onLine =
+    isLocalOrigin(api) || (typeof navigator === 'object' && 'onLine' in navigator ? navigator.onLine !== false : true)
+  let response: Response
+  try {
+    response = await fetch(`${api}${path}`, {
+      ...init,
+      exactTimeout: 10000,
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', ...init.headers, ...deviceKeyHeader(deviceStore, api) },
+    })
+  } catch (error) {
+    throw classifyTransportFailure(error, { origin: api, onLine })
+  }
   const value: unknown = await response.json().catch(error => {
     if (response.ok) throw error
     return null
   })
   if (!response.ok)
-    throw Object.assign(
-      new Error(
-        record(value) && typeof value.error === 'string' ? value.error : 'The local Inbox helper refused the request.',
-      ),
-      { status: response.status },
-    )
+    throw classifyHttpFailure({
+      status: response.status,
+      body: value,
+      isHelperHeader: response.headers.get(HELPER_HEADER) === '1',
+      origin: api,
+    })
+  if (options.expectViewSchema !== undefined) {
+    const schemaHeader = response.headers.get(VIEW_SCHEMA_HEADER)
+    if (schemaHeader !== null) {
+      const answered = Number(schemaHeader)
+      if (answered < options.expectViewSchema) throw helperOlderError(response.status)
+      if (answered > options.expectViewSchema) throw appOlderError(response.status)
+    } else if (!isSnapshot(value)) {
+      throw helperOlderError(response.status)
+    }
+  }
   return value
 }
 
 type Viewer = {
+  session: string
   id: string
   generation: number
   sequence: number
@@ -81,10 +131,36 @@ type Viewer = {
   shownRows: string[]
   seenAt: number
 }
-const viewers = new Map<string, Viewer>()
+let activeViewer: Viewer | null = null
 let viewerId = ''
+let generation = 0
+const viewerFor = (session: string) => (activeViewer?.session === session ? activeViewer : null)
 
 const sources: Sources = {
+  loadApiOrigin: async ([wake]) => {
+    const origin = await resolveApi(wake > 0)
+    return { origin, local: isLocalOrigin(origin), known: true }
+  },
+  planConnection: args => planConnection(args),
+  planReplies: args => planReplies(args),
+  pairDevice: async ([typed], store) => {
+    const refused = (error: string) => ({ ok: false, id: '', state: 'refused' as const, error })
+    const code = codeDigits(typed)
+    if (code === null) return refused('Enter the 8 digits of the code.')
+    try {
+      const value = await request('/pair', {
+        method: 'POST',
+        body: `code=${code}`,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      })
+      const isSaved = record(value) && saveDeviceKey(store, await resolveApi(), value.key)
+      return isSaved
+        ? { ok: true, id: '', state: 'stored', error: '' }
+        : refused('Inbox sent no key for this device. Run “bun run pair” again on the Mac that runs Inbox.')
+    } catch (error) {
+      return refused(error instanceof Error ? error.message : 'This device could not be paired. Try again.')
+    }
+  },
   loadKeys: () => loadKeys(),
   changeFolds: args => changeFolds(args),
   prepareLocal: async ([sequence, session, key, row, version]) => {
@@ -92,10 +168,15 @@ const sources: Sources = {
       '',
     )
     try {
-      const value = await request('/api/local', {
-        method: 'POST',
-        body: JSON.stringify({ session, key, row, version, operation }),
-      })
+      const artifactApi = await resolveApi()
+      const value = await request(
+        '/api/local',
+        {
+          method: 'POST',
+          body: JSON.stringify({ session, key, row, version, operation }),
+        },
+        { origin: artifactApi },
+      )
       if (
         !record(value) ||
         value.ok !== true ||
@@ -120,7 +201,6 @@ const sources: Sources = {
         })
       )
         throw new Error('The local action could not be read.')
-      const artifactApi = await resolveApi()
       return {
         ...value,
         effects: value.effects.map(effect => ({
@@ -156,24 +236,24 @@ const sources: Sources = {
   formatLocal: args => formatLocal(args),
   advanceSelection: args => advanceSelection(args),
   advanceMotion: args => advanceMotion(args),
-  heartbeat: async ([session, active, tab, replies, shownRows, seenAt, clientNow, listActive]) => {
+  heartbeat: async ([session, active, tab, replies, drafted, shownRows, seenAt, clientNow, listActive]) => {
     const hostTab = tab === 'status' ? 'overview' : tab === 'asks' || tab === 'sessions' ? 'needsYou' : tab
-    let releasedCurrent: (typeof viewers extends Map<string, infer V> ? V : never) | undefined
-    for (const [previousSession, previous] of viewers) {
-      const leaving = previous.active && (previousSession !== session || previous.tab !== hostTab || !active)
-      if (!leaving) continue
-      previous.active = false
+    const previous = activeViewer
+    const leaving = previous && (previous.session !== session || previous.tab !== hostTab || !active)
+    if (leaving) {
+      activeViewer = null
+      if (viewing?.session === previous.session && (!active || previous.session !== session)) viewing = null
       previous.sequence += 1
-      if (previousSession === session) releasedCurrent = previous
       await request('/api/viewer', {
         method: 'POST',
         body: JSON.stringify({
-          session: previousSession,
+          session: previous.session,
           id: previous.id,
           generation: previous.generation,
           sequence: previous.sequence,
           active: false,
           replies: [],
+          drafted: [],
           shownRows: previous.shownRows,
           seenAt: previous.seenAt,
           tab: previous.tab,
@@ -183,7 +263,7 @@ const sources: Sources = {
       }).catch(() => undefined)
     }
     if (!active) {
-      const prev = releasedCurrent ?? viewers.get(session)
+      const prev = previous?.session === session ? previous : null
       return {
         enabled: true,
         generation: prev?.generation ?? 0,
@@ -195,9 +275,10 @@ const sources: Sources = {
     }
     if (!viewerId)
       viewerId = `viewer-${Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')}`
-    let viewer = viewers.get(session)
+    let viewer = viewerFor(session)
     if (!viewer) {
       viewer = {
+        session,
         id: viewerId,
         generation: 0,
         sequence: 0,
@@ -207,15 +288,15 @@ const sources: Sources = {
         shownRows: [],
         seenAt: 0,
       }
-      viewers.set(session, viewer)
+      activeViewer = viewer
     }
     if (active && !viewer.active) {
-      viewer.generation += 1
+      viewer.generation = ++generation
       viewer.startedAt = clientNow
     }
     viewer.active = active
     viewer.tab = hostTab
-    viewer.shownRows = shownRows
+    viewer.shownRows = hostTab === 'overview' ? shownRows : []
     viewer.seenAt = seenAt
     viewer.sequence += 1
     const result = await request('/api/viewer', {
@@ -227,8 +308,9 @@ const sources: Sources = {
         sequence: viewer.sequence,
         active,
         replies,
+        drafted,
         tab: hostTab,
-        shownRows: hostTab === 'overview' ? shownRows : [],
+        shownRows: viewer.shownRows,
         seenAt,
         visibleForMs: Math.max(0, clientNow - viewer.startedAt),
         listActive,
@@ -256,35 +338,30 @@ const sources: Sources = {
       released: result.released,
     }
   },
-  loadRecovery: async ([session], _store, storage) => {
-    const kept = await readPending(storage)
-    const pending = kept.filter(p => p.session === session).at(-1)
-    if (!pending) return { id: '', session, key: '', row: '', draft: '', text: '' }
-    const publicRecovery = (p: typeof pending) => ({
-      id: p.id,
-      session: p.session,
-      key: p.key,
-      row: p.row,
-      draft: p.draft,
-      text: p.text,
-    })
-    try {
-      const value = await request('/api/press', {
-        method: 'POST',
-        body: JSON.stringify({
-          session,
-          recover: true,
-          operation: pending.protocol === 2 ? pending.journal : undefined,
-          viewer: pending.viewer,
-          key: pending.key,
-          text: pending.text,
-          shownSince: 0,
-        }),
+  loadRecovery: async ([session, active], _store, storage) =>
+    nextRecovery(storage, session, active, async pending => {
+      const origin = await resolveApi()
+      const value = await request(`/api/receipt?id=${encodeURIComponent(pending.id)}`, {}, { origin }).catch(error => {
+        if (!(error instanceof ConnectionError) || error.status !== 404) throw error
+        return request(
+          '/api/press',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              session,
+              recover: true,
+              operation: pending.protocol === 2 ? pending.journal : undefined,
+              viewer: pending.viewer,
+              key: pending.key,
+              text: pending.text,
+              shownSince: 0,
+            }),
+          },
+          { origin },
+        )
       })
-      if (!isReceipt(value) || value.id !== pending.id) throw new Error('The saved action could not be recovered.')
-    } catch {}
-    return publicRecovery(pending)
-  },
+      return isReceipt(value) && value.id === pending.id ? value.state : ''
+    }),
   forgetPending: async ([id, confirmed], _store, storage) => {
     await settlePending(storage, id, confirmed)
     return { ok: true, id, state: 'stored', error: '' }
@@ -303,16 +380,23 @@ const sources: Sources = {
     const guide = helpLegend()
     return { ...value, keysHeading: guide.keysHeading, keys: guide.keys } as Result<'loadHelp'>
   },
-  loadSessions: async ([session], _store, storage) =>
-    loadCachedDirectory(storage, await resolveApi(), () =>
-      request(`/api/sessions?session=${encodeURIComponent(session)}`),
-    ),
+  loadSessions: async ([session], _store, storage) => {
+    const origin = await resolveApi()
+    return loadCachedDirectory(storage, origin, () =>
+      request(`/api/sessions?session=${encodeURIComponent(session)}`, {}, { origin }),
+    )
+  },
   loadNavigation: (_args, _store, storage) => loadSavedNavigation(storage),
   saveNavigation: async ([selected, search, places, tab, listTop], _store, storage) => {
     await storeNavigation(storage, { selected, search, places, tab, listTop })
     return { ok: true, id: '', state: 'stored', error: '' }
   },
-  loadDrafts: async (_args, _store, storage) => loadSavedDrafts(storage, () => request('/api/sessions')),
+  loadReplies: async (_args, _store, storage) =>
+    loadSavedReplies(
+      storage,
+      () => request('/api/sessions'),
+      async session => cachedGoal(storage, await resolveApi(), session),
+    ),
   saveDrafts: async ([drafts], _store, storage) => {
     await storeDrafts(storage, drafts)
     return { ok: true, id: '', state: 'stored', error: '' }
@@ -322,31 +406,38 @@ const sources: Sources = {
     return { ok: true, id, state: 'stored', error: '' }
   },
   loadInbox: async ([session, folds, collapsed, collapses, mode], _store, storage) => {
-    const shownSince = viewingTimes.get(session) ?? 0
-    const value = await loadCachedInbox(storage, await resolveApi(), session, () =>
-      request('/api/view', {
-        method: 'POST',
-        body: JSON.stringify({
-          schema: 2,
-          session,
-          since: shownSince,
-          viewer: viewers.get(session)?.id ?? '',
-          mode,
-          folds,
-          collapsed,
-          collapses,
-        }),
-      }),
+    if (viewing?.session !== session) viewing = { session, since: 0 }
+    const visit = viewing
+    const shownSince = visit.since
+    const origin = await resolveApi()
+    const value = await loadCachedInbox(storage, origin, session, () =>
+      request(
+        '/api/view',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            schema: VIEW_SCHEMA,
+            session,
+            since: shownSince,
+            viewer: viewerFor(session)?.id ?? '',
+            mode,
+            folds,
+            collapsed,
+            collapses,
+          }),
+        },
+        { expectViewSchema: VIEW_SCHEMA, origin },
+      ),
     )
-    if (value.connected && shownSince === 0) viewingTimes.set(session, value.serverNow)
+    if (value.connected && visit.since === 0) visit.since = value.serverNow
     return value
   },
-  press: async ([session, key, text, row, draft, previousId, undo], _store, storage) => {
+  press: async ([session, key, text, row, draft, previousId, undo, revision], _store, storage) => {
     let prepared: Awaited<ReturnType<typeof prepareSubmission>>
     try {
       prepared = await prepareSubmission(
         storage,
-        { session, key, text, row, draft, previousId, undo, viewer: viewers.get(session)?.id },
+        { session, key, text, row, draft, previousId, undo, revision, viewer: viewerFor(session)?.id },
         isUnconfirmedReceipt,
       )
     } catch (error) {
@@ -366,7 +457,7 @@ const sources: Sources = {
                 viewer: prepared.action.viewer,
                 key: prepared.action.key,
                 text: prepared.action.text,
-                shownSince: viewingTimes.get(session) ?? 0,
+                shownSince: viewing?.session === session ? viewing.since : 0,
               }),
             })
       if (!isReceipt(value) || value.id !== id) throw new Error('The local Inbox helper returned an invalid receipt.')
@@ -379,7 +470,7 @@ const sources: Sources = {
   },
   loadReceipt: async ([id]) => {
     const value = await request(`/api/receipt?id=${encodeURIComponent(id)}`)
-    if (!isReceipt(value)) throw new Error('The local Inbox helper returned an invalid receipt.')
+    if (!isReceipt(value) || value.id !== id) throw new Error('The local Inbox helper returned an invalid receipt.')
     return value
   },
 }
@@ -389,4 +480,7 @@ async function isUnconfirmedReceipt(id: string): Promise<boolean> {
   return isReceipt(value) && value.id === id && value.state === 'unconfirmed'
 }
 
-export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native)
+export const answer: Answer = (source, args, store, storage, native) => {
+  deviceStore = store
+  return sources[source](args, store, storage, native)
+}

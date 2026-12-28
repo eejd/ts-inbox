@@ -4,7 +4,7 @@ import { isPrRowId } from '../domain/presses'
 import { RUNNING_FRAMES } from './help'
 import { textMark } from './marks'
 import type { ClosedDelivery, SettledState, RowView, ResultMark } from './rows'
-import { statusListRows } from './status-folds'
+import { everyStatusRow } from './status-folds'
 import type { StatusPage } from './status-page'
 import type { ViewInput } from './view'
 
@@ -35,7 +35,7 @@ export function timedChangeAt(lastActions: Record<string, LastAction>, now: numb
   return ends.length > 0 ? Math.min(...ends) : null
 }
 
-/** When a queued message left: the host's send for one held for Undo, else the press that sent it. */
+/** When a queued message left: the host's send for one held for Cancel, else the press that sent it. */
 export function queuedSentAt(last: LastAction): number {
   return last.delivery?.state === 'queued' ? (last.delivery.sentAt ?? last.at) : last.at
 }
@@ -45,7 +45,7 @@ function isQueuedAt(last: LastAction | undefined, now: number): boolean {
 }
 
 /**
- * A send still on its way, or held for Undo before it leaves. For its first QUEUED_AFTER_MS after it was sent, a queued
+ * A send still on its way, or held for Cancel before it leaves. For its first QUEUED_AFTER_MS after it was sent, a queued
  * send reads as sending, so a send that the agent takes at once never reads Queued. None reads as delivered, so none
  * draws a ✓.
  */
@@ -86,13 +86,21 @@ export function isListInUseSince(input: ListInput | null, at: number, now: numbe
   return input !== null && now - input.last < FOLD_QUIET_MS && input.since <= at
 }
 
+/** A time the person could not see the tab the look shows. `to` is null while it lasts. */
+export type TimeAway = { from: number; to: number | null }
+
+/** Whether something at `at` happened while the person could not see the tab. */
+function isUnseenAt(at: number, timesAway: readonly TimeAway[] | undefined): boolean {
+  return timesAway?.some(({ from, to }) => at >= from && (to === null || at < to)) ?? false
+}
+
 /**
  * What a look holds in place besides the session: the rows replies hold, the rows closed while it shows them, and the
  * person's input on the list, which keeps due rows from folding under it.
  */
 export type Holds = Pick<
   ViewInput,
-  'replies' | 'drafted' | 'discarded' | 'shownSince' | 'listInput' | 'undoShown' | 'undoOut'
+  'replies' | 'drafted' | 'discarded' | 'shownSince' | 'timesAway' | 'listInput' | 'undoShown' | 'undoOut'
 >
 
 export const NO_HOLDS: Holds = { replies: {}, discarded: {}, shownSince: null, listInput: null }
@@ -103,6 +111,14 @@ export const NO_HOLDS: Holds = { replies: {}, discarded: {}, shownSince: null, l
  */
 export function isShownSince(at: number, shownSince: number | null): boolean {
   return shownSince !== null && at >= shownSince
+}
+
+/** When a look showed its tab from, and the times since then the person could not see it. */
+type Sight = { shownSince: number | null; timesAway?: readonly TimeAway[] }
+
+/** Whether the person could see the look's tab at `at`. */
+export function isSeenAt(at: number, { shownSince, timesAway }: Sight): boolean {
+  return isShownSince(at, shownSince) && !isUnseenAt(at, timesAway)
 }
 
 /**
@@ -139,43 +155,43 @@ export function earliestOf(times: (number | null)[]): number | null {
  */
 export type Placing = Pick<
   ViewInput,
-  'shownSince' | 'lastTypedMessageAt' | 'listInput' | 'now' | 'settleWindowMs' | 'undoShown' | 'undoOut'
+  'shownSince' | 'timesAway' | 'lastTypedMessageAt' | 'listInput' | 'now' | 'settleWindowMs' | 'undoShown' | 'undoOut'
 > & { pressOutSince: number | null }
 
 /**
- * Whether a row's message is still on its way to the agent: held for Undo, or sent and not yet taken. Every look and
+ * Whether a row's message is still on its way to the agent: held for Cancel, or sent and not yet taken. Every look and
  * the view read this one test. A held message counts from its press until its host records the send, so the row keeps
- * its place through the moment Undo ends, when a redraw can come before the release. A row whose message was refused
- * or could not be confirmed is not on its way: it folds once Undo ends, and its Closed line shows what happened.
+ * its place through the moment Cancel ends, when a redraw can come before the release. A message that was refused or
+ * could not be confirmed is not on its way.
  */
 export function isSendOnItsWay(delivery: ClosedDelivery): boolean {
   return delivery === 'held' || delivery === 'sending' || delivery === 'queued'
 }
 
 /**
- * Whether a settled row stays in place, with its result. It stays while the look shows the tab it settled on, until it
- * comes due by `foldDueAt`, and folds into its group's Closed fold then. A due row waits while its message is on its way,
+ * Whether a settled row stays in place, with its result. A row whose message is on its way stays until the agent takes
+ * the message, whichever tab the look shows, unless the message left after the row came due. Any other row stays while
+ * the look shows the tab it settled on, until it comes due by `foldDueAt`, and leaves the list then. A due row waits
  * while a press begun before it came due is still out on a row of its tab, and while the person has been using the list
  * since before then, until they stop for FOLD_QUIET_MS, so nothing moves under a press. A hold keeps only a row that has
- * not folded yet: a press, input or message that begins after the row came due leaves it folded. `sentAt` is when a
+ * not left yet: a press, input or message that begins after the row came due does not bring it back. `sentAt` is when a
  * message that did not leave at its press left, as a Done message does. A row whose Undo the look still shows, named by
- * `id` in `undoShown`, stays too. Leaving the tab, by switching tab or closing the inbox, folds it at once.
+ * `id` in `undoShown`, stays too. Leaving the tab, by switching tab or closing the inbox, takes a row with no message on
+ * its way off the list at once, and one that settled while the person could not see the tab is gone when they see it
+ * again.
  */
 export function isSettledInPlace(
   state: Pick<SettledState, 'at' | 'canUndo' | 'delivery'> & { sentAt?: number },
-  { shownSince, lastTypedMessageAt, listInput, now, settleWindowMs, undoShown, pressOutSince }: Placing,
+  { shownSince, timesAway, lastTypedMessageAt, listInput, now, settleWindowMs, undoShown, pressOutSince }: Placing,
   id?: string,
 ): boolean {
   const dueAt = foldDueAt(state, lastTypedMessageAt, settleWindowMs)
   const isUndoShown = id !== undefined && (undoShown ?? []).includes(id)
+  const isWaitingOnItsMessage = isSendOnItsWay(state.delivery) && (state.sentAt ?? state.at) <= dueAt
   const isWaiting =
-    now < dueAt ||
-    isUndoShown ||
-    (isSendOnItsWay(state.delivery) && (state.sentAt ?? state.at) <= dueAt) ||
-    isPressOutSince(pressOutSince, dueAt) ||
-    isListInUseSince(listInput, dueAt, now)
+    now < dueAt || isUndoShown || isPressOutSince(pressOutSince, dueAt) || isListInUseSince(listInput, dueAt, now)
 
-  return isShownSince(state.at, shownSince) && isWaiting
+  return isWaitingOnItsMessage || (isSeenAt(state.at, { shownSince, timesAway }) && isWaiting)
 }
 
 /**
@@ -206,10 +222,15 @@ export function nextFoldAt(
 
 /**
  * Whether a look drawing from a view it read before switching tabs still draws `row`. The view it reads next leaves a
- * settled row out once the look shows its tab from after the row settled, so the row folds without being drawn first.
+ * settled row out once the look shows its tab from after the row settled, unless its message is on its way, so the row
+ * goes without being drawn first.
  */
-export function isDrawnInPlace(row: Pick<RowView, 'state'>, shownSince: number | null): boolean {
-  return row.state.is !== 'settled' || isShownSince(row.state.at, shownSince)
+export function isDrawnInPlace(
+  { state }: Pick<RowView, 'state'>,
+  shownSince: number | null,
+  timesAway?: readonly TimeAway[],
+): boolean {
+  return state.is !== 'settled' || isSendOnItsWay(state.delivery) || isSeenAt(state.at, { shownSince, timesAway })
 }
 
 /** The discards a look keeps: a discard keeps its row folded for as long as the row could stay in place. */
@@ -217,7 +238,10 @@ export function keptDiscards(discarded: Record<string, number>, shownSince: numb
   return Object.fromEntries(Object.entries(discarded).filter(([, at]) => isShownSince(at, shownSince)))
 }
 
-const hasWords = (d: Draft) => d.text.trim() !== ''
+export const hasWords = (d: Draft) => d.text.trim() !== ''
+
+/** Whether the person typed the words draft `d` holds, which a field opened with a seed starts without. */
+export const hasTypedWords = (d: Draft) => hasWords(d) && d.text !== d.seed
 
 /** The rows whose draft holds words. */
 export function draftedRows(drafts: Record<string, Draft>): string[] {
@@ -250,8 +274,9 @@ export const RUNNING_FRAME_MS = 300
 /** One pulse of a running mark, which the Codex tab and the desktop pane draw as a fade. */
 export const RUNNING_PULSE_MS = RUNNING_FRAMES.length * RUNNING_FRAME_MS
 
+/** Whether a mark on the page runs, counting the rows behind a shut work fold, since each look keeps its own open folds. */
 export function hasRunningMark(page: StatusPage): boolean {
-  return statusListRows(page).some(r => (r.kind === 'subject' || r.kind === 'child') && r.isRunning)
+  return everyStatusRow(page).some(r => (r.kind === 'subject' || r.kind === 'child') && r.isRunning)
 }
 
 /** A running row's mark at `now`. Every mark on a page takes its frame from the clock, so all of them move together. */

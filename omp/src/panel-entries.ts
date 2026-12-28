@@ -31,33 +31,29 @@ import { commentParts } from '../../core/domain/prs'
 import { nothingMark } from '../../core/view/band'
 import { capitalized } from '../../core/domain/press-labels'
 import { cellWidth, clipLabel } from '../../core/domain/text'
-import { settledTone, NEEDS_YOU_GROUPS, settledMark, settledLabel, resumeLabel } from '../../core/view/rows'
-import { closedTotal } from '../../core/view/closed-fold'
+import { NEEDS_YOU_GROUPS, settledMark, settledLabel, resumeLabel } from '../../core/view/rows'
 import { asksStop, bannerOf, isResumable, resumeOf, stopFix, stopText } from '../../core/view/banners'
 import { resumeNote } from '../../core/view/scoped-resume'
-import { emptyTab, noOpenPrsText, type EmptyTab } from '../../core/view/empty-tab'
-import { drawnPrIds } from '../../core/view/pr-closed'
+import { emptyTab, type EmptyTab } from '../../core/view/empty-tab'
+import { shownGroups } from '../../core/view/shown-groups'
 import { FINDING_GROUPS, HELP_COPY, helpKeys, helpVersionText, MARK_LEGEND } from '../../core/view/help'
 import { isDrawnInPlace, runningMark } from '../../core/view/timing'
 import { isRowTab } from '../../core/view/tabs'
-import { GOAL_KEYS_ID } from '../../core/view/status-keys'
+import { goalEditOf } from '../../core/view/status-keys'
+import type { GoalEdit } from '../../core/view/goal-bar'
 import type { SessionView } from '../../core/view/session-view'
 import { goalSection, setGoal } from './panel-goal'
 import { PAGE_TEXT_AT } from './panel-page'
-import { collapsedIn, earlierPressesOf } from './panel-text'
+import { collapsedIn } from './panel-text'
 import { unfoldedRows } from '../../core/view/status-folds'
-import type { EarlierPresses } from '../../core/view/status-folds'
 import type { ShownTab } from '../../core/view/tabs'
-import { closedLineView } from '../../core/view/closed-line'
 import {
   AGENT,
   STOP_ID,
   blankLine,
-  closedFoldEntries,
   doneAt,
   groupEntries,
   onTree,
-  isGroupEmpty,
   LEAD_AT,
   prButtons,
   pressFeedback,
@@ -123,32 +119,24 @@ function rowEntries(screen: PanelScreen, ui: PanelUi, tab: 'needsYou' | 'finding
   const groups: Group[] =
     tab === 'needsYou'
       ? NEEDS_YOU_GROUPS.map(g => ({
-          kind: g.kind,
           title: g.title,
-          mark: { text: g.mark.mark, tone: g.mark.tone },
-          isRowLed: true,
           rows: view.needsYou[g.list].filter(r => isDrawnInPlace(r, ui.shownSince)),
-          closed: view.needsYou.closed[g.list].map(d => closedLineView(d)),
         }))
       : (Object.keys(FINDING_GROUPS) as (keyof typeof FINDING_GROUPS)[]).map(kind => ({
-          kind,
           title: FINDING_GROUPS[kind].title,
-          mark: { text: FINDING_GROUPS[kind].mark, tone: FINDING_GROUPS[kind].tone },
-          isRowLed: false,
           rows: view.findings.rows.filter(r => r.finding?.kind === kind && isDrawnInPlace(r, ui.shownSince)),
-          closed: view.findings.closed.filter(f => f.kind === kind).map(f => closedLineView(f)),
         }))
   const stops = tab === 'needsYou' ? stopEntries(screen, ui) : []
+  const drawn = groups.reduce((sum, g) => sum + g.rows.length, 0)
   const empty = emptyTab(view, {
     tab,
     agent: AGENT,
-    drawn: groups.filter(g => !isGroupEmpty(g)).length,
+    drawn,
     hasBlocker: stops.length > 0,
   })
   if (empty) return emptyEntries(empty, now)
-  const hasRows = !groups.every(isGroupEmpty)
 
-  return [...stops, ...(hasRows ? groups.flatMap(g => groupEntries(g, ui)) : [])]
+  return [...stops, ...shownGroups(groups, g => g.rows.length).flatMap(g => groupEntries(g, ui))]
 }
 
 function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
@@ -160,12 +148,13 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
   const markLead = (mark: PrRowMark): Lead => ({
     text: mark.isRunning ? runningMark(now) : mark.text,
     tone: mark.tone ?? (mark.isRunning || !mark.text ? 'sep' : 'dim'),
+    isDone: mark.isDone,
   })
   const out: Entry[] = []
   const empty = emptyTab(screen.view, {
     tab: 'prs',
     place: 'session',
-    drawn: prs.drawn.length + closedTotal(prs.closed, drawnPrIds(prs.drawn)),
+    drawn: prs.drawn.length,
     isFetchingPrs: screen.isFetchingPrs,
   })
   if (empty)
@@ -206,12 +195,12 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
           isPrHead: true,
           mark: settledMark(state),
           title: pr.title,
-          isDim: true,
           settled: {
-            label: settledLabel(state.label, state.delivery, state.reply),
-            tone: settledTone(state),
-            tint: null,
+            label: settledLabel(state),
+            markTint: null,
+            offersUndo: state.offersUndo,
             undo: state.canUndo ? { action: 'pr-undo', ref: pr.ref } : null,
+            undoLabel: state.undoLabel,
             at: state.at,
           },
         },
@@ -243,7 +232,7 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
     })
     const threadEntry = (t: PrThread): Entry => {
       const id = prThreadId(pr, t)
-      const text = threadRowText(pr, t, lastActions)
+      const text = threadRowText(pr, t, lastActions, now)
       const feedback = pressFeedback(screen, id, now, text.mark.isDone)
       return {
         kind: 'row',
@@ -265,7 +254,8 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
     }
     const checkEntry = (c: PrCheck): Entry => {
       const id = prCheckId(pr, c)
-      const text = checkRowText(pr, c)
+      const { actions } = checkActions(pr, c, presses)
+      const text = checkRowText(pr, c, actions)
       const feedback = pressFeedback(screen, id, now, text.mark.isDone)
       return {
         kind: 'row',
@@ -279,7 +269,7 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
           detail: [text.meta, text.fold?.note].filter(Boolean).join(' · '),
           age: doneAt(feedback) ?? c.finishedAt ?? null,
           feedback,
-          buttons: prButtons(checkActions(pr, c, presses).actions),
+          buttons: prButtons(actions),
           isWaiting: isWaiting(id),
         },
       }
@@ -296,11 +286,6 @@ function prEntries(screen: PanelScreen, ui: PanelUi, now: number): Entry[] {
     }
   }
   if (prs.olderText) out.push({ kind: 'note', text: prs.olderText, indent: LEAD_AT })
-  const closed = prs.closed.map(d => closedLineView(d))
-  const fold = closedFoldEntries('pr', closed, drawnPrIds(shown), false, ui)
-  if (shown.length === 0 && fold.length > 0)
-    out.push({ kind: 'note', text: noOpenPrsText(screen.isFetchingPrs), indent: LEAD_AT })
-  if (fold.length > 0) out.push({ kind: 'note', text: '' }, ...fold)
 
   return out
 }
@@ -354,21 +339,14 @@ function orderEntries(screen: PanelScreen, order: PrOrderView, now: number): Ent
   return out
 }
 
-function pageEntries(
-  view: SessionView,
-  typing: string | null,
-  isUnfolded: (id: string) => boolean,
-  presses: EarlierPresses,
-  now: number,
-  isDoneFoldLevel: boolean,
-): Entry[] {
+function pageEntries(view: SessionView, goalEdit: GoalEdit, isUnfolded: (id: string) => boolean, now: number): Entry[] {
   const isCollapsed = collapsedIn(view)
   const page = view.statusPage
   const blank: Entry = { kind: 'note', text: '' }
-  const empty = emptyTab(view, { tab: 'overview', isGoalFieldOpen: typing === GOAL_KEYS_ID })
+  const empty = emptyTab(view, { tab: 'overview', isGoalFieldOpen: goalEdit === 'typing' })
   if (empty) return emptyEntries(empty, now, empty.under?.is === 'set-goal' ? setGoal(empty.under) : [])
-  const top = goalSection(page, typing, isUnfolded, isCollapsed, presses, isDoneFoldLevel)
-  const rows = unfoldedRows(page.rows, isUnfolded, isCollapsed, presses).map((row): Entry => ({ kind: 'page', row }))
+  const top = goalSection(page, goalEdit, isCollapsed)
+  const rows = unfoldedRows(page.rows, isUnfolded, isCollapsed).map((row): Entry => ({ kind: 'page', row }))
   const isGapNeeded = top.length > 0 && rows.length > 0 && page.rows[0]?.kind !== 'part'
 
   return isGapNeeded ? [...top, blank, ...rows] : [...top, ...rows]
@@ -394,24 +372,10 @@ function helpEntries(screen: PanelScreen): Entry[] {
   ]
 }
 
-/** A tab's entries. `isDoneFoldLevel` sets the Status rows' depths only, which leave their order and ids as they are. */
-export function entriesOf(
-  screen: PanelScreen,
-  ui: PanelUi,
-  tab: ShownTab,
-  now: number,
-  isDoneFoldLevel = false,
-): Entry[] {
+/** A tab's entries. */
+export function entriesOf(screen: PanelScreen, ui: PanelUi, tab: ShownTab, now: number): Entry[] {
   if (ui.isHelpShown && tab === ui.tab) return helpEntries(screen)
-  if (!isRowTab(tab))
-    return pageEntries(
-      screen.view,
-      ui.typing,
-      id => ui.statusUnfolded.includes(id),
-      earlierPressesOf(ui),
-      now,
-      isDoneFoldLevel,
-    )
+  if (!isRowTab(tab)) return pageEntries(screen.view, goalEditOf(ui), id => ui.statusUnfolded.includes(id), now)
 
   const collapsed = new Set(screen.view.collapsed)
   const entries = tab === 'prs' ? prEntries(screen, ui, now) : rowEntries(screen, ui, tab, now)

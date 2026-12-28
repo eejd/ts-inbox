@@ -23,6 +23,7 @@ import { loadCachedInbox } from '../client-cache'
 import { loadSavedDrafts } from '../client-recovery'
 import { isSnapshot } from '../client-view'
 import { fleetScopeId, isExactSessionOrScopeId, SCOPE_ALL_ID } from '../view-limits'
+import { VIEW_SCHEMA } from '../wire-schema'
 
 function sampleSummary(overrides: Partial<SessionSummary> & { sessionId: string; host?: string }): SessionSummary {
   const host = overrides.host ?? 'local'
@@ -70,10 +71,10 @@ test('viewRequest and view-limits validate scope:all, fleet:<64-hex>, and mobile
   expect(isExactSessionOrScopeId('b'.repeat(64))).toBe(true)
   expect(isExactSessionOrScopeId('scope:unknown')).toBe(false)
 
-  expect(viewRequest({ session: SCOPE_ALL_ID, mode: 'mobile', schema: '2' })).toMatchObject({
+  expect(viewRequest({ session: SCOPE_ALL_ID, mode: 'mobile', schema: String(VIEW_SCHEMA) })).toMatchObject({
     session: SCOPE_ALL_ID,
     mode: 'mobile',
-    schema: '2',
+    schema: VIEW_SCHEMA,
   })
   expect(viewRequest({ session: fleetId })).toMatchObject({
     session: fleetId,
@@ -132,7 +133,14 @@ test('createBridgeLocalProvider reads live summaries, prunes dead PIDs, and writ
     const cold = createBridgeLocalProvider({ stateFolder: dir })
     expect((await cold.findByCatalogId(entries[0]!.id))?.sessionId).toBe('local-live')
 
+    let pendingId: string | undefined
     const submitted = await applyLocalScopedPress({
+      beforePublish: async receipt => {
+        pendingId = receipt.sent?.pressId
+        if (!pendingId) throw new Error('Expected a saved press id')
+        expect(receipt.state).toBe('unconfirmed')
+        expect(await cold.isPressGone(receipt.session, pendingId)).toBe(true)
+      },
       id: 'b'.repeat(64),
       requestKey: 'k'.repeat(64),
       requestText: '',
@@ -145,7 +153,9 @@ test('createBridgeLocalProvider reads live summaries, prunes dead PIDs, and writ
     })
     expect('saved' in submitted).toBe(true)
     if ('saved' in submitted) {
-      const pressId = submitted.saved.sent!.pressId
+      const pressId = submitted.saved.sent?.pressId
+      if (!pressId || !pendingId) throw new Error('Expected both press ids')
+      expect(pressId).toBe(pendingId)
       const written = pressFile(await Bun.file(join(dir, 'presses', live.sessionId, `${pressId}.json`)).text())
       expect(written.ok && 'when' in written.file ? written.file.when : null).toContainEqual({
         kind: 'row-version',
@@ -331,8 +341,8 @@ test('projectScopedSnapshot passes isSnapshot, orders mobile Tier 1->2->3, dedup
   registerScopedActions(actions)
 
   expect(isSnapshot(view)).toBe(true)
-  expect(clientSnapshot(view, '1').session).toBe(SCOPE_ALL_ID)
-  expect(clientSnapshot(view, '2').session).toBe(SCOPE_ALL_ID)
+  expect(clientSnapshot(view, 1).session).toBe(SCOPE_ALL_ID)
+  expect(clientSnapshot(view, VIEW_SCHEMA).session).toBe(SCOPE_ALL_ID)
 
   // Tier 1 (stop) -> Tier 2 (standard question) -> Tier 3 (design choice); zero "For desk" labels.
   expect(view.asks.map(a => a.title)).toEqual(['Stopped: Rate limit', 'Ship API migration?', 'Pick color palette'])
@@ -389,7 +399,7 @@ test('viewer heartbeat on scope:all returns disabled no-op, and drafts saved wit
   const drafts = await loadSavedDrafts(storage as never, async () => {
     throw new Error('directory should not be fetched for scope drafts')
   })
-  expect(drafts).toEqual(saved.map(d => ({ ...d, version: '' })))
+  expect(drafts).toEqual(saved.map(d => ({ ...d, version: '', start: '', revision: 0 })))
 })
 
 test('scoped snapshots set key=scopeId, format Fleet names, isolate scope keys, support Open PR, and guard dialog/options/status', async () => {

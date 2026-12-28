@@ -6,7 +6,7 @@ Part of [the glossary](GLOSSARY.md).
 One of the five public ways the inbox is drawn: `terminal` in the Claude Code
 terminal, `desktop` in the pane of the Claude desktop app's Code sessions,
 `codex` in the Codex tab, `omp` in omp's panel, and `herdr` in a pane of the
-Herdr app (`core/view/rows.ts:Look`). The private, unannounced Exact Web
+Herdr app (`core/view/rows.ts:Look`). The early alpha Exact Web
 (`exact-web`) and Exact iOS (`exact-ios`) looks in `exact/` also draw published
 sessions and opted-in Codex companion sessions through `PUBLISHED_LOOKS`.
 _Avoid_: client, surface
@@ -15,8 +15,9 @@ _Avoid_: client, surface
 The program that runs the inbox code. Claude Code runs the mod, which draws
 the terminal and desktop looks. Codex runs the plugin, which draws the Codex
 tab. omp runs the extension in `omp/`, which draws the omp panel. The
-Antigravity CLI (agy) publishes its sessions to Herdr. The Herdr
-look has no host of its own: a host running in a Herdr app terminal publishes
+Antigravity app runs the plugin in `antigravity/`, which draws the Codex tab's
+page in its side pane, and the Antigravity CLI (agy) publishes its sessions to
+Herdr. The Herdr look has no host of its own: a host running in a Herdr app terminal publishes
 its session, and the Herdr app runs the mod in `herdr/`, which draws it.
 
 **Published session**:

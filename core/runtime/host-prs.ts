@@ -13,6 +13,7 @@ import { cliName, forgeOfRef, forgeOfRepo } from '../domain/forge'
 import { TIMED_OUT_CODE, UNSTARTABLE_CODE } from '../domain/gh'
 import type { GhRun } from '../domain/pr-fetch'
 import { prRefs } from '../domain/pr-refs'
+import { type MrHostRefusal, mrHostReader, mrsByHost } from '../domain/mr-hosts'
 import { rerunArgs } from '../view/pr-press'
 import type { Effect } from '../view/press-reducer'
 import { withFetchedPrs, withoutNoPrs } from './session-presses'
@@ -62,13 +63,12 @@ export function addsTabPr(before: Pick<Session, 'ledger'>, after: Pick<Session, 
  */
 export function isPrFetchDue(s: Session, lastFetchedAt: number | undefined, now: number, isTabShown: boolean): boolean {
   if (lastFetchedAt === undefined) return true
-  const hasNewPr = untriedPrs(s).some(ref =>
-    forgeOfRef(ref) === 'gitlab' ? !s.prViews.isGlabMissing : !s.prViews.isGhMissing,
-  )
-  const hasReplySince = (s.presence.lastReplyAt ?? 0) > lastFetchedAt
-  const refreshMs = isTabShown ? PRS_REFRESH_MS : PRS_HIDDEN_REFRESH_MS
+  const elapsed = now - lastFetchedAt
+  if (elapsed >= (isTabShown ? PRS_REFRESH_MS : PRS_HIDDEN_REFRESH_MS)) return true
+  if (elapsed < NEW_PR_FETCH_MS) return false
+  if ((s.presence.lastReplyAt ?? 0) > lastFetchedAt) return true
 
-  return now - lastFetchedAt >= refreshMs || ((hasNewPr || hasReplySince) && now - lastFetchedAt >= NEW_PR_FETCH_MS)
+  return untriedPrs(s).some(ref => (forgeOfRef(ref) === 'gitlab' ? !s.prViews.isGlabMissing : !s.prViews.isGhMissing))
 }
 
 /**
@@ -89,7 +89,7 @@ export function isPrPollDue(
 /** The fetch that runs once a session's running fetch ends, with the run it shares among the asks for it. */
 type Following = { run: Promise<void>; fetch: () => Promise<void>; isPress: boolean }
 
-/** Which sessions have a PR fetch running, and when each last ended. `onChange` hears each start and end, by session. */
+/** Which sessions have a PR fetch running, and when each last ended. `onChange` hears changes between busy and idle. */
 export function prFetchTracker(
   now: () => number,
   onChange: (id: string) => void = () => undefined,
@@ -112,15 +112,23 @@ export function prFetchTracker(
   const following = new Map<string, Following>()
   const endedAt = new Map<string, number>()
   const start = (id: string, fetch: () => Promise<void>) => {
-    const run = fetch()
+    const wasFetching = running.has(id)
+    const run = new Promise<void>(resolve => resolve(fetch()))
       .catch(() => undefined)
-      .finally(() => {
-        endedAt.set(id, now())
+      .then(() => {
+        if (following.has(id)) return
+        const at = now()
+        for (const [key, ended] of endedAt) {
+          if (at - ended < PRS_HIDDEN_REFRESH_MS) break
+          endedAt.delete(key)
+        }
+        endedAt.delete(id)
+        endedAt.set(id, at)
         running.delete(id)
         onChange(id)
       })
     running.set(id, run)
-    onChange(id)
+    if (!wasFetching) onChange(id)
 
     return run
   }
@@ -142,7 +150,7 @@ export function prFetchTracker(
         isPress,
         run: current.then((): Promise<void> => {
           following.delete(id)
-          return running.get(id) ?? start(id, next.fetch)
+          return start(id, next.fetch)
         }),
       }
       following.set(id, next)
@@ -171,9 +179,10 @@ export async function fetchPrs<S extends Session>(
   const s = await host.read()
   const shared = (await host.gh.shared?.read()) ?? NO_PR_SHARED
   const now = await host.now()
-  const need = toolsNeeded(s)
+  const mrHostRefusal = mrHostReader(host.gh.run(s, 'sh', () => undefined))
+  const need = await toolsNeeded(s, mrHostRefusal)
   const ghLimit = !isPress && shared.limit && isLimitInForce(shared.limit, now) ? shared.limit : null
-  if (ghLimit && !need.glab) {
+  if (ghLimit && !need.hasMrs) {
     const limit = ghLimit
     await host.update(cur => {
       const skipped = untriedPrs(cur)
@@ -207,9 +216,11 @@ export async function fetchPrs<S extends Session>(
     glab: b.glab !== null ? runOf('glab', b.glab) : need.mayUseGlab ? lazyRun('glab', () => host.glab.find()) : null,
     ghLimit,
     program: (bin: 'git' | 'ls') => host.gh.run(s, bin, () => undefined),
+    mrHostRefusal,
   })
   let bins = await find()
-  const isAllMissing = (b: typeof bins) => (!need.gh || b.gh === null) && (!need.glab || b.glab === null)
+  const isAllMissing = (b: typeof bins) =>
+    (need.gh || need.glab) && (!need.gh || b.gh === null) && (!need.glab || b.glab === null)
   const noteMissing = async (b: typeof bins) => {
     host.gh.noteMissing(need.gh && b.gh === null)
     const isGlabMissing = need.glab && b.glab === null
@@ -272,24 +283,31 @@ export async function fetchPrs<S extends Session>(
  * Which tools a fetch needs, so a missing one shows its notice, and which it may use, which it looks for only once it
  * runs one. gh is needed for a tracked GitHub PR, and for the
  * branch's PR unless the folder's repository is on GitLab, or the session tracks only GitLab merge requests in a folder
- * whose repository the inbox could not tell. glab is needed for a tracked GitLab merge request, and for the branch's
- * merge request in a GitLab repository. A tool that may find the branch's PR shows no notice when it is missing.
+ * whose repository the inbox could not tell. glab is needed for a tracked GitLab merge request on a host
+ * it is set up for, and for the branch's merge request in a GitLab repository. `hasMrs` says whether the session tracks any. A tool that may find the branch's PR shows no notice when it is missing.
  */
-function toolsNeeded(s: Session): {
+async function toolsNeeded(
+  s: Session,
+  mrHostRefusal: MrHostRefusal,
+): Promise<{
   gh: boolean
   glab: boolean
+  hasMrs: boolean
   mayUseGh: boolean
   mayUseGlab: boolean
   placeForge: ReturnType<typeof forgeOfRepo> | null
-} {
+}> {
   const placeForge = s.place?.repo ? forgeOfRepo(s.place.repo) : null
   const refs = [...splitLinked(s.prViews, s.ledger).tracked, ...(s.prViews.branchRef ? [s.prViews.branchRef] : [])]
   const hasGithub = refs.some(ref => forgeOfRef(ref) === 'github')
-  const hasGitlab = refs.some(ref => forgeOfRef(ref) === 'gitlab')
+  const mrs = refs.filter(ref => forgeOfRef(ref) === 'gitlab')
+  const hasMrs = mrs.length > 0
+  const { onKnownHosts } = await mrsByHost(mrs, mrHostRefusal)
 
   return {
-    gh: hasGithub || placeForge === 'github' || (placeForge === null && !hasGitlab),
-    glab: hasGitlab || placeForge === 'gitlab',
+    gh: hasGithub || placeForge === 'github' || (placeForge === null && !hasMrs),
+    glab: onKnownHosts.length > 0 || placeForge === 'gitlab',
+    hasMrs,
     mayUseGh: placeForge !== 'gitlab',
     mayUseGlab: placeForge !== 'github',
     placeForge,
@@ -311,11 +329,14 @@ export async function rerunRun<S extends Session>(
   e: Extract<Effect, { kind: 'rerun' }>,
 ): Promise<string | null> {
   const forge = forgeOfRepo(e.repo)
+  const s = await host.read()
+  const refusal = forge === 'gitlab' ? await mrHostReader(host.gh.run(s, 'sh', () => undefined))(e.repo) : null
+  if (refusal) return refusal.text
   const tool = forge === 'gitlab' ? host.glab : host.gh
   const cli = cliName(forge)
   const bin = await tool.find()
   if (bin === null) return `the inbox could not find ${cli}`
-  const r = await host.gh.run(await host.read(), bin, () => tool.forget())(rerunArgs(e))
+  const r = await host.gh.run(s, bin, () => tool.forget())(rerunArgs(e))
   if (r.exitCode === 0 || ALREADY_RUNNING.test(r.stderr)) return null
 
   return r.exitCode === TIMED_OUT_CODE

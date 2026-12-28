@@ -2,20 +2,22 @@ import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 import {
   addNewRows,
-  closedTitleClock,
+  closedMarkClock,
   followTo,
   isPrsTabEmpty,
-  isEmptyForFollowing,
   NEW_FADE_MS,
   NEW_HOLD_MS,
   newRowIn,
   newRowShare,
   recordRows,
+  resultClock,
+  seenResults,
   showNewRows,
   steppedShare,
   steppedTitleTint,
   TITLE_TINT,
 } from '../core/view/arrivals'
+import type { Feedback } from '../core/view/feedback'
 
 test("a new row's tint stays full until its tab shows, holds, fades, and is gone once the fade ends", () => {
   const added = addNewRows(new Map(), { needsYou: [], findings: ['f1'] })
@@ -37,16 +39,53 @@ test("a new row's tint stays full until its tab shows, holds, fades, and is gone
   expect(steppedShare(showNewRows(added, 'findings', 0).get('f1'), NEW_HOLD_MS + 1)).toBe(1)
 })
 
-test("a closed row's title tint starts when a look first draws the row, and a row closed long ago has none", () => {
+test("a closed row's mark tint starts when a look first draws the row, and a row closed long ago has none", () => {
   const seen = new Map<string, number>()
-  const clock = closedTitleClock(seen, 'q1', 5000, 7000)
+  const clock = closedMarkClock(seen, 'q1', 5000, 7000)
   expect(clock?.shownAt).toBe(7000)
-  expect(closedTitleClock(seen, 'q1', 5000, 7000 + NEW_HOLD_MS)).toEqual(clock)
+  expect(closedMarkClock(seen, 'q1', 5000, 7000 + NEW_HOLD_MS)).toEqual(clock)
   expect(steppedTitleTint(clock, 7000 + NEW_HOLD_MS)).toBe(TITLE_TINT)
   expect(steppedTitleTint(clock, 7000 + NEW_HOLD_MS + NEW_FADE_MS)).toBe(0)
-  expect(closedTitleClock(seen, 'q1', 5000, 7000 + NEW_HOLD_MS + NEW_FADE_MS)).toBe(undefined)
-  expect(closedTitleClock(seen, 'q2', 5000, 5000 + NEW_HOLD_MS + NEW_FADE_MS)).toBe(undefined)
-  expect(closedTitleClock(seen, 'q1', 9000, 9000)?.shownAt).toBe(9000)
+  expect(closedMarkClock(seen, 'q1', 5000, 7000 + NEW_HOLD_MS + NEW_FADE_MS)).toBe(undefined)
+  expect(closedMarkClock(seen, 'q2', 5000, 5000 + NEW_HOLD_MS + NEW_FADE_MS)).toBe(undefined)
+  expect(closedMarkClock(seen, 'q1', 9000, 9000)?.shownAt).toBe(9000)
+})
+
+test('a press result takes its tint once it is done, however long it waited, then rests, and one from before the look opened never does', () => {
+  const none = { seen: new Map<string, number>(), pending: [] }
+  const queued: Feedback = { is: 'queued', label: 'Queued: Fix', at: 1000 }
+  const done: Feedback = { is: 'done', label: 'Fix', at: 1000 }
+  const doneAt = 600_000
+  const waiting = seenResults(none, [{ id: 'f1', f: queued }], true, 2000)
+  expect(waiting.seen).toEqual({})
+  const hidden = seenResults({ ...none, pending: waiting.pending }, [{ id: 'f1', f: done }], false, doneAt - 1)
+  expect(hidden.seen).toEqual({})
+  const first = seenResults({ ...none, pending: hidden.pending }, [{ id: 'f1', f: done }], true, doneAt)
+  const seen = new Map(Object.entries(first.seen))
+  expect(steppedTitleTint(resultClock(seen, 'f1', done, doneAt), doneAt)).toBe(TITLE_TINT)
+  expect(resultClock(seen, 'f1', queued, doneAt)).toBe(undefined)
+  expect(resultClock(seen, 'f1', done, doneAt + NEW_HOLD_MS + NEW_FADE_MS)).toBe(undefined)
+  const later = seenResults({ seen, pending: first.pending }, [{ id: 'f1', f: done }], true, doneAt + 1000)
+  expect(later.seen).toEqual(first.seen)
+  expect(seenResults(none, [{ id: 'f1', f: done }], true, doneAt).seen).toEqual({})
+})
+
+test('a result that finishes while an open covers it is tinted once the open leaves its row', () => {
+  const none = { seen: new Map<string, number>(), pending: [] }
+  const queued: Feedback = { is: 'queued', label: 'Queued: Fix', at: 1000 }
+  const done: Feedback = { is: 'done', label: 'Fix', at: 1000 }
+  const opened: Feedback = { is: 'local', result: { state: 'done', at: 30_000, parts: [] } }
+  const waiting = seenResults(none, [{ id: 'f1', f: queued }], true, 20_000)
+  const covered = seenResults(
+    { ...none, pending: waiting.pending },
+    [{ id: 'f1', f: opened, coveredAt: 1000 }],
+    true,
+    30_000,
+  )
+  const shown = seenResults({ ...none, pending: covered.pending }, [{ id: 'f1', f: done }], true, 36_000)
+  const seen = new Map(Object.entries(shown.seen))
+  expect(steppedTitleTint(resultClock(seen, 'f1', done, 36_000), 36_000)).toBe(TITLE_TINT)
+  expect(shown.pending).toEqual([])
 })
 
 test("a new row's tint draws only in the tab that recorded it", () => {
@@ -73,22 +112,7 @@ test('a look moves to the first other tab with rows only while its shown tab sho
   expect(followTo(tabs, 'findings', true, rows)).toBe(null)
 })
 
-test('a row tab is empty only with no blocker, no row that is not settled, and no unfolded Closed row still settling elsewhere', () => {
-  const folded = { isUnfolded: false, rows: [{ id: 'c1' }] }
-  const unfolded = { ...folded, isUnfolded: true }
-  const none = new Set<string>()
-  expect(isEmptyForFollowing({ rows: [], settled: none, closed: [folded], hasBlocker: false })).toBe(true)
-  expect(isEmptyForFollowing({ rows: [], settled: none, closed: [unfolded], hasBlocker: false })).toBe(false)
-  expect(isEmptyForFollowing({ rows: [], settled: new Set(['c1']), closed: [unfolded], hasBlocker: false })).toBe(true)
-  expect(
-    isEmptyForFollowing({
-      rows: [{ id: 'q1', state: { is: 'handedOff' } }],
-      settled: none,
-      closed: [],
-      hasBlocker: false,
-    }),
-  ).toBe(false)
-  expect(isEmptyForFollowing({ rows: [], settled: none, closed: [], hasBlocker: true })).toBe(false)
+test('the PRs tab counts as empty only while it draws no PR and no fetch is running', () => {
   expect(isPrsTabEmpty(0, false)).toBe(true)
   expect(isPrsTabEmpty(0, true)).toBe(false)
 })

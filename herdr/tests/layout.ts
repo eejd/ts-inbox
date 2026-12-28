@@ -11,7 +11,7 @@ export const linesOf = (n: Painted, width?: number): number => {
   return n.style.isTruncated ? 1 : Math.max(1, Math.ceil((n.text ?? '').length / chars))
 }
 
-const sidesOf = (n: Painted): number => (n.style.pl ?? 0) + (n.style.pr ?? 0) + (n.style.ml ?? 0)
+const sidesOf = (n: Painted): number => (n.style.pl ?? 0) + (n.style.pr ?? 0) + (n.style.ml ?? 0) + (n.style.mr ?? 0)
 
 const naturalWidthOf = (n: Painted): number => {
   const flow = n.kids.filter(k => !k.style.isAbsolute)
@@ -44,16 +44,28 @@ const wrappedLinesOf = (flow: Painted[], room: number, gap: number): Painted[][]
   return lines
 }
 
-export function layout(root: Painted, shown: (id: string) => number | undefined, line = 0, width?: number) {
+export function layout(
+  root: Painted,
+  shown: (id: string) => number | undefined,
+  line = 0,
+  width?: number,
+  countsBorders = false,
+) {
   const boxes = new Map<string, Box>()
   const placed = new Map<Painted, Box>()
   const sized: { node: Painted; height: number }[] = []
   const floating: { node: Painted; height: number }[] = []
   const over: { node: Painted; height: number }[] = []
   const fits: { id: string | null; height: number; content: number }[] = []
+  const spanOf = (k: Painted, top: number, line: number, isOver: boolean, w?: number): number => {
+    const mt = k.style.mt ?? 0
+
+    return mt + place(k, top + mt, line, isOver, w) + (k.style.mb ?? 0)
+  }
   const place = (n: Painted, top: number, line: number, isOver = false, w?: number): number => {
     const lh = n.style.line ?? line
-    const pt = n.style.pt ?? 0
+    const [lineAbove, lineBelow] = countsBorders ? [n.box.borders.top, n.box.borders.bottom] : [0, 0]
+    const pt = (n.style.pt ?? 0) + lineAbove
     const own = n.style.w ?? w
     const room = own === undefined ? undefined : Math.max(0, own - sidesOf(n))
     const flow = n.kids.filter(k => !k.style.isAbsolute)
@@ -69,22 +81,21 @@ export function layout(root: Painted, shown: (id: string) => number | undefined,
       let y = top + pt
       wrappedLinesOf(flow, room, gap).forEach((kids, i) => {
         y += i > 0 ? gap : 0
-        y += Math.max(...kids.map(k => place(k, y, lh, isOver, Math.min(naturalWidthOf(k), room))))
+        y += Math.max(...kids.map(k => spanOf(k, y, lh, isOver, Math.min(naturalWidthOf(k), room))))
       })
       content = y - top - pt
     } else if (n.flow === 'row')
-      for (const k of flow)
-        content = Math.max(content, (k.style.mt ?? 0) + place(k, top + pt + (k.style.mt ?? 0), lh, isOver, room))
+      for (const k of flow) content = Math.max(content, spanOf(k, top + pt, lh, isOver, room))
     else {
       let y = top + pt
       flow.forEach((k, i) => {
-        y += (i > 0 ? (n.style.gap ?? 0) : 0) + (k.style.mt ?? 0)
-        y += place(k, y, lh, isOver, room) + (k.style.mb ?? 0)
+        y += i > 0 ? (n.style.gap ?? 0) : 0
+        y += spanOf(k, y, lh, isOver, room)
       })
       content = y - top - pt
     }
     const sprung = n.id !== null && n.springs.has('height') ? shown(n.id) : undefined
-    const natural = pt + content + (n.style.pb ?? 0)
+    const natural = pt + content + (n.style.pb ?? 0) + lineBelow
     const height = sprung ?? n.style.h ?? Math.min(natural, n.style.maxH ?? Infinity)
     const isSet = sprung !== undefined || n.style.h !== undefined || n.style.maxH !== undefined
     placed.set(n, { top, height })

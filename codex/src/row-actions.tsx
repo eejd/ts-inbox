@@ -9,6 +9,7 @@ import { rowKeyPlan } from '../../core/view/action-plan'
 import type { AnswerRow } from '../../core/view/action-plan'
 import { REPLY_FIELD_LINES } from '../../core/view/layout'
 import { FIELD_EMPHASIS, inFieldOrder } from '../../core/view/field-buttons'
+import { TAB_CONFIG } from './tab-config'
 
 /** The input a click event came from: a key pressed on a focused button sends a click with no clicks counted. */
 export const inputOf = (e: MouseEvent): InputKind => (e.detail === 0 ? 'key' : 'click')
@@ -179,6 +180,7 @@ export function TextField({
       id={`type-${id}`}
       data-motion={`field-${id}`}
       rows={1}
+      maxLength={TAB_CONFIG.maxReplyChars}
       value={value}
       placeholder={hint}
       aria-label={hint}
@@ -211,14 +213,14 @@ type Reply = {
   onExit: () => void
 }
 
-export function ActionButton({ action, isBlocked }: { action: RowAction; isBlocked: () => boolean }) {
+export function ActionButton({ action }: { action: RowAction }) {
   return (
     <button
       type="button"
       class={`${keyClass(action.emphasis)}${action.isDismiss ? ' dismiss' : ''}${action.isOut ? ' out' : ''}`}
-      disabled={isBlocked() || action.isOut === true}
+      disabled={action.isOut === true}
       onClick={e => {
-        if (!isBlocked() && !action.isOut) action.run(inputOf(e))
+        if (!action.isOut) action.run(inputOf(e))
       }}
     >
       {action.icon ? <Icon name={action.icon} /> : null}
@@ -240,15 +242,11 @@ export function RowActions({
   keys,
   more,
   reply,
-  isBlocked,
-  followsAnswers = false,
   part = {},
 }: {
   keys: RowAction[]
   more: RowAction[]
   reply: Reply | null
-  followsAnswers?: boolean
-  isBlocked: () => boolean
   /** The attributes that place the actions as a part of an open row, `partGap` under the part above. */
   part?: Record<string, unknown>
 }) {
@@ -281,14 +279,14 @@ export function RowActions({
   return (
     <div class="actions" {...part}>
       {keys.length + more.length > 0 ? (
-        <div class={followsAnswers ? 'keys follows-answers' : 'keys'}>
+        <div class="keys">
           {keys.map(action => (
-            <ActionButton action={action} isBlocked={isBlocked} />
+            <ActionButton action={action} />
           ))}
           {more.length > 0 ? (
             <div class="follow-ups">
               {more.map(action => (
-                <ActionButton action={action} isBlocked={isBlocked} />
+                <ActionButton action={action} />
               ))}
             </div>
           ) : null}

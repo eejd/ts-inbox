@@ -8,7 +8,7 @@ import { keptUiStates, noticeOf, restoredUi, rowErrorOf } from '../core/view/ui-
 import { readWakeAt } from '../core/view/ui-controller-clock'
 import { holdsOf } from '../core/view/ui-controller-reply'
 import { freshUi, MAX_KEPT_UI, type UiState } from '../core/view/ui-controller-types'
-import type { Session } from '../types'
+import type { LastAction, Session } from '../types'
 import { FOLD_QUIET_MS } from '../core/view/timing'
 import {
   closedByAgent,
@@ -78,6 +78,17 @@ test('a new row’s title tint wakes a stepped look at each step and the end of 
   )
 })
 
+test('a done press result wakes a stepped look until its tint has gone', () => {
+  const at = T0 + 10
+  const done: LastAction = { kind: 'handoff', action: 'address', text: 'Fix', at, turnsStarted: 0 }
+  const base = sessionWith({ findings: [finding('f1')] })
+  const { ui } = openOn(base, T0, 'findings', { ...LOOK, titleTint: 'steps' })
+  const seen = read(ui, { ...base, lastActions: { f1: done } }, at)
+  expect(seen.nextWakeAt).toBe(at + NEW_HOLD_MS)
+  const later = read(seen.ui, { ...base, lastActions: { f1: done } }, at + NEW_HOLD_MS + NEW_FADE_MS)
+  expect(later.ui.closedSeen).toEqual({})
+})
+
 test('a row’s error shows for SETTLED_MS, wakes the look when it ends, and a tick then drops it', () => {
   const { ui } = openOn(S)
   const pressed = send(ui, S, { type: 'press', press: { action: 'explain', id: 'i1' }, by: 'key' }, T0 + 10)
@@ -90,27 +101,9 @@ test('a row’s error shows for SETTLED_MS, wakes the look when it ends, and a t
   expect(noticeOf(ended.ui, T0 + 20 + SETTLED_MS)).toBe(null)
 })
 
-test('an answer or Fix still queued when its Undo ends wakes the look once its message has waited QUEUED_AFTER_MS past when it left', () => {
+test('a Fix still queued when its Undo ends wakes the look once its message has waited QUEUED_AFTER_MS past when it left', () => {
   const at = T0
-  const answered = {
-    ...S,
-    ledger: closeItem(S.ledger, 'i1', { how: 'answered', outcome: 'Yes' }, at),
-    lastActions: {
-      i1: {
-        kind: 'mark' as const,
-        action: 'answer',
-        text: 'Yes',
-        at,
-        delivery: { state: 'queued' as const, message: 'Yes' },
-      },
-    },
-  }
   const { ui } = openOn(S, at - 100)
-  const afterUndo = at + SETTLED_MS + 1
-  const listed = send(ui, answered, { type: 'list-input' }, afterUndo - 2)
-  expect(readWakeAt(listed.ui, viewOf(answered, listed.ui, afterUndo), afterUndo)).toBe(
-    at + SETTLED_MS + QUEUED_AFTER_MS,
-  )
   const sentAt = at + SETTLED_MS + 300
   const fixed = {
     ...S,
@@ -154,6 +147,17 @@ test('on the first-read Undo clock a closed row’s fold wakes the look SETTLED_
   expect(readWakeAt(sessionLook.ui, viewOf(closed, sessionLook.ui, late), late)).toBe(T0 + SETTLED_MS)
 })
 
+test('on the first-read Undo clock a row that waited for its Cancel before the tab showed runs out with Cancel, not after its first read', () => {
+  const answered = closeItem(S.ledger, 'i1', { how: 'answered', outcome: 'Yes' }, T0)
+  const held = { state: 'held', message: 'Yes', until: T0 + SETTLED_MS, by: null } as const
+  const last = { kind: 'mark', action: 'answer', text: 'Yes', at: T0, delivery: held } as const
+  const waiting = { ...S, ledger: answered, lastActions: { i1: last } }
+  const late = T0 + SETTLED_MS / 2
+  const { ui } = openOn(waiting, late, 'needsYou', { ...LOOK, undoClock: 'first-read' })
+  expect(ui.undoSeen).toEqual({ i1: T0 })
+  expect(readWakeAt(ui, viewOf(waiting, ui, late), late)).toBe(T0 + SETTLED_MS)
+})
+
 test('a restored look keeps drafts, folds and cursors, and drops presses, timers and held moves', () => {
   const { ui } = openOn(S)
   const drafted = send(ui, S, { type: 'edit-draft', id: 'i1', text: 'Maybe' }, T0 + 10)
@@ -176,11 +180,11 @@ test('a restored look keeps drafts, folds and cursors, and drops presses, timers
 test('a restored look keeps its cursors and folds, and drops the closes and arrivals it held while the list was in use', () => {
   const { ui } = openOn(S)
   const picked = send(ui, S, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, T0 + 10)
-  const folded = send(picked.ui, S, { type: 'fold', fold: 'question', isOpen: true }, T0 + 11)
+  const folded = send(picked.ui, S, { type: 'status-fold', id: 'more-open-work', isOpen: true }, T0 + 11)
   const closed = closedByAgent(S, 'i2', T0 + 20)
   const restored = restoredUi(read(folded.ui, closed, T0 + 20).ui)
   expect(restored.selection.needsYou.id).toBe('i2')
-  expect(restored.unfolded).toEqual(folded.ui.unfolded)
+  expect(restored.statusUnfolded).toEqual(['more-open-work'])
   const quiet = T0 + 11 + FOLD_QUIET_MS
   expect(send(restored, closed, { type: 'tick' }, quiet).ui.selection.needsYou.id).toBe('i2')
   const empty = sessionWith({})

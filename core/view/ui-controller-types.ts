@@ -4,7 +4,7 @@ import type { Precondition } from '../domain/preconditions'
 import type { ShownTab } from './tabs'
 import type { Holds } from './timing'
 import { SETTLED_MS } from './timing'
-import type { FoldKind, HostFacts, InputKind, LookConfig, Tab, UiCursor, UiState } from '../../types'
+import type { HostFacts, InputKind, LookConfig, Tab, UiCursor, UiState } from '../../types'
 
 export type { HostFacts, InputKind, LookConfig, PressOut, UiCursor, UiState } from '../../types'
 
@@ -26,6 +26,8 @@ export type SettledOutcome = {
   isUnconfirmed: boolean
   isRowFailed?: boolean
   isDemoSent?: boolean
+  /** The person made another press on its row since, which shows how the row ended. */
+  isMadeAgain?: boolean
 }
 
 export type UiEvent =
@@ -33,19 +35,17 @@ export type UiEvent =
   | { type: 'opened'; isFirst?: boolean }
   | { type: 'closed' }
   | { type: 'reset' }
+  | { type: 'demo'; isShown: boolean }
   | { type: 'read'; host: HostFacts }
   | { type: 'visible'; isVisible: boolean }
   | { type: 'show-tab'; tab: ShownTab }
   | { type: 'show-help'; isShown: boolean }
-  | { type: 'show-ask'; id: string; by: InputKind }
+  | { type: 'show-row'; tab: Tab; id: string; by: InputKind }
   | { type: 'select'; tab: ShownTab; id: string | null; by: InputKind }
   | { type: 'step'; by: 1 | -1; ids: string[] }
   | { type: 'title-press'; id: string; by: InputKind }
   | { type: 'collapse'; id: string; isCollapsed: boolean }
-  | { type: 'fold'; fold: FoldKind; isOpen: boolean }
   | { type: 'status-fold'; id: string; isOpen: boolean }
-  | { type: 'status-earlier'; id: string }
-  | { type: 'earlier'; fold: FoldKind }
   | { type: 'show-options'; id: string }
   | { type: 'fold-all'; isOpening: boolean | null }
   | { type: 'open-field'; id: string; seed?: string }
@@ -80,6 +80,7 @@ export function freshUi(config: LookConfig, tab: ShownTab = 'needsYou'): UiState
     tab,
     isHelpShown: false,
     shownSince: null,
+    timesAway: [],
     isVisible: true,
     isOpening: false,
     opensOnAsks: false,
@@ -88,6 +89,7 @@ export function freshUi(config: LookConfig, tab: ShownTab = 'needsYou'): UiState
     heldArrivals: {},
     newRows: {},
     closedSeen: {},
+    pendingResults: [],
     selection: { needsYou: NO_UI_CURSOR, findings: NO_UI_CURSOR, prs: NO_UI_CURSOR },
     statusSelection: null,
     waitingSeen: {},
@@ -95,14 +97,13 @@ export function freshUi(config: LookConfig, tab: ShownTab = 'needsYou'): UiState
     restoring: null,
     collapses: {},
     handOffOpened: null,
-    unfolded: [],
-    closedAll: [],
+    repliedOn: null,
     statusUnfolded: [],
-    statusEarlier: {},
     optionsShown: [],
     typing: null,
     drafts: {},
     discarded: {},
+    beforeDemo: null,
     pressesOut: {},
     nextPressId: 1,
     sentReplies: {},

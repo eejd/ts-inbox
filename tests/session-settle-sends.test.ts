@@ -15,7 +15,7 @@ import { emptySession } from '../core/view/session-files'
 import type { Session } from '../types'
 
 for (const isDeliveryHeldUntilRun of [false, true])
-  test(`a refused Done message folds its row and leaves its Closed line reading Not sent, with Undo, when delivery is held until run: ${isDeliveryHeldUntilRun}`, async () => {
+  test(`a refused Done message opens its task again, reading why, when delivery is held until run: ${isDeliveryHeldUntilRun}`, async () => {
     let clock = 1_000_000
     const scripted = fakeHost(async () => null).host
     const host = {
@@ -34,12 +34,15 @@ for (const isDeliveryHeldUntilRun of [false, true])
     await wakeAfterSettle(host)
     const view = sessionView(await host.read(), clock, host.settleWindowMs, holds)
 
-    expect(view.needsYou.tasks.map(r => r.id)).toEqual([])
-    expect(view.needsYou.closed.tasks.map(c => c.delivery)).toEqual([{ error: 'queue refused', canUndo: true }])
+    const s = await host.read()
+
+    expect(view.needsYou.tasks.map(r => [r.id, r.state.is])).toEqual([[id, 'open']])
+    expect(s.ledger.closed).toEqual([])
+    expect(s.lastActions[id]?.delivery).toMatchObject({ state: 'failed', reason: 'queue refused' })
   })
 
 for (const isDeliveryHeldUntilRun of [false, true])
-  test(`a Done message whose send throws folds its row, and its Closed line and sent record read not confirmed, when delivery is held until run: ${isDeliveryHeldUntilRun}`, async () => {
+  test(`a Done message whose send throws folds its row, and its press and sent record read not confirmed, when delivery is held until run: ${isDeliveryHeldUntilRun}`, async () => {
     let clock = 1_000_000
     const scripted = fakeHost(async () => null).host
     const host = {
@@ -62,7 +65,8 @@ for (const isDeliveryHeldUntilRun of [false, true])
     const view = sessionView(s, clock, host.settleWindowMs, holds)
 
     expect(view.needsYou.tasks.map(r => r.id)).toEqual([])
-    expect(view.needsYou.closed.tasks.map(c => c.delivery)).toEqual(['unconfirmed'])
+    expect(s.ledger.closed.map(c => c.id)).toEqual([id])
+    expect(s.lastActions[id]?.delivery?.state).toBe('unconfirmed')
     expect(s.sent.map(x => x.phase)).toEqual(['uncertain'])
   })
 
@@ -245,7 +249,7 @@ test('an answer held for Undo whose session cannot be read at its send reads Not
 })
 
 test('a typed reply to a question while its answer is held for Undo sends the answer first, then the reply', async () => {
-  const clock = 1_000_000
+  let clock = 1_000_000
   const sent: string[] = []
   const scripted = fakeHost(async () => null).host
   const host = {
@@ -262,6 +266,8 @@ test('a typed reply to a question while its answer is held for Undo sends the an
   await press(host, { action: 'answer', id, option: 'Redis' }, false, NO_HOLDS)
   expect(sent).toEqual([])
   await press(host, { action: 'type', id, text: 'and keep it warm' }, false, NO_HOLDS)
+  clock += host.settleWindowMs
+  await wakeAfterSettle(host)
 
   expect(sent).toHaveLength(2)
   expect(sent[0]).toContain('Redis')
@@ -269,7 +275,7 @@ test('a typed reply to a question while its answer is held for Undo sends the an
 })
 
 test('a typed question back goes to the agent as a question about the ask, and the question stays open', async () => {
-  const clock = 1_000_000
+  let clock = 1_000_000
   const sent: string[] = []
   const scripted = fakeHost(async () => null).host
   const host = {
@@ -286,11 +292,21 @@ test('a typed question back goes to the agent as a question about the ask, and t
   await press(host, { action: 'type', id, text: 'Why not Redis?' }, false, NO_HOLDS)
   await press(host, { action: 'type', id, text: 'Redis?' }, false, NO_HOLDS)
 
+  const task = { kind: 'task', ask: 'Sign in to staging' }
+  await host.update(s => recorded(CLAUDE_CODE, s, 'record', task, clock, TOOL_FIELDS, null).state)
+  const taskId = (await host.read()).ledger.items.find(i => i.kind === 'task')?.id ?? ''
+  await press(host, { action: 'type', id: taskId, text: 'Where do I sign in?' }, false, NO_HOLDS)
+  await press(host, { action: 'type', id: taskId, text: 'Signed in now' }, false, NO_HOLDS)
+  clock += host.settleWindowMs
+  await wakeAfterSettle(host)
+
   expect(sent).toEqual([
     'About this question you asked me:\n"Which cache should the API use?"\nOptions: Redis / In-memory\n\nMy question about it: Why not Redis?',
+    'About this task you left for me:\n"Sign in to staging"\n\nMy question about it: Where do I sign in?',
     'Re "Which cache should the API use?": Redis?',
+    'Re the task you left for me, "Sign in to staging": Signed in now',
   ])
-  expect((await host.read()).ledger.items.map(i => i.id)).toEqual([id])
+  expect((await host.read()).ledger.items.map(i => i.id)).toEqual([id, taskId])
 })
 
 for (const isDeliveryHeldUntilRun of [false, true])
@@ -311,7 +327,9 @@ for (const isDeliveryHeldUntilRun of [false, true])
     clock += host.settleWindowMs
     await wakeAfterSettle(host)
     const deliveryAt = async (at: number) =>
-      sessionView(await host.read(), at, host.settleWindowMs, holds).needsYou.closed.questions.map(c => c.delivery)
+      sessionView(await host.read(), at, host.settleWindowMs, holds).needsYou.questions.map(r =>
+        r.state.is === 'settled' ? r.state.delivery : r.state.is,
+      )
 
     expect(await deliveryAt(clock)).toEqual(['sending'])
     expect(await deliveryAt(clock + QUEUED_AFTER_MS - 1)).toEqual(['sending'])

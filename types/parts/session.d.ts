@@ -1,6 +1,6 @@
 import type { Place } from './status'
 import type { TurnDialogQuestion } from './items'
-import type { LastAction, RowNote } from './press'
+import type { LastAction, RowNote, TypedWords } from './press'
 import type { Ledger, PrView } from './ledger'
 
 /** Why an API error stopped a turn. `text` holds the error's own word or code when the cause is `other`. */
@@ -116,6 +116,9 @@ export type DemoCopy = {
   collapsed?: Record<string, RowCollapse>
 }
 
+/** `isExact` is whether `at` is when they wrote, and not only when their words reached the agent. */
+export type HeardAt = { at: number; isExact: boolean }
+
 export type Exchange = {
   /** What the person typed; null when something else started the turn. */
   person: string | null
@@ -128,6 +131,11 @@ export type Exchange = {
   screen: string
   /** The agent's own task list when the reply was written. */
   tasks: HostTask[]
+  /** When the person last wrote before the reply ended. Missing when the host did not say. */
+  heard?: HeardAt
+  /** When the turn started and when its reply ended, on a host that says. */
+  startedAt?: number
+  endedAt?: number
 }
 
 export type Press = { id: string; action: 'answer' | 'explain' | 'compare' | 'run' | 'done' }
@@ -231,6 +239,7 @@ export type RemoteViewerRecord = {
   expiresAt: number
   released: boolean
   replies: Record<string, number>
+  drafted?: string[]
   shownSince: number | null
   tab: string
   shownRows: Record<string, number>
@@ -278,6 +287,10 @@ export type Session = {
     trigger: string | null
     activity: string[]
     press: Press | null
+    /** The person typed the turn's last prompt, on a host that notes `lastTypedMessageAt` before a prompt is queued. */
+    isTimed?: boolean
+    /** The host says a schedule sent every prompt of the turn. */
+    isScheduled?: boolean
     /**
      * Set when the turn ended with no end event, as at a quit or a crash, with the session's `turnsStarted` then.
      * `isRead` says a catch-up that began after the cut-off applied. The turn keeps its words and activity for a run
@@ -299,6 +312,8 @@ export type Session = {
      * keeps `failed` until a catch-up covers it.
      */
     hasDroppedReply: boolean
+    /** A catch-up over turns the inbox missed failed, so the next one must still read them. */
+    hasMissedTurns?: boolean
     /** Update attempts in a row whose model answer failed since the ledger was last current, retries included. */
     failedAttempts: number
     /** The last catch-up could not read the conversation. The next update tries again, and a catch-up that reads it clears this. */
@@ -363,6 +378,11 @@ export type Session = {
    * the saved session back and finds its number or a later one, which proves its write was saved.
    */
   commandWrite?: { id: string; seq: number } | null
+  /**
+   * What the person typed in this session's fields and has not sent, for the look to show again after a restart. Null
+   * when they typed nothing. It stays on this machine: `presentedSession` leaves it out of what looks elsewhere read.
+   */
+  typed: TypedWords | null
   /** The rows the person's replies in progress held at the latest view or press. Every write keeps their closed records. */
   heldRows: string[]
   /**

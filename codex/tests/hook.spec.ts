@@ -145,6 +145,84 @@ test('a main-agent prompt no press sent counts as typed, and a press’s message
   assert.equal(await typedAt(), 4000)
 })
 
+test('a turn counts as the person’s when Codex says they started it, and not when a schedule, another agent or a subagent did', async () => {
+  const dir = tempDir()
+  const deps = hookDeps(dir)
+  const personTurns = async () => (await readState(dir, 's1')).ledger.personTurns
+  const turn = async (id: string, prompt: string, attribution: Record<string, unknown> | undefined) => {
+    const transcript_path = join(tempDir(), 'rollout.jsonl')
+    const payload = { type: 'task_started', turn_id: id, turn_attribution: attribution }
+    writeFileSync(transcript_path, JSON.stringify({ type: 'event_msg', payload }))
+    await handleHook(input('UserPromptSubmit', { prompt, turn_id: id, transcript_path }), deps)
+    await handleHook(input('UserPromptSubmit', { prompt: 'Look around', agent_id: 'a1', turn_id: `${id}-a` }), deps)
+    await handleHook(input('Stop', { last_assistant_message: 'Done.', turn_id: id, transcript_path }), deps)
+  }
+
+  await turn('t1', 'Check the build', { turn_trigger: 'automation_heartbeat_scheduled', parent_turn_id: null })
+  await turn('t2', '<hc from="t9">CI is green</hc>', { turn_trigger: 'composer', parent_turn_id: null })
+  await turn('t3', 'Check the build', { turn_trigger: 'composer', parent_turn_id: 't0' })
+  await turn('t4', 'Check the build', { turn_trigger: 'queue', parent_turn_id: null })
+  await turn('t5', 'Check the build', undefined)
+  assert.deepEqual(await personTurns(), [])
+
+  await turn('t6', 'Ship the docs too', { turn_trigger: 'composer', parent_turn_id: null })
+  assert.equal((await personTurns()).length, 1)
+})
+
+test('a turn a schedule started tells the update that the person wrote nothing, and any other turn does not', async () => {
+  const heard = async (turn_trigger: string, steered?: string) => {
+    const dir = tempDir()
+    const transcript_path = join(tempDir(), 'rollout.jsonl')
+    const payload = { type: 'task_started', turn_id: 't1', turn_attribution: { turn_trigger, parent_turn_id: null } }
+    writeFileSync(transcript_path, JSON.stringify({ type: 'event_msg', payload }))
+    const deps = hookDeps(dir)
+    await handleHook(input('UserPromptSubmit', { prompt: 'Check the build', turn_id: 't1', transcript_path }), deps)
+    if (steered) await handleHook(input('UserPromptSubmit', { prompt: steered, turn_id: 't1', transcript_path }), deps)
+    await handleHook(input('Stop', { last_assistant_message: 'Done.', turn_id: 't1', transcript_path }), deps)
+    const { ex } = (await readState(dir, 's1')).pending[0]!
+    said = [ex.person, ex.activity]
+    return ex.heard
+  }
+  let said: unknown
+  assert.deepEqual(await heard('automation_heartbeat_scheduled'), { at: 0, isExact: true })
+  assert.equal((await heard('automation_heartbeat_scheduled', 'Blue'))?.isExact, false)
+  assert.deepEqual(said, ['Blue', ['got a scheduled prompt: Check the build']])
+  for (const trigger of ['composer', 'queue']) assert.equal((await heard(trigger))?.isExact, false)
+})
+
+test('a PR the person dismissed comes back when they ask, though another message of theirs joins or cuts off the turn, and not when a schedule asked', async () => {
+  const mark = 'pr:acme/app#31'
+  const typed = { turn_trigger: 'composer', parent_turn_id: null }
+  const scheduled = { turn_trigger: 'automation_heartbeat_scheduled', parent_turn_id: null }
+  const after = async (attributions: Record<string, unknown>, nextTurn: string) => {
+    const dir = tempDir()
+    const deps = hookDeps(dir)
+    const transcript_path = join(tempDir(), 'rollout.jsonl')
+    const started = Object.entries(attributions).map(([turn_id, turn_attribution]) =>
+      JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id, turn_attribution } }),
+    )
+    writeFileSync(transcript_path, started.join('\n'))
+    await handleHook(input('SessionStart', { cwd: '/repo', source: 'startup' }), deps)
+    await updateState(dir, 's1', s => ({
+      ...s,
+      lastActions: { [mark]: { kind: 'mark', action: 'pr-dismiss', text: 'Dismissed', at: 1, turnsStarted: 0 } },
+    }))
+    const prompt = 'Put https://github.com/acme/app/pull/31 back'
+    await handleHook(input('UserPromptSubmit', { prompt, turn_id: 't1', transcript_path }), deps)
+    await handleHook(input('UserPromptSubmit', { prompt: 'Go on', turn_id: nextTurn, transcript_path }), deps)
+    const last_assistant_message = 'https://github.com/acme/app/pull/31 is back.'
+    await handleHook(input('Stop', { last_assistant_message, turn_id: nextTurn, transcript_path }), deps)
+    const { ledger, lastActions } = await readState(dir, 's1')
+
+    return { prs: ledger.prs, isDismissed: mark in lastActions, personTurns: ledger.personTurns.length }
+  }
+
+  const isBack = { prs: ['acme/app#31'], isDismissed: false, personTurns: 2 }
+  assert.deepEqual(await after({ t1: typed }, 't1'), isBack)
+  assert.deepEqual(await after({ t1: typed, t2: typed }, 't2'), isBack)
+  assert.deepEqual(await after({ t1: scheduled, t2: typed }, 't2'), { prs: [], isDismissed: true, personTurns: 1 })
+})
+
 test('each hook records that it ran, with the turn UserPromptSubmit saw, and the tab reads the session as heard', async () => {
   const dir = tempDir()
   let clock = 1000

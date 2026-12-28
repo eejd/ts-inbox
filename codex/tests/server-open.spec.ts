@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import type { View } from '../src/core'
 import { makeServer } from '../src/server'
 import { PRESS_TIMEOUT_MS } from '../../core/view/session-view'
-import { readState, statePath, updateState } from '../src/state'
+import { readState, updateState } from '../src/state'
 import { tempDir } from './helpers'
-import { setup } from './server-fixtures'
+import { blockSessionWrites, setup } from './server-fixtures'
 
-test('a local Open does not run when its press could not be saved', async () => {
+test('a local Open does not run when its press could not be saved', async t => {
   const { dir } = await setup(0)
   const root = tempDir()
   writeFileSync(join(root, 'notes.md'), '# Notes')
@@ -31,7 +31,7 @@ test('a local Open does not run when its press could not be saved', async () => 
       ],
     },
   }))
-  mkdirSync(`${statePath(dir, 's1')}.${process.pid}.tmp`)
+  blockSessionWrites(t, dir)
   const calls: string[][] = []
   const handle = makeServer({
     comparePage: '/plugin/dist/compare-page.html',
@@ -62,7 +62,8 @@ test('a local Open does not run when its press could not be saved', async () => 
 
 test('an Open step shows a file macOS would run in Finder, opens any other file, and records on its row what happened', async () => {
   const { dir, calls, call } = await setup(0)
-  const root = tempDir()
+  const opened = () => calls.filter(args => args[0] === 'open')
+  const root = realpathSync(tempDir())
   writeFileSync(join(root, 'deploy.command'), 'echo hi')
   writeFileSync(join(root, 'notes.md'), '# Notes')
   await updateState(dir, 's1', s => ({
@@ -98,7 +99,7 @@ test('an Open step shows a file macOS would run in Finder, opens any other file,
   }
   await step(0, 'Open deploy.command')
   await step(1, 'Open notes.md')
-  assert.deepEqual(calls, [
+  assert.deepEqual(opened(), [
     ['open', '-R', join(root, 'deploy.command')],
     ['open', join(root, 'notes.md')],
   ])
@@ -114,7 +115,7 @@ test('an Open step shows a file macOS would run in Finder, opens any other file,
     parts: [{ kind: 'open', name: 'moved.md', isCommand: false, error: 'it no longer exists' }],
     at: 100,
   })
-  assert.equal(calls.length, 2)
+  assert.equal(opened().length, 2)
 })
 
 test('an open still pending after the press timeout shows nothing on its row, and stays saved as pending', async () => {

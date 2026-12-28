@@ -347,3 +347,44 @@ test('a form ask omp never showed, since it has no named control, adds no dialog
   expect(state().turn.activity).toEqual([])
   expect(state().dialogQuestions).toEqual([])
 })
+
+test('a message typed before a question, and queued until after it, does not close the question', async () => {
+  createInbox(pi(), deps())
+  await call('input', { type: 'input', text: 'Go on', source: 'interactive' })
+  await prompt('Go on')
+  await call('input', { type: 'input', text: 'And then the docs', source: 'interactive' })
+  await record({ kind: 'question', ask: 'Use Node or Python?', options: ['Node', 'Python'], recommendation: 'Node' })
+  const { id } = state().ledger.items[0]
+  w.reply = `CLOSED: ${id} | Node`
+  await endAgent('I would pick Node.')
+  await settle()
+  await prompt('And then the docs')
+  await endAgent('Docs written.')
+  await settle()
+  expect(state().ledger.items.map((i: { id: string }) => i.id)).toEqual([id])
+
+  await call('input', { type: 'input', text: 'Node', source: 'interactive' })
+  await prompt('Node')
+  await endAgent('Using Node.')
+  await settle()
+  expect(state().ledger.closed.at(-1)).toMatchObject({ id, outcome: 'Node' })
+})
+
+test('an answer typed after a reply finished, and queued behind it, closes the question that reply asked', async () => {
+  createInbox(pi(), deps())
+  const finish = (text: string) =>
+    call('message_end', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+  w.reply = 'NEW: decide | 1 | Paint it blue or green? | Blue / Green | -'
+  await prompt('Paint it')
+  await call('agent_start', { type: 'agent_start' })
+  await finish('Blue or green?')
+  await call('input', { type: 'input', text: 'Blue', source: 'interactive' })
+  await prompt('Blue')
+  await settle()
+  expect(state().ledger.items.map((i: { ask: string }) => i.ask)).toEqual(['Paint it blue or green?'])
+  w.reply = 'CLOSED: i1 | Blue'
+  await finish('Painting it blue.')
+  await endAgent('Painting it blue.')
+  await settle()
+  expect(state().ledger.closed.at(-1)).toMatchObject({ id: 'i1', outcome: 'Blue' })
+})

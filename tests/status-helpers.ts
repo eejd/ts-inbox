@@ -2,7 +2,6 @@ import { parseStatus } from '../core/domain/status'
 import type { Op } from '../core/domain/status'
 import { applyOps } from '../core/domain/status-ops'
 import { emptySession } from '../core/view/session-files'
-import { countsText } from '../core/view/status-folds'
 import { statusPage } from '../core/view/status-page'
 import type { StatusRow } from '../core/view/status-page'
 import type { Item, SessionStatus, Session } from '../types'
@@ -57,17 +56,13 @@ export const shape = (rows: StatusRow[]) =>
       ? `${r.mark} ${r.name}${r.text ? `: ${r.text}` : ''}${r.stall ? ` · ${r.stall.text}` : ''}${r.hasChildren ? ' ┐' : ''}`
       : r.kind === 'child'
         ? `${r.branch ? ARMS[r.branch] : ''}${r.mark} ${r.name}`
-        : r.kind === 'ask'
+        : r.kind === 'ask' || r.kind === 'link'
           ? `${r.branch ? ARMS[r.branch] : ''}${r.mark} ${r.text}`
           : r.kind === 'more'
             ? `${r.branch ? ARMS[r.branch] : ''}${r.text}`
             : r.kind === 'part'
               ? `== ${r.text}`
-              : r.kind === 'counts'
-                ? `${countsText(r.counts)} ›`
-                : r.kind === 'done-fold'
-                  ? `› ${r.text}`
-                  : r.kind === 'earlier'
-                    ? r.text
-                    : `${r.mark} ${r.text}`,
+              : r.kind === 'work-fold'
+                ? `${r.text} ›`
+                : `${r.mark} ${r.text}`,
   )

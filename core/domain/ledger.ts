@@ -1,6 +1,7 @@
 import type { Closed, ClosedFinding, Finding, Item, Ledger, PrOrder } from '../../types'
 
 import { recommendedOption } from './ask-match'
+import { reopenItem } from './ledger-close'
 import { EXPIRED } from './ledger-expiry'
 import { readKind } from './reply-parse'
 import { commandStepForm } from './step-forms'
@@ -19,6 +20,7 @@ export const EMPTY: Ledger = {
   prOrder: null,
   nextId: 1,
   turn: 0,
+  personTurns: [],
   batchTurn: 0,
   updates: 0,
 }
@@ -39,6 +41,24 @@ export function isBlankLedger(ledger: Ledger): boolean {
  * findings were once not kept.
  */
 export function upgradeLedger(ledger: Ledger): Ledger {
+  return withUnsentDoneOpen(upgradeShape(ledger))
+}
+
+/**
+ * Opens each task whose Done message a host refused, which an earlier version saved closed with the `error`. That
+ * version also saved an `error` under an id ending in `:blocked` on tasks that needed no message, so those stay closed.
+ */
+function withUnsentDoneOpen(ledger: Ledger): Ledger {
+  const isUnsent = ({ doneNotification }: Closed) =>
+    doneNotification !== undefined &&
+    'error' in doneNotification &&
+    doneNotification.error !== undefined &&
+    !doneNotification.id.endsWith(':blocked')
+
+  return ledger.closed.filter(isUnsent).reduce((l, c) => reopenItem(l, c.id), ledger)
+}
+
+function upgradeShape(ledger: Ledger): Ledger {
   const {
     notes,
     decided,
@@ -51,18 +71,27 @@ export function upgradeLedger(ledger: Ledger): Ledger {
     milestones?: unknown
     card?: unknown
   }
+  const closed = rest.closed ?? decided ?? []
+  const withOrigin = <F extends Finding>(finding: F): F => {
+    if (finding.reopenedAt === undefined || finding.reopenedBy !== undefined) return finding
+    const matches = closed.filter(item => item.at === finding.reopenedAt)
+    const [only] = matches
+    return { ...finding, reopenedBy: only && matches.length === 1 ? only.id : null }
+  }
   const updates = typeof rest.updates === 'number' ? rest.updates : card ? 1 : 0
 
   return {
     ...rest,
     prOrder: rest.prOrder ? upgradePrOrder(rest.prOrder, rest.prs) : null,
     updates,
+    // A ledger saved without them does not say who started its turns, so its items wait for new turns of the person's.
+    personTurns: rest.personTurns ?? [],
     overview: upgradeStatus(rest.overview),
-    findings: [...(rest.findings ?? []), ...(notes ?? [])],
+    findings: [...(rest.findings ?? []), ...(notes ?? [])].map(withOrigin),
     // reopenFinding puts these back, so a conversion added for findings must run on them too.
-    closedFindings: (rest.closedFindings ?? []).map(upgradeClosedFinding),
+    closedFindings: (rest.closedFindings ?? []).map(f => withOrigin(upgradeClosedFinding(f))),
     items: rest.items.map(upgradeItem),
-    closed: (rest.closed ?? decided ?? []).map(d => ({
+    closed: closed.map(d => ({
       ...d,
       kind: readKind(d.kind),
       how: d.how ?? howFromOutcome(d.outcome),

@@ -47,6 +47,7 @@ function isRow(value: unknown): boolean {
       'replyHint',
       'fileLabel',
       'fileName',
+      'source',
       'age',
       'markTone',
       'markColor',
@@ -66,30 +67,23 @@ function isRow(value: unknown): boolean {
     list(value.allOptions, isOption)
   )
 }
-function isClosed(value: unknown): boolean {
-  return (
-    record(value) &&
-    strings(value, ['id', 'version', 'outcome', 'mark', 'tone', 'color', 'age']) &&
-    list(value.title, isSpan) &&
-    list(value.actions, isButton)
-  )
-}
 function isGroup(value: unknown): boolean {
   return (
     record(value) &&
-    strings(value, ['id', 'title', 'mark', 'tone', 'color', 'empty', 'closedLabel', 'earlierLabel']) &&
+    strings(value, ['id', 'title', 'mark', 'tone', 'color', 'empty']) &&
     typeof value.count === 'number' &&
     list(value.rows, isRow) &&
-    list(value.closed, isClosed) &&
-    list(value.closedAll, isClosed) &&
     list(value.actions, isButton) &&
     list(value.result, part => record(part) && strings(part, ['text', 'color']))
   )
 }
+function isStatusCountUnit(value: unknown): boolean {
+  return record(value) && strings(value, ['id', 'text', 'color']) && typeof value.isMark === 'boolean'
+}
 function isStatusAction(value: unknown): boolean {
   return (
     record(value) &&
-    strings(value, ['key', 'collapse', 'action', 'target', 'label', 'text', 'emphasis']) &&
+    strings(value, ['key', 'collapse', 'action', 'tab', 'target', 'label', 'text', 'emphasis']) &&
     typeof value.disabled === 'boolean'
   )
 }
@@ -114,6 +108,7 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
       'failure',
       'statusError',
       'prNotice',
+      'prNoticeTone',
       'prEmptyTitle',
       'prEmptyHint',
       'asksBadge',
@@ -125,10 +120,10 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
       'statusGoalHint',
       'statusGoalKey',
       'statusSubmitLabel',
+      'statusBarLabel',
       'statusLabel',
       'statusMark',
       'statusMarkColor',
-      'statusOffer',
       'statusTitle',
       'statusDetail',
       'asksEmptyTitle',
@@ -157,7 +152,7 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
       plan =>
         record(plan) &&
         typeof plan.tab === 'string' &&
-        ['closed', 'statusFolds', 'parents', 'rows'].every(key => list(plan[key], id => typeof id === 'string')) &&
+        ['statusFolds', 'parents', 'rows'].every(key => list(plan[key], id => typeof id === 'string')) &&
         list(plan.records, collapseEntry),
     ) &&
     list(value.collapsed, id => typeof id === 'string') &&
@@ -175,6 +170,8 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
           'number',
           'title',
           'detail',
+          'unlisted',
+          'age',
           'openDetail',
           'mark',
           'color',
@@ -210,8 +207,8 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
         ),
     ) &&
     list(value.statusHeadingActions, isStatusAction) &&
-    list(value.statusOfferActions, isStatusAction) &&
     list(value.statusActions, isStatusAction) &&
+    list(value.statusSegments, s => record(s) && strings(s, ['id', 'state', 'color'])) &&
     list(value.statusNotes, note => record(note) && strings(note, ['kind', 'text'])) &&
     list(value.asks, isRow) &&
     list(value.findings, isRow) &&
@@ -245,6 +242,7 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
           k => typeof row[k] === 'boolean',
         ) &&
         list(row.seen, id => typeof id === 'string') &&
+        list(row.countMarks, isStatusCountUnit) &&
         list(row.actions, isStatusAction),
     )
   )
@@ -252,3 +250,11 @@ export function isSnapshot(value: unknown): value is Result<'loadInbox'> {
 export function isReceipt(value: unknown): value is Result<'press'> {
   return record(value) && strings(value, ['id', 'state', 'error']) && typeof value.ok === 'boolean'
 }
+
+export const isFinalState = (state: string): boolean =>
+  state === 'confirmed' ||
+  state === 'stale' ||
+  state === 'failed' ||
+  state === 'cancelled' ||
+  state === 'refused' ||
+  state === 'expired'

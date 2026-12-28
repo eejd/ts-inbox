@@ -2,7 +2,7 @@ import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 import { rowKeyPlan } from '../core/view/action-plan'
 import { demoSession } from '../core/view/demo'
-import { GROUP_STEPS, partGap, partPairs, partPt, ROW_PARTS, rowParts } from '../core/view/row-parts'
+import { GROUP_STEPS, isSteppedIn, partGap, partPairs, partPt, ROW_PARTS, rowParts } from '../core/view/row-parts'
 import type { RowPart } from '../core/view/row-parts'
 import type { RowView } from '../core/view/rows'
 import { sessionView } from '../core/view/session-view'
@@ -94,7 +94,7 @@ const DRAWN = {
   'title → answers': { pt: 8, rows: 0 },
   'title → buttons': { pt: 8, rows: 1 },
   'title → context': { pt: 0, rows: 0 },
-  'title → detail': { pt: 0, rows: 0 },
+  'title → detail': { pt: 4, rows: 0 },
   'title → earlier': { pt: 0, rows: 0 },
   'title → field': { pt: 8, rows: 1 },
   'title → holdsUp': { pt: 0, rows: 0 },
@@ -104,7 +104,7 @@ const DRAWN = {
   'titleStatus → answers': { pt: 8, rows: 0 },
   'titleStatus → buttons': { pt: 8, rows: 1 },
   'titleStatus → context': { pt: 0, rows: 0 },
-  'titleStatus → detail': { pt: 0, rows: 0 },
+  'titleStatus → detail': { pt: 4, rows: 0 },
   'titleStatus → earlier': { pt: 0, rows: 0 },
   'titleStatus → field': { pt: 8, rows: 1 },
   'titleStatus → holdsUp': { pt: 0, rows: 0 },
@@ -123,6 +123,21 @@ test('each pair of neighboring parts in the row cases draws the gap listed for i
   )
 
   expect(drawn).toEqual(DRAWN)
+})
+
+test('an open row’s title and the text that explains it share one level, and everything else sits a step in', () => {
+  const parts: RowPart[] = [...ROW_PARTS, 'prText', 'from']
+
+  expect(parts.filter(part => !isSteppedIn(part))).toEqual([
+    'title',
+    'titleStatus',
+    'holdsUp',
+    'context',
+    'earlier',
+    'detail',
+    'file',
+    'prText',
+  ])
 })
 
 test('each gap that joins two parts into a group is smaller than each gap between groups', () => {

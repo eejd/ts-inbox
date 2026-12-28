@@ -4,9 +4,7 @@ import { test } from './test-with-timeout'
 import { withCollapse } from '../core/view/collapse'
 import { FOLD_QUIET_MS, PRESS_GUARD_MS } from '../core/view/timing'
 import { collapsedOf, isGuardedPress, openRowOf, selectedOf } from '../core/view/ui-controller-selection'
-import { COLLAPSE_WAIT_MS, type UiState } from '../core/view/ui-controller-types'
-import { closedShown, earlierLabel, earlierPresses } from '../core/view/closed-fold'
-import type { LastAction, Session } from '../types'
+import { COLLAPSE_WAIT_MS } from '../core/view/ui-controller-types'
 import {
   closedByAgent,
   finding,
@@ -20,7 +18,6 @@ import {
   viewOf,
   withFindings,
   withItems,
-  withLastAction,
 } from './ui-controller-helpers'
 
 const THREE = sessionWith({ items: [question('i1'), question('i2'), question('i3')] })
@@ -107,7 +104,7 @@ test('a row the person’s own press closed moves the cursor at once, even while
   expect(run.ui.selection.needsYou.id).toBe('i3')
 })
 
-test('a click that closes its row guards the row the cursor moves to against a second click, and a key press does not', () => {
+test('a click that closes its row guards the row the cursor moves to against a second click, and any press that does holds off keys', () => {
   const { ui } = openOn(THREE)
   const closedBy = (by: 'click' | 'key') => {
     const pressed = send(ui, THREE, { type: 'press', press: answer('i1'), by }, T0 + 10 + PRESS_GUARD_MS)
@@ -118,6 +115,11 @@ test('a click that closes its row guards the row the cursor moves to against a s
   expect(isGuardedPress(clicked, 'needsYou', 'i2', 'click', T0 + 30 + PRESS_GUARD_MS)).toBe(true)
   expect(isGuardedPress(clicked, 'needsYou', 'i2', 'click', T0 + 20 + 2 * PRESS_GUARD_MS)).toBe(false)
   expect(closedBy('key').selection.needsYou.guard).toBe(null)
+  for (const by of ['click', 'key'] as const) {
+    const enter = { type: 'press', press: answer('i2'), by: 'key' } as const
+    const soon = send(closedBy(by), closedByAgent(THREE, 'i1', T0), enter, T0 + 30 + PRESS_GUARD_MS)
+    expect(kinds(soon.commands)).not.toContain('press')
+  }
 })
 
 test('a row with its field open keeps the cursor when the agent closes it', () => {
@@ -205,24 +207,6 @@ test('the cursor follows its row’s place when rows above it leave', () => {
   expect(run.ui.selection.needsYou).toEqual({ id: 'i3', index: 1, guard: null })
 })
 
-test('each Show earlier press lists 30 more Closed lines, and closing the fold goes back to the newest 3', () => {
-  const { ui } = openOn(THREE)
-  const lines = Array.from({ length: 40 }, (_, n) => ({ id: `c${n}` }))
-  const listed = (state: UiState) => closedShown(lines, new Set(), earlierPresses(state.closedAll, 'question')).length
-  const open = send(ui, THREE, { type: 'fold', fold: 'question', isOpen: true }, T0 + 10)
-  expect(listed(open.ui)).toBe(3)
-  expect(earlierLabel(40, 3)).toBe('Show 30 earlier')
-  const once = send(open.ui, THREE, { type: 'earlier', fold: 'question' }, T0 + 20)
-  expect(listed(once.ui)).toBe(33)
-  expect(earlierLabel(40, 33)).toBe('Show 7 earlier')
-  const twice = send(once.ui, THREE, { type: 'earlier', fold: 'question' }, T0 + 30)
-  expect(listed(twice.ui)).toBe(40)
-  expect(earlierLabel(40, 40)).toBe(null)
-  const shut = send(twice.ui, THREE, { type: 'fold', fold: 'question', isOpen: false }, T0 + 40)
-  const reopened = send(shut.ui, THREE, { type: 'fold', fold: 'question', isOpen: true }, T0 + 50)
-  expect(listed(reopened.ui)).toBe(3)
-})
-
 test('a collapse the person made shows at once, before the view lists it', () => {
   const { ui } = openOn(THREE)
   const run = send(ui, THREE, { type: 'collapse', id: 'i2', isCollapsed: true }, T0 + 10)
@@ -240,65 +224,4 @@ test('a cursor on a line that is not a row stays there as rows change, and a row
   expect(pressed.ui.selection.needsYou).toEqual({ id: 'i1', index: 0, guard: null })
   const left = read(pressed.ui, withItems(THREE, [question('i2'), question('i3')]), LATER)
   expect(left.ui.selection.needsYou.id).toBe('i2')
-})
-
-const queuedReply: LastAction = {
-  kind: 'handoff',
-  action: 'type',
-  text: 'Reply',
-  reply: 'go with B',
-  at: T0,
-  turnsStarted: 0,
-  delivery: { state: 'queued', message: 'go with B' },
-}
-const SENT = { error: null, note: null, isUnconfirmed: false }
-const openRow = (s: Session, ui: Parameters<typeof openRowOf>[0], now: number) =>
-  openRowOf(ui, viewOf(s, ui, now), 'needsYou')
-
-test('a selected row whose reply is queued draws collapsed, and each title press opens or folds it without saving', () => {
-  const s = withLastAction(THREE, 'i2', queuedReply)
-  const picked = send(openOn(s).ui, s, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, LATER)
-  expect(openRow(s, picked.ui, LATER)).toBe(null)
-  const opened = send(picked.ui, s, { type: 'title-press', id: 'i2', by: 'key' }, LATER)
-  expect(openRow(s, opened.ui, LATER)).toBe('i2')
-  const folded = send(opened.ui, s, { type: 'title-press', id: 'i2', by: 'key' }, LATER)
-  expect(openRow(s, folded.ui, LATER)).toBe(null)
-  expect(kinds([...opened.commands, ...folded.commands])).not.toContain('save-collapse')
-  const again = send(
-    opened.ui,
-    s,
-    { type: 'press', press: { action: 'type', id: 'i2', text: 'go with C' }, by: 'key' },
-    LATER,
-  )
-  expect(openRow(s, again.ui, LATER)).toBe('i2')
-  const taken = { type: 'press-settled', pressId: opened.ui.nextPressId, outcome: SENT } as const
-  expect(openRow(s, send(again.ui, s, taken, LATER).ui, LATER)).toBe(null)
-})
-
-test('a row whose reply is queued folds again once the cursor leaves it', () => {
-  const s = withLastAction(THREE, 'i2', queuedReply)
-  const picked = send(openOn(s).ui, s, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, LATER)
-  const opened = send(picked.ui, s, { type: 'collapse', id: 'i2', isCollapsed: false }, LATER)
-  const away = send(opened.ui, s, { type: 'select', tab: 'needsYou', id: 'i3', by: 'key' }, LATER)
-  const back = send(away.ui, s, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, LATER)
-  expect(openRow(s, opened.ui, LATER)).toBe('i2')
-  expect(openRow(s, back.ui, LATER)).toBe(null)
-})
-
-test('a reply keeps its row open while its press is out, folds it once the host takes it, and opens it again once the agent’s reply leaves it open', () => {
-  const picked = send(openOn(THREE).ui, THREE, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, LATER)
-  const replied = send(
-    picked.ui,
-    THREE,
-    { type: 'press', press: { action: 'type', id: 'i2', text: 'go' }, by: 'key' },
-    LATER,
-  )
-  expect(openRow(THREE, replied.ui, LATER)).toBe('i2')
-  const handedOff = withLastAction(THREE, 'i2', queuedReply)
-  const queued = send(replied.ui, handedOff, { type: 'press-settled', pressId: 1, outcome: SENT }, LATER)
-  expect(openRow(handedOff, queued.ui, LATER)).toBe(null)
-  const answered = { ...handedOff, presence: { ...handedOff.presence, turnsStarted: 1, turnsApplied: 1 } }
-  const back = send(queued.ui, answered, { type: 'select', tab: 'needsYou', id: 'i2', by: 'key' }, LATER)
-  expect(collapsedOf(back.ui, viewOf(answered, back.ui, LATER))).not.toContain('i2')
-  expect(openRow(answered, back.ui, LATER)).toBe('i2')
 })

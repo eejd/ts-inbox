@@ -1,5 +1,6 @@
 import { earlierLineText } from '../core/domain/earlier-answers'
 import { rowFeedbackText } from '../core/view/feedback'
+import { responseWords } from '../core/view/response'
 import type { Look, RowView } from '../core/view/rows'
 import { rowTitle, settledLabel, shortAgo } from '../core/view/rows'
 import type { GoalBlock, MilestoneRow } from '../core/view/status-goal-page'
@@ -7,8 +8,7 @@ import type { StatusPage, StatusRow } from '../core/view/status-page'
 import { WAS_PREFIX } from '../core/view/status-page'
 import type { FeatureId } from '../core/domain/client-features'
 import { parseInline } from '../core/view/inline'
-import { unfoldedRows } from '../core/view/status-folds'
-import { shownMilestones } from '../core/view/status-goal-page'
+import { shownMilestones, unfoldedRows } from '../core/view/status-folds'
 
 type Drawn = { look: Look; now: number }
 
@@ -50,11 +50,12 @@ const ROW_FIELDS: Rules<RowView> & { pressAge: FieldRule<RowView> } = {
   otherMachine: notText('It sets what the buttons do and what their results name, which steps and feedback show.'),
   state: text(r =>
     r.state.is === 'settled'
-      ? [settledLabel(r.state.label, r.state.delivery, r.state.reply)]
+      ? [responseWords(settledLabel(r.state)) ?? settledLabel(r.state)]
       : r.state.is === 'held'
         ? [r.state.label]
         : [],
   ),
+  openAgeAt: notText('It sets the width a settled row’s title takes, beside an age that does not show.'),
   feedback: text((r, d) => [rowFeedbackText(r, d.look)]),
   actions: BUTTON,
   optionDescriptions: text(r => r.optionDescriptions.filter(o => !o.isFolded).flatMap(o => [o.description, o.reason])),
@@ -80,6 +81,7 @@ const STATUS_ROW_FIELDS: { [K in StatusRow['kind']]: Rules<Kind<K>> } = {
     was: text(r => [r.was && `${WAS_PREFIX}${r.was}`]),
     hasChildren: STYLE,
     foldCount: BUTTON,
+    standsFor: KEY,
     ask: BUTTON,
   },
   child: {
@@ -103,7 +105,27 @@ const STATUS_ROW_FIELDS: { [K in StatusRow['kind']]: Rules<Kind<K>> } = {
     ask: BUTTON,
     branch: STYLE,
   },
-  more: { depth: STYLE, kind: KEY, id: KEY, text: text(r => [r.text]), branch: STYLE },
+  link: {
+    depth: STYLE,
+    kind: KEY,
+    id: KEY,
+    mark: STYLE,
+    tone: STYLE,
+    text: text(r => [r.text]),
+    state: text(r => [r.state?.text ?? null]),
+    to: BUTTON,
+    viewLabel: BUTTON,
+    branch: STYLE,
+  },
+  more: {
+    depth: STYLE,
+    kind: KEY,
+    id: KEY,
+    text: text(r => [r.text]),
+    branch: STYLE,
+    live: notText("Only a coordinator's page draws them, in its place."),
+    finishedCount: notText("A coordinator's page counts them in the text it gives this row."),
+  },
   fold: {
     depth: STYLE,
     kind: KEY,
@@ -111,19 +133,16 @@ const STATUS_ROW_FIELDS: { [K in StatusRow['kind']]: Rules<Kind<K>> } = {
     mark: STYLE,
     tone: STYLE,
     text: text(r => [r.text]),
-    subjectIds: KEY,
+    workIds: KEY,
   },
-  'done-fold': { depth: STYLE, kind: KEY, id: KEY, text: text(r => [r.text]), rows: NESTED, subjectIds: KEY },
-  earlier: { depth: STYLE, kind: KEY, id: KEY, foldId: KEY, text: text(r => [r.text]) },
   part: {
     depth: STYLE,
     kind: KEY,
     id: KEY,
     text: text(r => [r.text]),
     description: text(r => [r.description]),
-    isTitle: STYLE,
   },
-  counts: { depth: STYLE, kind: KEY, id: KEY, counts: text(r => r.counts.map(c => c.text)), rows: NESTED },
+  'work-fold': { depth: STYLE, kind: KEY, id: KEY, text: text(r => [r.text]), rows: NESTED },
 }
 
 const MILESTONE_FIELDS: Rules<MilestoneRow> = {
@@ -136,7 +155,6 @@ const MILESTONE_FIELDS: Rules<MilestoneRow> = {
   startsLater: notText('It draws the shared "Later" label above the milestone.'),
   isBold: STYLE,
   isMuted: STYLE,
-  foldId: KEY,
   foldCount: BUTTON,
   text: text(m => [m.text]),
   was: text(m => [m.was && `${WAS_PREFIX}${m.was}`]),
@@ -151,7 +169,8 @@ const GOAL_FIELDS: Rules<GoalBlock> = {
   isMet: STYLE,
   was: text(g => [g.was && `${WAS_PREFIX}${g.was}`]),
   now: text(g => [g.now]),
-  milestonesFold: text(g => [g.milestonesFold?.text ?? null]),
+  milestonesLine: text(g => [g.milestonesLine]),
+  bar: notText('It draws as segments, and its label is what a screen reader says for them.'),
   milestones: NESTED,
 }
 
@@ -201,24 +220,13 @@ export function statusTexts(page: StatusPage, d: Drawn, isUnfolded: (id: string)
   return [
     ...textsOf('page', PAGE_FIELDS, page, d),
     ...(page.goal ? textsOf('goal', GOAL_FIELDS, page.goal, d) : []),
-    ...shownMilestones(page.goal, isUnfolded).flatMap(m => [
-      ...textsOf('milestone', MILESTONE_FIELDS, m, d),
-      ...(m.foldId === null || isUnfolded(m.foldId) ? rowsOf(m.rows) : []),
-    ]),
+    ...shownMilestones(page.goal).flatMap(m => [...textsOf('milestone', MILESTONE_FIELDS, m, d), ...rowsOf(m.rows)]),
     ...rowsOf(page.rows),
   ]
 }
 
 export function statusFoldIds(page: StatusPage): string[] {
-  const ofRows = (rows: StatusRow[]): string[] =>
-    rows.flatMap(r => (r.kind === 'done-fold' || r.kind === 'counts' ? [r.id, ...ofRows(r.rows)] : []))
-  const milestones = page.goal?.milestones ?? []
-
-  return [
-    ...(page.goal?.milestonesFold ? [page.goal.milestonesFold.id] : []),
-    ...milestones.flatMap(m => [...(m.foldId ? [m.foldId] : []), ...ofRows(m.rows)]),
-    ...ofRows(page.rows),
-  ]
+  return page.rows.flatMap(r => (r.kind === 'work-fold' ? [r.id] : []))
 }
 
 export function textFields(): FieldName[] {

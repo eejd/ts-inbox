@@ -2,13 +2,17 @@ import type { SessionKey, SessionRole, SessionSummary } from '../../core/domain/
 import type { ReadSession } from '../../core/remote/herdr-read'
 import { sessionSummaryOf } from '../../core/remote/summary'
 import type { SessionView } from '../../core/view/session-view'
+import type { ShownPress } from '../../core/view/shown-press'
 import { NO_HOLDS } from '../../core/view/timing'
-import type { CachedSession } from './herdr-provider'
-import type { HeldRead, Unreachable } from './reads'
+import type { CachedSession } from './cached-session'
+import type { Unreachable } from './reads'
 import { readView } from './screen'
 import { withReadShown } from './shown-press'
 
 export type Read = Extract<ReadSession, { is: 'read' }>
+
+/** What a session's summary takes from its terminals. */
+export type SummaryFacts = Pick<CachedSession, 'name' | 'role' | 'explicitParentKey' | 'nativeParentKey' | 'ended'>
 
 /** The summary of a session no read has reached, or whose last usable read held no session. */
 export function emptySummary(entry: {
@@ -22,7 +26,6 @@ export function emptySummary(entry: {
   nativeParentKey: SessionKey | null
   ended: boolean
   unreachable: Unreachable | null
-  now: number
 }): SessionSummary {
   return {
     format: 1,
@@ -38,7 +41,8 @@ export function emptySummary(entry: {
     explicitParentKey: entry.explicitParentKey,
     nativeParentKey: entry.nativeParentKey,
     state: entry.ended ? 'ended' : entry.unreachable ? 'unreachable' : 'idle',
-    writtenAt: entry.now,
+    // Never written: sessions with nothing read keep one order, by name, however their reads end.
+    writtenAt: 0,
     pid: null,
     goal: null,
     head: null,
@@ -50,27 +54,30 @@ export function emptySummary(entry: {
     findings: [],
     prs: [],
     delegates: [],
+    ...(entry.role === 'coordinator' ? { hasCoordinatorLabel: true as const } : {}),
     unreachableSince: entry.unreachable?.since ?? null,
     unreachableWhy: entry.unreachable?.why ?? null,
     capabilities: { canFocus: true, remoteActions: [] },
   }
 }
 
-/**
- * The summary the scope draws of `entry` from its last usable read `read`, whose view as its host published it is
- * `view`. The presses its queue draws applied, such as an answer or Done, apply to it as the session's own look applies
- * them, so its row changes at the press. Each row keeps the version its host has, which a press on it carries.
- */
-function readSummary(
-  entry: Omit<CachedSession, 'summary'>,
+const isSameFacts = (a: SummaryFacts, b: SummaryFacts): boolean =>
+  a.name === b.name &&
+  a.role === b.role &&
+  a.explicitParentKey === b.explicitParentKey &&
+  a.nativeParentKey === b.nativeParentKey &&
+  a.ended === b.ended
+
+/** The summary of `entry` from its last usable read `read`, drawn as `shownView`. */
+function summaryOf(
+  entry: CachedSession,
   read: Read,
   view: SessionView,
+  shown: Read,
+  shownView: SessionView,
   now: number,
 ): SessionSummary {
-  const shown = withReadShown(read, entry.queue.shown)
-  const shownView =
-    shown === read ? view : { ...readView(shown, now, NO_HOLDS, {}, entry.machine), drawnVersions: view.drawnVersions }
-  const unreachable = entry.held.unreachable
+  const { unreachable } = entry.held
   return sessionSummaryOf({
     sessionKey: entry.sessionKey,
     sessionId: entry.sessionId,
@@ -86,7 +93,7 @@ function readSummary(
     state: entry.ended ? 'ended' : unreachable ? 'unreachable' : undefined,
     writtenAt: read.envelope.writtenAt || now,
     session: shown.session,
-    view: shownView,
+    view: { ...shownView, drawnVersions: view.drawnVersions },
     openDialog: read.openDialog,
     canFocus: true,
     remoteActions: read.envelope.remoteActions ?? [],
@@ -95,24 +102,43 @@ function readSummary(
   })
 }
 
-/**
- * The summary the scope draws of `entry` from what it holds: its last usable read, or none yet. A file in a newer format,
- * a damaged one or a torn one keeps the last usable read, so its asks stay on screen while `unreadableWhy` marks it.
- */
-export function heldSummary(entry: Omit<CachedSession, 'summary'>, now: number): SessionSummary {
-  const read = entry.readable
-  if (read !== null && entry.view !== null) return readSummary(entry, read, entry.view, now)
-  return emptySummary({ ...entry, unreachable: entry.held.unreachable, now })
+/** The summary of `entry` with no press drawn applied, made once for all the panes that give the session the same facts. */
+function sharedSummary(entry: CachedSession, read: Read, view: SessionView, now: number): SessionSummary {
+  const { stored } = entry
+  const { unreachable } = stored.held
+  const last = stored.summary
+  if (last?.view === view && last.unreachable === unreachable && isSameFacts(last.facts, entry)) return last.summary
+  const summary = summaryOf(entry, read, view, read, view, now)
+  const { name, role, explicitParentKey, nativeParentKey, ended } = entry
+  stored.summary = { view, unreachable, facts: { name, role, explicitParentKey, nativeParentKey, ended }, summary }
+  return summary
 }
 
 /**
- * Why the session's latest file could not be used, or null when it could, or holds no inbox yet. `readSessionFile` gives
- * a torn read only after reading the file again, so the file stays torn.
+ * Sets the summary the scope draws of `entry`: from its last usable read, or none yet. A file in a newer format, a
+ * damaged one or a torn one keeps the last usable read, so its asks stay on screen while `unreadableOf` marks it. The
+ * presses this pane's queue draws applied, such as an answer or Done, apply to it as the session's own look applies
+ * them, so its row changes at the press. Each row keeps the version its host has, which a press on it carries.
  */
-export function unreadableWhy(read: HeldRead | null): string | null {
-  if (read?.is === 'unsupported') return read.why
-  if (read?.is === 'newer') return `Its inbox file is in format ${read.format}.`
-  if (read?.is === 'refused') return `Its inbox file has ${read.reason}.`
-  if (read?.is === 'torn') return 'Its inbox file is not valid JSON.'
-  return null
+export function summarize(entry: CachedSession, now: number): void {
+  const { readable: read, view, queue } = entry
+  entry.pressed = null
+  if (read === null || view === null) entry.summary = emptySummary({ ...entry, unreachable: entry.held.unreachable })
+  else if (queue.shown.length === 0) entry.summary = sharedSummary(entry, read, view, now)
+  else {
+    const presses = queue.shown
+    const shown = withReadShown(read, presses)
+    const shownView = readView(shown, now, NO_HOLDS, {}, entry.machine)
+    entry.pressed = { read, presses, view: shownView }
+    entry.summary = summaryOf(entry, read, view, shown, shownView, now)
+  }
+  entry.summarized = entry.stored.revision
+  entry.summarizedPresses = queue.shown
+}
+
+/** The view `summarize` built or took of read `read` with `presses` drawn applied, or null when it has none. */
+export function builtView(entry: CachedSession, read: Read, presses: readonly ShownPress[]): SessionView | null {
+  if (presses.length === 0) return entry.readable === read ? entry.view : null
+  const { pressed } = entry
+  return pressed?.read === read && pressed.presses === presses ? pressed.view : null
 }

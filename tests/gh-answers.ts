@@ -114,6 +114,14 @@ export const LIMIT_ANSWER = {
   stderr: 'gh: API rate limit already exceeded for user ID 1.',
 }
 
+export type GhAnswer = {
+  match: (argv: readonly string[]) => boolean
+  stdout: string
+  hold?: () => Promise<void>
+  fails?: string
+  exitCode?: number
+}
+
 /** `gh api rate_limit`'s answer with the GraphQL limit resetting at `resetAt`, in ms. */
 export function rateLimitAnswer(resetAt: number): string {
   return JSON.stringify({

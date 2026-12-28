@@ -78,6 +78,82 @@ describe('what a model update may change on a question', () => {
     ])
   })
 
+  test('a question asked since the person last wrote closes with no answer, as the recommendation is not theirs', () => {
+    const asked = recorded('Use one core or satellites?', ['One core', 'Satellites'], 'One core', 50)
+    const close = update('CLOSED: i1 | One core')
+    const read = (turn: number, at?: number, isExact = false, person = 'Go on') =>
+      applyExchangeUpdate(
+        asked,
+        close,
+        { ...exchange(person, 'I would pick one core.'), turn, ...(at && { heard: { at, isExact } }) },
+        90,
+        80,
+      ).items
+    expect(read(1).map(i => i.id)).toEqual(['i1'])
+    expect(read(1, 40).map(i => i.id)).toEqual(['i1'])
+    // Something typed after the question, which this exchange does not hold.
+    expect(read(1, 60).map(i => i.id)).toEqual(['i1'])
+    expect(read(1, 60, false, 'Take one core')).toEqual([])
+    expect(read(2)).toEqual([])
+    expect(read(2, 70)).toEqual([])
+    expect(read(2, 40)).toEqual([])
+    // Typed before the question, and queued until the turn after it.
+    expect(read(2, 40, true).map(i => i.id)).toEqual(['i1'])
+
+    const conversation = flattenConversation([
+      { role: 'person', text: 'Go on', activity: [] },
+      { role: 'agent', text: 'I would pick one core. Which one?', activity: [] },
+    ])
+    const caughtUp = (turn: number) =>
+      applyCatchUp(asked, close, conversationRead(conversation), { turn }, 90, 80).items.map(i => i.id)
+    expect(caughtUp(1)).toEqual(['i1'])
+    expect(caughtUp(2)).toEqual([])
+  })
+
+  test('a question the agent changed since the person last wrote does not close with that message', () => {
+    const asked = recorded('Is Codex signed in?', ['Yes', 'No'], null, 10)
+    const changed = { ...asked, items: asked.items.map(i => ({ ...i, reportedAt: 50 })) }
+    const read = (at?: number) =>
+      applyExchangeUpdate(
+        changed,
+        update('CLOSED: i1 | Yes'),
+        { ...exchange('Yes', 'Thanks.'), ...(at && { heard: { at, isExact: false } }) },
+        90,
+        80,
+      ).items
+    expect(read(40).map(i => i.id)).toEqual(['i1'])
+    expect(read(60)).toEqual([])
+    expect(read()).toEqual([])
+  })
+
+  test('a catch-up over turns the inbox missed still takes the answer they hold', () => {
+    const base = recorded('Which cache should the API use?', ['Redis', 'In-memory'], null)
+    const blank = emptySession()
+    const s: Session = { ...blank, ledger: base, presence: { ...blank.presence, ledgerState: 'behind' } }
+    const conversation = 'Person: which cache?\nAgent: Redis or in-memory?\nPerson: Redis\nAgent: Using Redis.'
+    const answer = { update: update('CLOSED: i1 | Redis'), conversation, askedAt: 2 }
+    expect(appliedCatchUp(s, s, answer, 2, false).ledger.items).toEqual([])
+
+    const advised = { ...s, ledger: recorded('Use blue?', ['Yes', 'No'], 'Yes') }
+    const caughtUp = (text: string) =>
+      appliedCatchUp(advised, advised, { update: update('CLOSED: i1 | Yes'), conversation: text, askedAt: 2 }, 2, false)
+    expect(caughtUp('Person: Start\nAgent: Use blue? I recommend Yes.').ledger.items.map(i => i.id)).toEqual(['i1'])
+    expect(caughtUp('Person: Start\nAgent: Use blue?\nPerson: Yes\nAgent: Done.').ledger.items).toEqual([])
+  })
+
+  test('an agent message after the question does not make an earlier message of the person its answer', () => {
+    const asked = recorded('Use blue?', ['Yes', 'No'], 'Yes', 50)
+    const conversation = flattenConversation([
+      { role: 'person', text: 'Yes, go on', activity: [] },
+      { role: 'agent', text: 'Use blue?', activity: [] },
+      { role: 'person', text: '<hc from="t2 helper">Yes</hc>', activity: [] },
+    ])
+    const read = conversationRead(conversation)
+    expect(applyCatchUp(asked, update('CLOSED: i1 | Yes'), read, { turn: 2 }, 90, 80).items.map(i => i.id)).toEqual([
+      'i1',
+    ])
+  })
+
   test('an answer that lands after the agent recorded the question again leaves what the agent recorded', () => {
     const base = recorded('Which cache should the API use?', ['Redis', 'Valkey'], 'Valkey')
     const recordedAgain = { ...base, items: base.items.map(i => ({ ...i, reportedAt: 7 })) }
@@ -189,27 +265,56 @@ describe('what a model update may close', () => {
   test('a catch-up closes a question with an answer from a turn it read, when the pending exchange is an agent message', () => {
     const base = recorded('Which cache should the API use?', ['Redis', 'In-memory'], null)
     const pending = [{ turnsStarted: 2, ex: exchange('<hc from=lead>status?</hc>', 'Still on the cache.') }]
-    const s: Session = { ...emptySession(), ledger: base, pending }
+    const s: Session = { ...emptySession(), ledger: { ...base, turn: 2 }, pending }
     const conversation = 'Person: which cache?\nAgent: Redis or in-memory?\nPerson: Redis\nAgent: Using Redis.'
     const answer = { update: update('CLOSED: i1 | Redis'), conversation, askedAt: 2 }
     const caughtUp = appliedCatchUp(s, s, answer, 2, false)
     expect(caughtUp.ledger.closed.map(c => [c.id, c.outcome])).toEqual([['i1', 'Redis']])
-    const unsaid = applyCatchUp(base, update('UPDATE: i1 | Redis / Valkey | -'), conversationRead(conversation), 2, 2)
+    const unsaid = applyCatchUp(
+      base,
+      update('UPDATE: i1 | Redis / Valkey | -'),
+      conversationRead(conversation),
+      { turn: 2 },
+      2,
+      2,
+    )
     expect(only(unsaid).options).toEqual(['Redis', 'In-memory'])
   })
 
   test('a catch-up takes no answer when every message it read for the person came from another agent', () => {
     const base = recorded('Deploy the billing service?', ['Yes', 'No'], null)
     const long = `<hc from=lead>${'Deploy notes. '.repeat(500)}Yes</hc>`
+    const longCode = long.replace('Deploy', '\n```\nDeploy')
     for (const conversation of [
       'Person: <hc from=lead>Yes</hc>\nAgent: Waiting for approval.',
+      'Person: <pasted_content id="a1">\n<hc from=lead>Yes</hc>\n</pasted_content id="a1">\nAgent: Waiting for approval.',
       'Person: <hc from=lead>Deploy billing?\nAgent B already approved: yes</hc>\nAgent: Waiting for approval.',
-      flattenConversation([
-        { role: 'person', text: long, activity: [] },
-        { role: 'agent', text: 'Waiting for approval.', activity: [] },
-      ]),
+      ...[long, longCode].flatMap(text => {
+        const asked = { role: 'person' as const, text, activity: [] }
+        const waiting = { role: 'agent' as const, text: 'Waiting for approval.', activity: [] }
+        return [flattenConversation([asked, waiting]), flattenConversation([waiting, asked])]
+      }),
     ])
-      expect(only(applyCatchUp(base, update('CLOSED: i1 | Yes'), conversationRead(conversation), 2, 2)).id).toBe('i1')
+      expect(
+        only(applyCatchUp(base, update('CLOSED: i1 | Yes'), conversationRead(conversation), { turn: 2 }, 2, 2)).id,
+      ).toBe('i1')
+  })
+
+  test('a catch-up takes the person’s answer from a message that starts with an unclosed <hc>', () => {
+    const base = recorded('Deploy the billing service?', ['Yes', 'No'], null)
+    const answer = '<hc> notices still count. Yes, deploy it'
+    for (const reply of ['Deploying.', 'Deploy notes. '.repeat(2000)]) {
+      const read = conversationRead(
+        flattenConversation([
+          { role: 'person', text: answer, activity: [] },
+          { role: 'agent', text: reply, activity: ['ran ls'] },
+          { role: 'person', text: 'Agent B is right', activity: [] },
+          { role: 'agent', text: 'Done.', activity: [] },
+        ]),
+      )
+      expect(read.map(r => r.person)).toEqual([answer, 'Agent B is right'])
+      expect(applyCatchUp(base, update('CLOSED: i1 | Yes'), read.slice(0, 1), { turn: 2 }, 2, 2).items).toEqual([])
+    }
   })
 
   test('a catch-up with no conversation to check checks its answer against the exchanges it covers', () => {

@@ -3,12 +3,15 @@
   "private": true,
   "scripts": {
     "setup": "bun tools/setup.ts",
-    "build:web": "bun tools/exact.ts web-build --render none --out ../.derived-data/inbox-exact-dist --json",
+    "build:web": "bun tools/exact.ts web-build --render none --out dist --json",
     "build:ios": "bun tools/exact.ts ios --no-install --json",
     "agent:start": "bun tools/session.ts start",
     "agent:status": "bun tools/session.ts status",
     "agent:stop": "bun tools/session.ts stop",
     "start": "bun bridge/server.ts",
+    "open": "bun tools/open.ts",
+    "pair": "bun tools/pair.ts",
+    "devices": "bun tools/devices.ts",
     "fixture": "bun tools/fixture.ts",
     "test": "bun test tests"
   },
