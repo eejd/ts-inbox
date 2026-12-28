@@ -179,10 +179,14 @@ test('a turn a schedule started tells the update that the person wrote nothing, 
     await handleHook(input('UserPromptSubmit', { prompt: 'Check the build', turn_id: 't1', transcript_path }), deps)
     if (steered) await handleHook(input('UserPromptSubmit', { prompt: steered, turn_id: 't1', transcript_path }), deps)
     await handleHook(input('Stop', { last_assistant_message: 'Done.', turn_id: 't1', transcript_path }), deps)
-    return (await readState(dir, 's1')).pending[0]?.ex.heard
+    const { ex } = (await readState(dir, 's1')).pending[0]!
+    said = [ex.person, ex.activity]
+    return ex.heard
   }
+  let said: unknown
   assert.deepEqual(await heard('automation_heartbeat_scheduled'), { at: 0, isExact: true })
   assert.equal((await heard('automation_heartbeat_scheduled', 'Blue'))?.isExact, false)
+  assert.deepEqual(said, ['Blue', ['got a scheduled prompt: Check the build']])
   for (const trigger of ['composer', 'queue']) assert.equal((await heard(trigger))?.isExact, false)
 })
 

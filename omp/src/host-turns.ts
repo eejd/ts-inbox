@@ -146,7 +146,7 @@ export function turnHandlers(
     return notes
   }
 
-  /** Takes the reply the agent finished in this run since the turn's prompt, if any. */
+  /** Takes what the agent finished in this run since the turn's prompt, if any. */
   function takeFinishedReply(id: string) {
     if (agentTexts?.id !== id || !agentTexts.isFinished) return null
     const finished = agentTexts
@@ -380,6 +380,7 @@ export function turnHandlers(
     const updateHost = updateHostFor(ctx)
     const hostTasks = ompTodoFromBranch(ctx.sessionManager.getBranch())
     const cwd = ctx.cwd
+    const endedAt = deps.now()
     const clearsAtEnd = clears.get(id) ?? 0
     const last = lastAssistant(event.messages)
     const editor = last?.stopReason === 'aborted' ? (ctx as OmpContext & EditorContext) : null
@@ -398,7 +399,6 @@ export function turnHandlers(
         .then(saved => delegatesInHerdr(saved?.ledger.overview ?? null, run, deps.herdrTarget)),
       gitPlaceIn(run, cwd),
     ])
-    const endedAt = deps.now()
     let addsPr = false
     let isCleared = false
     const written = await change(id, s => {

@@ -111,7 +111,8 @@ function sinceAsked<E extends Pick<Exchange, 'reply'>>(
   exchanges: readonly E[],
   { ask, reportedAt }: Pick<Item, 'ask' | 'reportedAt'>,
 ): readonly E[] {
-  const plain = (text: string) => ` ${words(text).join(' ')} `
+  // With its question mark, so "I will use blue." does not ask "Use blue?".
+  const plain = (text: string) => ` ${(text.toLowerCase().match(/[\p{L}\p{N}]+|\?/gu) ?? []).join(' ')} `
   const isAsked = ({ reply }: E) => plain(reply.replace(COMMAND_RUN, '')).includes(plain(ask))
   const at = reportedAt === undefined ? exchanges.findIndex(isAsked) : exchanges.findLastIndex(isAsked)
 

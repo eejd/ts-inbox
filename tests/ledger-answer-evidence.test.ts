@@ -76,6 +76,7 @@ describe('what shows that the person answered a question', () => {
     const answered = 'Person: Go on\nAgent: Use blue?\nPerson: Yes\n'
     expect(open(s, `${answered}Agent: You said yes to "Use blue?"`)).toBe(0)
     expect(open(changed, `${answered}Agent: That was wrong. Use blue?`)).toBe(1)
+    expect(open(changed, `${answered}Agent: Okay, I will use blue.`)).toBe(0)
     expect(open(changed, `${answered}Agent: That was wrong. Use blue?\nPerson: Yes`)).toBe(0)
     expect(open(s, 'Person: Yes\nAgent: Paint it?\nPerson: Yes\nAgent ran: grep "Use blue?" README.md')).toBe(0)
   })

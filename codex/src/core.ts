@@ -1,3 +1,4 @@
+import { addActivity } from '../../core/domain/catch-up-text'
 import { isTabOpen as isMcpTabOpen, lookOnView as mcpLookOnView } from '../../core/runtime/mcp-tab'
 import type { HeardState, McpTabView } from '../../core/view/mcp-tab'
 import { KEPT_PERSON_TURNS, withPersonTurn } from '../../core/domain/ledger-expiry'
@@ -53,39 +54,57 @@ export function notePrompt(
 /** The `turn_trigger` values of a turn the person started: in the composer, by editing a message, or from a phone. */
 const PERSON_TRIGGERS = new Set(['composer', 'edit_user_message', 'remote_ios'])
 
+/** The activity line for a prompt a schedule sent. */
+export const scheduledLine = (text: string): string =>
+  `got a scheduled prompt: ${text.replace(/\s+/g, ' ').slice(0, 500)}`
+
 /** Whether a turn's `turn_trigger` says a schedule started it. */
 export const isScheduledTrigger = (trigger: string | null | undefined): boolean =>
   trigger?.startsWith('automation_') === true
 
 /** `s` with its current ledger turn noted as a prompt of the turn `turnId` that no press and no other agent sent. */
-export function withUntaggedPrompt(s: SessionState, turnId: string): SessionState {
-  const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn }].slice(-KEPT_PERSON_TURNS)
+export function withUntaggedPrompt(s: SessionState, turnId: string, text: string): SessionState {
+  const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn, text }].slice(-KEPT_PERSON_TURNS)
 
   return { ...s, untaggedPrompts }
+}
+
+/** `turn` with the prompts `texts` as activity and the rest as the person's words, or marked when nothing else is left. */
+function withoutScheduled(turn: SessionState['turn'], texts: string[]): SessionState['turn'] {
+  const found = texts.filter(text => turn.person?.includes(text))
+  if (turn.person === null || found.length === 0) return turn
+  const person = found.reduce((rest, text) => rest.replace(text, () => ''), turn.person).trim()
+  if (person === '') return { ...turn, isScheduled: true }
+
+  return {
+    ...turn,
+    person,
+    activity: found.reduce((all, text) => addActivity(all, scheduledLine(text)), turn.activity),
+  }
 }
 
 /**
  * The session at a Stop, with each prompt `withUntaggedPrompt` noted since the last one counted as the person's when its
  * own turn's trigger in `triggers` says the person started that turn. A scheduled wake and a queued message name other
- * triggers. A prompt whose turn `triggers` lacks stays noted for the next Stop. A turn only a
- * schedule prompted is marked, so its prompt is not read as the person's answer.
+ * triggers. A prompt whose turn `triggers` lacks stays noted for the next Stop. A prompt a schedule
+ * sent is taken out of what the person said, or the turn is marked when it holds nothing else.
  */
 export function withTypedPrompts(s: SessionState, triggers: ReadonlyMap<string, string | null>): SessionState {
   const untaggedPrompts = s.untaggedPrompts.filter(({ turnId }) => !triggers.has(turnId))
   const typed = s.untaggedPrompts.filter(({ turnId }) => PERSON_TRIGGERS.has(triggers.get(turnId) ?? ''))
 
-  const ids = s.untaggedPrompts.map(p => p.turnId).filter(id => triggers.has(id))
-  // A second prompt of one turn was steered into it, which only the person does.
-  const isScheduled =
-    s.turn.press === null &&
-    ids.length > 0 &&
-    new Set(ids).size === ids.length &&
-    ids.every(id => isScheduledTrigger(triggers.get(id)))
+  // A later prompt of a scheduled turn was steered into it, so it is the person's.
+  const scheduled = s.untaggedPrompts.filter(
+    ({ turnId }, at, all) => isScheduledTrigger(triggers.get(turnId)) && all.findIndex(p => p.turnId === turnId) === at,
+  )
 
   return {
     ...s,
     untaggedPrompts,
-    turn: isScheduled ? { ...s.turn, isScheduled } : s.turn,
+    turn: withoutScheduled(
+      s.turn,
+      scheduled.flatMap(p => p.text ?? []),
+    ),
     ledger: typed.reduce((ledger, { ledgerTurn }) => withPersonTurn(ledger, ledgerTurn), s.ledger),
   }
 }

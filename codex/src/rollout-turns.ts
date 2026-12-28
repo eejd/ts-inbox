@@ -7,7 +7,7 @@ import { callCommand, callLines, commandText, outputText, shellLines } from './r
 import { contentText, isText, jsonRecord, record, textOf } from './rollout-rows'
 import type { RolloutRow, TranscriptLine } from './rollout-rows'
 import { isUnranOutput, UNRAN_MARKERS, unranCalls } from './rollout-unran'
-import { isScheduledTrigger } from './core'
+import { isScheduledTrigger, scheduledLine } from './core'
 import { dialogLines } from './dialogs'
 import { DIALOG_TOOL, dialogAnswersOf } from './dialog-reply'
 
@@ -261,7 +261,7 @@ function turnsOf(
   let isScheduledNext = isScheduled
   const person = (text: string) => {
     if (!text || text.startsWith('<')) return
-    if (isScheduledNext) agentTurn().activity.push(`got a scheduled prompt: ${text.replace(/\s+/g, ' ').slice(0, 500)}`)
+    if (isScheduledNext) agentTurn().activity.push(scheduledLine(text))
     else turns.push({ role: 'person', text, activity: [] })
     isScheduledNext = false
   }
