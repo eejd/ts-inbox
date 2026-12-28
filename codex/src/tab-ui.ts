@@ -6,6 +6,7 @@ import type { RowPress } from '../../core/domain/presses'
 import type { Feedback } from '../../core/view/feedback'
 import { PRESS_TIMEOUT_MS } from '../../core/view/session-view'
 import type { ShownTab } from '../../core/view/tabs'
+import { asksStop } from '../../core/view/banners'
 import { reduceUi, rowErrorOf } from '../../core/view/ui-controller'
 import { holdsOf } from '../../core/view/ui-controller-reply'
 import { readWakeAt } from '../../core/view/ui-controller-clock'
@@ -16,6 +17,7 @@ import {
   openRowOf,
   selectedOf,
 } from '../../core/view/ui-controller-selection'
+import { freshUi } from '../../core/view/ui-controller-types'
 import type {
   HostFacts,
   InputKind,
@@ -29,19 +31,23 @@ import { doesPressApply } from './core'
 import type { TabView as View } from './core'
 import type { PressReply } from './server'
 import { POLL_MS } from './settle'
-import { closingFolds, copies, drawnRows, entering, instanceAbort, localOuts, tabState } from './tab-state'
+import { closingFolds, copies, drawnRows, formHolds, entering, instanceAbort, localOuts, tabState } from './tab-state'
 import { callTool, cancelTimer, later, READ_TIMEOUT_MS } from './tab-host'
-import { revealSelected } from './tab-wake'
+import { revealRow } from './tab-wake'
 import { PAGE, swapPage } from './tab-swap'
 import { takeShownRows } from './tab-shown'
+import { noteReadDrawn, noteSight } from './tab-sight'
 import { startOver } from './tab-places'
+import { leaveTyped, saveTyped, takeTyped, typedChanged } from './tab-typed'
 import { withShownPresses } from './tab-shown-press'
+import { serverNoteOf } from './tab-server-note'
+import { clearDelivered, drainPendingMessages } from './tab-delivery'
 import { isShownAtPress } from '../../core/view/shown-press'
 import { withUnshownReplies } from '../../core/view/unshown-press'
 
 const hostFacts = (v: View): HostFacts => ({
   isFetchingPrs: v.isFetchingPrs,
-  hasAsksBlocker: v.heard !== 'heard',
+  hasAsksBlocker: v.heard !== 'heard' || asksStop(v.source?.session.stop ?? null) !== null,
   lastTypedMessageAt: null,
 })
 
@@ -85,8 +91,9 @@ export const selectedId = (t: Tab): string | null => {
 /** Scrolls to the row the controller revealed, once it draws open. tab.tsx calls it after each draw. */
 export function afterDraw() {
   if (pendingReveal === null || isLeaving(pendingReveal.closedId)) return
+  const { id } = pendingReveal
   pendingReveal = null
-  revealSelected()
+  revealRow(id)
 }
 
 /** A refused press's text on row `id`, while it shows. */
@@ -149,6 +156,7 @@ function step(events: UiEvent[], v: View, now: number) {
   }
   tabState.ui = ui
   tabState.view = drawnView(v, ui)
+  typedChanged()
   schedule(wakeAt, v)
   for (const c of commands) run(c)
 }
@@ -156,7 +164,7 @@ function step(events: UiEvent[], v: View, now: number) {
 /**
  * Runs `events` through the shared controller on the server's view with the presses the tab draws applied, runs their
  * commands, and draws unless told not to. A press drawn applied changes that view, and the controller reads it then, as
- * it reads a view the server sends, so a row it lists again, as Reopen's, grows in.
+ * it reads a view the server sends, so a row it lists again, as Undo's, grows in.
  */
 export function dispatch(events: UiEvent[], { isDrawn = true } = {}) {
   const server = tabState.serverView
@@ -196,22 +204,27 @@ const shownAnswers = new Map<string, Promise<unknown>>()
 async function runPress(c: Extract<UiCommand, { kind: 'press' }>) {
   const generation = tabState.viewGeneration
   const v = tabState.serverView
+  const thread = v?.thread ?? null
+  const demo = tabState.isDemo
+  const isCurrent = () => !tabState.isDisposed && generation === tabState.viewGeneration && demo === tabState.isDemo
   const rowId = pressRowId(c.press)
   const pressedAt = tabState.ui.pressesOut[c.pressId]?.at ?? Date.now()
   const shown =
     v?.source !== undefined && isShownAtPress(c.press, pressing.kind) ? { press: c.press, at: pressedAt } : null
-  localOuts.set(c.pressId, { rowId, ...pressing, shown })
+  const out = { rowId, ...pressing, shown }
+  localOuts.set(c.pressId, out)
   copies.delete(rowId)
   tabState.activePresses++
   const ahead = shownAnswers.get(rowId)
   const answer = (async () => {
     await ahead
+    if (!isCurrent()) return null
     return callTool<PressReply>(
       'inbox_press',
       {
         press: c.press,
         thread: v?.thread,
-        demo: tabState.isDemo,
+        demo,
         ...c.holds,
         when: c.when,
         ...(shown ? { pressedAt } : {}),
@@ -225,6 +238,8 @@ async function runPress(c: Extract<UiCommand, { kind: 'press' }>) {
   let next: View | null = null
   try {
     const r = await answer
+    if (!r || !isCurrent()) return
+    if (thread !== null && r.view && r.view.thread !== thread) return
     if (r.copy) copies.set(rowId, r.copy)
     outcome = {
       error: r.error,
@@ -234,7 +249,10 @@ async function runPress(c: Extract<UiCommand, { kind: 'press' }>) {
     }
     next = r.view ?? null
   } catch {
+    if (!isCurrent()) return
     const current = shown ? await viewAfterSilence() : null
+    if (tabState.isDisposed || generation !== tabState.viewGeneration) return
+    if (thread !== null && current && current.thread !== thread) return
     const isTaken = shown !== null && current !== null && !doesPressApply(current, shown)
     outcome = {
       error: isTaken ? null : 'Not confirmed: the inbox did not answer.',
@@ -244,7 +262,7 @@ async function runPress(c: Extract<UiCommand, { kind: 'press' }>) {
     }
     next = current
   } finally {
-    localOuts.delete(c.pressId)
+    if (localOuts.get(c.pressId) === out) localOuts.delete(c.pressId)
     if (shownAnswers.get(rowId) === settles) shownAnswers.delete(rowId)
     tabState.activePresses--
   }
@@ -253,6 +271,12 @@ async function runPress(c: Extract<UiCommand, { kind: 'press' }>) {
   // A new request number, so this view replaces any view a poll read while the press was out.
   if (next) applyView(next, ++tabState.requested, [settled])
   else dispatch([settled])
+}
+
+function onDeliveryReply(reply: PressReply, expectedGeneration: number, expectedThread: string | null) {
+  if (tabState.isDisposed || expectedGeneration !== tabState.viewGeneration) return
+  if (expectedThread !== null && reply.view.thread !== expectedThread) return
+  applyView(reply.view, ++tabState.requested)
 }
 
 /**
@@ -266,18 +290,44 @@ const viewAfterSilence = (): Promise<View | null> =>
     READ_TIMEOUT_MS,
   ).catch(() => null)
 
+/** The newest collapse of each row that waits to be sent. */
+const foldSaves = new Map<string, boolean>()
+let isSavingFolds = false
+
 /** Saves a collapse. The controller draws it collapsed until a view shows it, whatever order the answers come in. */
 function saveCollapse(id: string, isCollapsed: boolean) {
+  foldSaves.set(id, isCollapsed)
+  if (!isSavingFolds) void sendFoldSaves()
+}
+
+/** Sends one save at a time, since the server may apply two that are out together in either order. */
+async function sendFoldSaves() {
+  isSavingFolds = true
+  for (const [id, isCollapsed] of foldSaves) {
+    foldSaves.delete(id)
+    await sendFoldSave(id, isCollapsed)
+  }
+  isSavingFolds = false
+}
+
+function sendFoldSave(id: string, isCollapsed: boolean) {
   const generation = tabState.viewGeneration
+  const thread = tabState.serverView?.thread ?? null
   const seq = ++tabState.requested
-  callTool<PressReply>('inbox_press', {
-    press: { action: 'collapse', id, isCollapsed },
-    thread: tabState.serverView?.thread,
-    demo: tabState.isDemo,
-    ...holdsOf(tabState.ui, Date.now()),
-  })
+  return callTool<PressReply>(
+    'inbox_press',
+    {
+      press: { action: 'collapse', id, isCollapsed },
+      thread: tabState.serverView?.thread,
+      demo: tabState.isDemo,
+      ...holdsOf(tabState.ui, Date.now()),
+    },
+    PRESS_TIMEOUT_MS,
+  )
     .then(r => {
-      if (!tabState.isDisposed && generation === tabState.viewGeneration && r.view) applyView(r.view, seq)
+      if (tabState.isDisposed || generation !== tabState.viewGeneration || !r.view) return
+      if (thread !== null && r.view.thread !== thread) return
+      applyView(r.view, seq)
     })
     .catch(() => undefined)
 }
@@ -304,24 +354,57 @@ function markEntering(before: UiState['rowsSeen'], after: UiState['rowsSeen']) {
   }
 }
 
+function resetForConversation() {
+  const prev = tabState.ui
+  const isVisible = document.visibilityState === 'visible'
+  tabState.ui = {
+    ...freshUi(prev.config, 'needsYou'),
+    host: prev.host,
+    isVisible,
+    shownSince: isVisible ? Date.now() : null,
+    nextPressId: prev.nextPressId,
+  }
+  clearView()
+  tabState.thread = null
+  openFresh()
+}
+
 /** Takes a view the server sent: the controller reads it, with the answers to presses it carries, and the tab draws it. */
 function applyView(next: View, seq: number, answers: UiEvent[] = []) {
-  if (tabState.isDisposed || seq < tabState.shown) return
+  if (tabState.isDisposed) return
+  if (seq < tabState.shown) {
+    if (next.pendingMessages?.length && next.thread === tabState.thread)
+      drainPendingMessages(next.pendingMessages, onDeliveryReply, next.thread)
+    return
+  }
+  let appliedAnswers = answers
+  const generation = tabState.isDemo ? tabState.draftGeneration : (next.source?.session.draftGeneration ?? 0)
+  const isOther = next.thread !== tabState.thread || generation !== tabState.draftGeneration
+  if (tabState.thread !== null && isOther) {
+    leaveTyped()
+    resetForConversation()
+    appliedAnswers = []
+  }
+  tabState.thread = next.thread
+  tabState.draftGeneration = generation
   tabState.shown = seq
   tabState.readError = null
   tabState.pollFailures = 0
   tabState.readAt = Date.now()
   tabState.serverView = next
+  takeTyped(next, isFreshOpen)
   const isVisible = document.visibilityState === 'visible'
   const events: UiEvent[] = [
     ...(isFreshOpen ? [{ type: 'opened', isFirst: true } as const] : []),
     ...(isVisible === tabState.ui.isVisible ? [] : [{ type: 'visible', isVisible } as const]),
     { type: 'read', host: hostFacts(next) },
-    ...answers,
+    ...appliedAnswers,
   ]
   isFreshOpen = false
   const before = tabState.ui.rowsSeen
-  const answered = answers.flatMap(a => (a.type === 'press-settled' ? [tabState.ui.pressesOut[a.pressId]?.rowId] : []))
+  const answered = appliedAnswers.flatMap(a =>
+    a.type === 'press-settled' ? [tabState.ui.pressesOut[a.pressId]?.rowId] : [],
+  )
   dispatch(events, { isDrawn: false })
   markEntering(before, tabState.ui.rowsSeen)
   tabState.isReadDraw = true
@@ -332,6 +415,15 @@ function applyView(next: View, seq: number, answers: UiEvent[] = []) {
     tabState.isReadDraw = false
     tabState.answeredRows = new Set()
   }
+  noteReadDrawn(seq)
+  drainPendingMessages(next.pendingMessages, onDeliveryReply, next.thread)
+}
+
+/** What a read holds. A page's first read opens the inbox, so it asks for the rows a look that shows its tab keeps. */
+function readHolds() {
+  const holds = holdsOf(tabState.ui, Date.now())
+
+  return isFreshOpen ? { ...holds, shownSince: Date.now() } : holds
 }
 
 export async function read() {
@@ -340,27 +432,20 @@ export async function read() {
   try {
     const next = await callTool<View>(
       'inbox_view',
-      { demo: tabState.isDemo, tab: tabState.ui.tab, ...holdsOf(tabState.ui, Date.now()), shownRows: takeShownRows() },
+      { demo: tabState.isDemo, tab: tabState.ui.tab, ...readHolds(), shownRows: takeShownRows() },
       READ_TIMEOUT_MS,
     )
-    if (generation !== tabState.viewGeneration || seq < tabState.shown) return
+    if (tabState.isDisposed || generation !== tabState.viewGeneration) return
+    if (seq < tabState.shown) {
+      if (next.pendingMessages?.length && next.thread === tabState.thread)
+        drainPendingMessages(next.pendingMessages, onDeliveryReply, next.thread)
+      return
+    }
     tabState.requestedPage = next.devPage
     if (tabState.updateError?.page !== tabState.requestedPage) tabState.updateError = null
     const isPageOld = tabState.requestedPage !== PAGE
     if (isPageOld && !tabState.updateError && tabState.isActive) void swapPage(tabState.requestedPage)
-    tabState.serverNote = next.isPluginFolderGone
-      ? {
-          text: 'Quit and reopen Codex to load the installed inbox. Its files were moved or removed, so it still runs the version Codex started with.',
-          kind: 'server-gone',
-        }
-      : next.serverLoadError
-        ? {
-            text: `The inbox server could not load its new build, so it still runs the last one. ${next.serverLoadError}`,
-            kind: 'server-load-failed',
-          }
-        : next.serverBuild !== SERVER_BUILD && !isPageOld
-          ? { text: 'This tab and the inbox server are from different builds.', kind: 'server-builds-differ' }
-          : null
+    tabState.serverNote = serverNoteOf(next, isPageOld)
     applyView(next, seq)
   } catch (err) {
     if (tabState.isDisposed || generation !== tabState.viewGeneration || seq < tabState.shown) return
@@ -400,27 +485,36 @@ export async function poll() {
 
 /** Starts over on the demo or the real inbox: no state of the other carries over. */
 export function resetView() {
-  dispatch([{ type: 'reset' }], { isDrawn: false })
+  dispatch([{ type: 'demo', isShown: tabState.isDemo }], { isDrawn: false })
+  clearView()
+}
+
+function clearView() {
   tabState.viewGeneration++
   tabState.serverView = null
   tabState.view = null
   if (wake) cancelTimer(wake.timer)
   wake = null
   pendingReveal = null
+  takeShownRows()
+  formHolds.clear()
   drawnRows.clear()
   entering.clear()
   closingFolds.clear()
   copies.clear()
   localOuts.clear()
   shownAnswers.clear()
+  foldSaves.clear()
+  clearDelivered()
   tabState.lastLists = null
-  tabState.lastFolds = null
 }
 
 document.addEventListener(
   'visibilitychange',
   () => {
     if (!tabState.isActive) return
+    noteSight()
+    if (document.visibilityState === 'hidden') saveTyped()
     dispatch([{ type: 'visible', isVisible: document.visibilityState === 'visible' }], { isDrawn: false })
     if (document.visibilityState === 'visible') void read()
   },

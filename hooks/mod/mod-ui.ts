@@ -1,6 +1,5 @@
 import { titleTintEndsAt } from '../../core/view/arrivals'
 import { asksStop } from '../../core/view/banners'
-import { upgradedUnfolded } from '../pane/fold-keys'
 import { allRows, type ModLook } from '../../core/view/rows'
 import type { SessionView } from '../../core/view/session-view'
 import { isRowTab, isShownTab, type ShownTab } from '../../core/view/tabs'
@@ -18,13 +17,23 @@ import {
   type UiEvent,
   type UiState,
 } from '../../core/view/ui-controller-types'
-import type { Cursor, Draft, FoldKind, RowNote, Stop, Tab } from '../../types'
+import type { Cursor, Draft, RowNote, Stop, Tab } from '../../types'
 
 /** The terminal draws running marks as text frames and the title tint in steps. */
-const MOD_TERMINAL_LOOK: LookConfig = { runningMarks: 'frames', titleTint: 'steps', undoClock: 'session' }
+const MOD_TERMINAL_LOOK: LookConfig = {
+  runningMarks: 'frames',
+  titleTint: 'steps',
+  undoClock: 'session',
+  countsClicks: false,
+}
 
 /** Desktop pulses running marks and draws the title tint once at its end, since a redraw loop there blocks clicks. */
-const MOD_DESKTOP_LOOK: LookConfig = { runningMarks: 'pulse', titleTint: 'end', undoClock: 'session' }
+const MOD_DESKTOP_LOOK: LookConfig = {
+  runningMarks: 'pulse',
+  titleTint: 'end',
+  undoClock: 'session',
+  countsClicks: false,
+}
 
 export const lookConfigOf = (look: ModLook): LookConfig => (look === 'desktop' ? MOD_DESKTOP_LOOK : MOD_TERMINAL_LOOK)
 
@@ -115,8 +124,6 @@ export type OldPaneFields = {
   discarded: Record<string, number>
   shown: { since: number } | null
   notes: Record<string, RowNote>
-  unfolded: string[]
-  closedAll: FoldKind[]
   statusUnfolded: string[]
   optionsShown: string[]
   isHelpShown: boolean
@@ -158,8 +165,6 @@ export function uiFromOldFields(old: OldPaneFields, config: LookConfig, now: num
     drafts,
     discarded: old.discarded,
     notes: old.notes,
-    unfolded: upgradedUnfolded(old.unfolded),
-    closedAll: old.closedAll,
     statusUnfolded: old.statusUnfolded,
     optionsShown: old.optionsShown,
   }

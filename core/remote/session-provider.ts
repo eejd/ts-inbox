@@ -2,7 +2,7 @@ import { withRemoteExpiry, type Precondition } from '../domain/preconditions'
 import type { RowPress } from '../domain/presses'
 import type { SessionKey, SessionSummary } from '../domain/session-tree'
 import type { PrPress } from '../view/pr-press'
-import type { DegradedSource } from '../view/scoped-view'
+import type { DegradedSource } from '../view/degraded'
 import type { Session } from '../../types'
 
 /**
@@ -76,6 +76,7 @@ function mergeSummary(prev: SessionSummary, next: SessionSummary): { summary: Se
   const preferNext = preferSummary(prev, next)
   const winner = preferNext ? next : prev
   const fallback = preferNext ? prev : next
+  const newer = fallback.writtenAt > winner.writtenAt ? fallback : winner
 
   return {
     chose: preferNext ? 'next' : 'prev',
@@ -84,6 +85,7 @@ function mergeSummary(prev: SessionSummary, next: SessionSummary): { summary: Se
       explicitParentKey: winner.explicitParentKey ?? fallback.explicitParentKey,
       nativeParentKey: winner.nativeParentKey ?? fallback.nativeParentKey,
       role: winner.role !== 'standalone' ? winner.role : fallback.role,
+      hasCoordinatorLabel: newer.hasCoordinatorLabel,
       project: winner.project ?? fallback.project,
       goal: winner.goal ?? fallback.goal,
       head: winner.head ?? fallback.head,

@@ -70,7 +70,10 @@ test('resumed detects unseen sessions, missed steps via lastStepCount, and crash
     }),
   )
   if (hook.kind === 'unreadable') throw new Error(hook.why)
-  const resumedEvents = turnEvents(NO_TRACKER, hook, crashed.presence.isTurnRunning).events
+  const resumedEvents = turnEvents(NO_TRACKER, hook, {
+    isTurnRunning: crashed.presence.isTurnRunning,
+    isStartedByAgy: false,
+  }).events
   let afterCrash = crashed
   for (const e of resumedEvents)
     afterCrash = applyTurnEvent(afterCrash, e, { now: 5000, isOpen: false, reply: '' }).state
@@ -203,12 +206,10 @@ test('left keeps the ledger, cuts off the running turn and subagents, fails held
   expect(left.signInSince).toBeNull()
   expect(left.presence.isTurnRunning).toBe(false)
   expect(left.turn.cutOff).toBeDefined()
-  expect(left.ledger.items.map(i => i.id)).toEqual(['q1'])
+  expect(left.ledger.items.map(i => i.id).sort()).toEqual(['q1', 't1'])
   expect(left.lastActions.q1?.delivery?.state).toBe('failed')
   expect(left.lastActions.t1?.delivery?.state).toBe('failed')
-  const closedTask = left.ledger.closed.find(c => c.id === 't1')
-  expect(closedTask?.isSentToAgent).toBeUndefined()
-  expect(closedTask?.doneNotification?.error).toBeDefined()
+  expect(left.ledger.closed.find(c => c.id === 't1')).toBeUndefined()
   const subagent = left.ledger.overview?.children.find(c => c.ref === 'child-1')
   const delegate = left.ledger.overview?.children.find(c => c.ref === 'herdr:helper')
   expect(subagent?.endedAt).toBe(500)

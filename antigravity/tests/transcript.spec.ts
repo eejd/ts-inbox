@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
 
 import { flattenConversation } from '../../core/domain/conversation'
-import { conversationTurns, lastReply, readTranscript } from '../src/transcript'
+import { conversationTurns, isTranscriptTurnEnded, lastReply, readTranscript } from '../src/transcript'
+import { readTranscriptSteps } from '../src/transcript-file'
 import { fixtureText } from './replay'
 
 const simple = fixtureText('transcript-simple.jsonl')
@@ -32,16 +34,20 @@ test('readTranscript parses recorded agy 1.5.28 transcripts including tool-only 
   )
 })
 
-test('readTranscript skips and counts malformed lines, and skips a cut first line uncounted with isTail', () => {
+test('readTranscript skips and counts malformed lines', () => {
   const broken = `not-json\n${simple}{"step_index":"bad","source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE"}\n`
   const full = readTranscript(broken)
   expect(full.steps).toHaveLength(2)
   expect(full.unreadable).toBe(2)
+})
 
-  const cutFirst = `{"step_index":0,"content":"trun\n${simple}`
-  const tail = readTranscript(cutFirst, { isTail: true })
-  expect(tail.steps).toHaveLength(2)
-  expect(tail.unreadable).toBe(0)
+test('a read starting inside a transcript line keeps the next step without reporting the fragment as unreadable', async () => {
+  const path = join(import.meta.dir, 'fixtures', 'transcript-simple.jsonl')
+  const logs: string[] = []
+  const steps = await readTranscriptSteps(path, Buffer.byteLength(simple) - 1, line => logs.push(line))
+
+  expect(steps).toEqual(readTranscript(simple).steps.slice(1))
+  expect(logs).toEqual([])
 })
 
 test('readTranscript decodes agy 1.5.27 JSON-encoded argument strings while keeping plain 1.5.28 values', () => {
@@ -257,4 +263,122 @@ test('conversationTurns unwraps prompts, skips SYSTEM_SDK and inbox tools, keeps
     'Agent asked the user in a dialog: "Pick color?" (options: Red / Blue); the user dismissed it without answering',
   )
   expect(flat).toContain('Agent: Deployed.')
+})
+
+test('isTranscriptTurnEnded matches only a final tool-free reply without falsely ending live or denied turns', () => {
+  const step = (row: Record<string, unknown>) => readTranscript(JSON.stringify(row)).steps
+  const user0 = step({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'hi' })
+  const oldReply = [
+    ...user0,
+    ...step({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'old' }),
+  ]
+  const user2 = [
+    ...oldReply,
+    ...step({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'next' }),
+  ]
+
+  expect(isTranscriptTurnEnded(oldReply, 2)).toBe(false)
+  expect(isTranscriptTurnEnded(user2, 3)).toBe(false)
+  expect(
+    isTranscriptTurnEnded(
+      [
+        ...user2,
+        ...step({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'sleep 10' } }],
+        }),
+      ],
+      3,
+    ),
+  ).toBe(false)
+  expect(
+    isTranscriptTurnEnded(
+      [
+        ...user2,
+        ...step({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'date' } }],
+        }),
+        ...step({ step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'ok' }),
+      ],
+      3,
+    ),
+  ).toBe(false)
+
+  const finalReply = [
+    ...user2,
+    ...step({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'all done' }),
+  ]
+  expect(isTranscriptTurnEnded(finalReply, 3)).toBe(true)
+
+  expect(
+    isTranscriptTurnEnded(
+      [...user2, ...step({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'ERROR', content: '' })],
+      3,
+    ),
+  ).toBe(false)
+  expect(
+    isTranscriptTurnEnded(
+      [
+        ...user2,
+        ...step({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'GENERIC',
+          status: 'ERROR',
+          error: 'permission check failed: user denied permission',
+          content: '',
+        }),
+      ],
+      3,
+    ),
+  ).toBe(false)
+
+  const toolCanceled = [
+    ...user2,
+    ...step({
+      step_index: 3,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'CANCELED',
+      content: 'Created At: t\nStep was canceled',
+    }),
+  ]
+  expect(toolCanceled.at(-1)?.status).toBe('CANCELED')
+  expect(isTranscriptTurnEnded(toolCanceled, 3)).toBe(true)
+  expect(isTranscriptTurnEnded(toolCanceled, 4)).toBe(false)
+
+  const plannerCanceledNoContent = [
+    ...user2,
+    ...step({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED' }),
+  ]
+  expect(plannerCanceledNoContent.at(-1)?.status).toBe('CANCELED')
+  expect(plannerCanceledNoContent.at(-1)?.content).toBe('')
+  expect(isTranscriptTurnEnded(plannerCanceledNoContent, 3)).toBe(true)
+  expect(lastReply(plannerCanceledNoContent)).toBe('')
+
+  const plannerCanceledNullContent = [
+    ...user2,
+    ...step({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED', content: null }),
+  ]
+  expect(plannerCanceledNullContent.at(-1)?.status).toBe('CANCELED')
+  expect(isTranscriptTurnEnded(plannerCanceledNullContent, 3)).toBe(true)
+
+  const canceledThenContinued = [
+    ...toolCanceled,
+    ...step({
+      step_index: 4,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }],
+    }),
+  ]
+  expect(isTranscriptTurnEnded(canceledThenContinued, 3)).toBe(false)
 })

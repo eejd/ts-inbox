@@ -6,15 +6,17 @@ export type TitleProps = {
   title: string
   /** The title's tint, or null for the theme's own. */
   titleColor: string | null
-  /** Muted text after the title, such as a press's result, or empty for none. */
+  /** Text after the title, such as a press's result, or empty for none. */
   after: string
   /** Whether `after` draws on lines of its own under the title, rather than beside it. A line feed starts a new line. */
   isAfterUnder: boolean
+  /** How many characters lead `after` before the words of what the person sent, which wrap after them, or 0. */
+  afterLead: number
   /** Cells the fill and hit area reach past the text on each side. The Client's region starts this far before the text. */
   pad: number
   /** The rounded fill's Box props, `roundedFill(pad)`. */
   fill: FillBox
-  colors: { muted: string | null; hover: string | null; hoverText: string | null; pressed: string | null }
+  colors: { after: string | null; pressed: string | null; pressedText: string | null }
 }
 
 /** `isDown`: the left button went down here and has not come up. `isAll`: Option was held as it went down. */
@@ -24,17 +26,17 @@ type State = { hover: boolean; isDown: boolean; isAll: boolean }
 export function titleTree(
   props: TitleProps,
   { Box, Text }: Pick<ClientElements, 'Box' | 'Text'>,
-  { hover, pressed }: { hover: boolean; pressed: boolean },
+  { pressed }: { pressed: boolean },
   fill = props.fill,
 ) {
-  const background = pressed ? props.colors.pressed : hover ? props.colors.hover : null
-  const textColor = background !== null ? props.colors.hoverText : null
+  const background = pressed ? props.colors.pressed : null
+  const textColor = background !== null ? props.colors.pressedText : null
   const colored = (own: string | null) => {
     const c = textColor ?? own
     return c ? { color: c } : {}
   }
 
-  const after = props.after ? [Text({ ...colored(props.colors.muted), children: props.after })] : []
+  const after = props.after ? [Text({ ...colored(props.colors.after), children: props.after })] : []
 
   return Box({
     flexDirection: 'column',
@@ -49,7 +51,23 @@ export function titleTree(
         ],
       }),
       ...(props.isAfterUnder
-        ? props.after.split('\n').map(line => Text({ wrap: 'wrap', ...colored(props.colors.muted), children: line }))
+        ? props.after.split('\n').map((line, n) => {
+            const lead = n === 0 ? props.afterLead : 0
+            const words = Text({ wrap: 'wrap', ...colored(props.colors.after), children: line.slice(lead) })
+            if (lead === 0) return words
+
+            return Box({
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              children: [
+                Box({
+                  flexShrink: 0,
+                  children: Text({ ...colored(props.colors.after), children: line.slice(0, lead) }),
+                }),
+                Box({ flexShrink: 1, children: words }),
+              ],
+            })
+          })
         : []),
     ],
   })
@@ -82,7 +100,7 @@ const Title: ClientModule<TitleProps & OverCopy, State> = (props, surface) => {
   })
   if (props.isOverCopy) surface.post({ isRunning: true })
 
-  return titleTree(props, surface.elements, { hover, pressed: isDown && hover })
+  return titleTree(props, surface.elements, { pressed: isDown && hover })
 }
 
 export default Title

@@ -29,7 +29,7 @@ test('a task handed to Claude folds and leaves the count until Claude’s reply 
   expect(await band.find({ text: /Asks 2/ })).toBeDefined()
 
   await pane.press({ key: 'help-i1-0' })
-  await clock.settle()
+  await clock.advance(SETTLED_MS)
   expect(w.sent.at(-1)).toContain('./load.sh')
   expect(await pane.find({ text: /Run load script/ })).toBeDefined()
   expect(await pane.find({ key: 'help-i1-1' })).toBeUndefined()
@@ -62,7 +62,7 @@ test('a task handed to Claude folds and leaves the count until Claude’s reply 
   await pane.press({ key: 'help-i2-0' })
   await clock.settle()
   expect(w.copied.at(-1)).toBe('API_KEY=x')
-  expect(w.ran.at(-1)).toEqual(['open', '/tmp/project/.env.local'])
+  expect(w.ran.at(-1)).toEqual(['open', '-t', '/tmp/project/.env.local'])
   expect(
     (await pane.find({ type: 'Text', text: /^\u2007·\s✓\sCopied\senv\sline\u2007·\sOpened\s\.env\.local$/ }))?.props
       .color,
@@ -145,15 +145,6 @@ test('last actions an earlier build saved convert once by the table, and a task 
     saved = write.value.lastActions
     return next(write)
   })
-  on('state.get', { plugin: 'inbox', key: 'unfolded' } as const, () => ({
-    value: { value: ['finding', 'do'], version: 1 } as never,
-  }))
-  let savedUnfolded: unknown = null
-  on('state.set', { plugin: 'inbox', key: 'ui' } as const, (_$, e, next) => {
-    savedUnfolded = e.value?.unfolded ?? null
-    return next(e)
-  })
-
   await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
   await $.prompt.submit({ text: 'load the data', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'load the data', turnId: 't1' })
@@ -173,12 +164,10 @@ test('last actions an earlier build saved convert once by the table, and a task 
   await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
   await clock.settle()
   expect(saved).toEqual(converted)
-  expect(savedUnfolded).toEqual(['issue', 'opportunity', 'task'])
   saved = null
   await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
   await clock.settle()
   expect(saved).toEqual(converted)
-  expect(savedUnfolded).toEqual(['issue', 'opportunity', 'task'])
 
   const pane = await $.ui.mount(PANE)
   const band = await $.ui.mount({ plugin: 'inbox', surface: 'terminal', ...BAND })
@@ -186,5 +175,5 @@ test('last actions an earlier build saved convert once by the table, and a task 
   expect(await band.find({ text: /Asks/ })).toBeUndefined()
   await clock.advance(SETTLED_MS)
   await pane.press({ key: 'tab-findings' })
-  expect((await pane.find({ key: 'fold-issue' }))?.props.label).toBe('1 closed\u00a0v')
+  expect(await pane.find({ text: /README is stale/ })).toBeUndefined()
 })

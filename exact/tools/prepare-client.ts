@@ -1,23 +1,41 @@
+import { isGoalBarShown } from '../../core/view/goal-bar'
+import { isSteppedIn, ROW_PARTS } from '../../core/view/row-parts'
 import { ENTER_FADE_MS, LEAVE_FADE_MS, SLIDE_PX } from '../../core/view/row-motion'
 import { HEIGHT_SPRING } from '../../core/view/springs'
-import { TEXT_PILL_PAD_X_PT } from '../../core/view/layout'
 import {
+  ANSWER_REACH_PT,
+  CENTERED_MARK_LEFT_PT,
+  CONTROL_REACH_PT,
+  LINE_PT,
+  MARK_PT,
+  OPEN_ARM_GAP_PT,
+  OPEN_TRUNK_TOP_PT,
+  OPEN_TRUNK_X_PT,
+  RESPONSE_GAP_PT,
+  RESPONSE_ICON_PT,
+  TEXT_PILL_PAD_X_PT,
+} from '../../core/view/layout'
+import { RESPONSE_ARROW, RESPONSE_ARROW_D, RESPONSE_NAME, responseLine } from '../../core/view/response'
+import {
+  BUTTON_LABEL,
   DARK_TONES,
   fadedOver,
-  faintOver,
+  faintAtContrast,
   LIGHT_TONES,
   MUTED_TEXT,
   FILLED_HOVER_STEP,
   PRESSED_STEPS,
+  SELECTED_FILL_SHARE,
   supportingOver,
   THEME_BACKGROUND,
   THEME_TEXT,
 } from '../../core/view/tones'
 import { resolve } from 'node:path'
 
+const MIN_TEXT_CONTRAST = 4.5
 const lightDark = (light: string, dark: string) => `light-dark(${light}, ${dark})`
 
-function buildForma(): string {
+export function buildForma(): string {
   const lightBg = '#ffffff'
   const darkBg = THEME_BACKGROUND.dark
   const lightInk = '#1f1f1f'
@@ -28,8 +46,8 @@ function buildForma(): string {
     lightDark(fadedOver(lightInk, lUnder, lShare), fadedOver(darkInk, dUnder, dShare))
   const hover = [0.04, 0.06] as const
   const soft = [0.08, 0.12] as const
-  const lightSelected = fadedOver(lightInk, lightBg, 0.06)
-  const darkSelected = fadedOver(darkInk, darkBg, 0.08)
+  const lightSelected = fadedOver(lightInk, lightBg, SELECTED_FILL_SHARE.light)
+  const darkSelected = fadedOver(darkInk, darkBg, SELECTED_FILL_SHARE.dark)
 
   const toneTokens = (
     [
@@ -64,6 +82,8 @@ function buildForma(): string {
     'forma brand',
     '',
     'theme',
+    `  secondary-label = ${lightDark(lightMuted, darkMuted)}`,
+    `  AccentColor = ${lightDark(LIGHT_TONES.key, DARK_TONES.key)}`,
     `  surface.bg = ${lightDark(lightBg, darkBg)}`,
     `  surface.rail = ${lightDark('#f7f7f8', '#1c1c1e')}`,
     `  surface.raised = ${mix(0.09, 0.11)}`,
@@ -80,7 +100,7 @@ function buildForma(): string {
     `  ink.primary = ${lightDark(lightInk, darkInk)}`,
     `  ink.supporting = ${lightDark(supportingOver(lightMuted, lightInk), supportingOver(darkMuted, darkInk))}`,
     `  ink.muted = ${lightDark(lightMuted, darkMuted)}`,
-    `  ink.faint = ${lightDark(faintOver(lightMuted, lightBg), faintOver(darkMuted, darkBg))}`,
+    `  ink.faint = ${lightDark(faintAtContrast(lightMuted, lightSelected, MIN_TEXT_CONTRAST), faintAtContrast(darkMuted, darkSelected, MIN_TEXT_CONTRAST))}`,
     `  ink.age = ${lightDark(fadedOver(lightMuted, lightBg, 0.9), fadedOver(darkMuted, darkBg, 0.85))}`,
     `  ink.on-primary = ${lightDark(lightBg, darkBg)}`,
     ...toneTokens,
@@ -89,12 +109,20 @@ function buildForma(): string {
   ].join('\n')
 }
 
+const TITLE_LEVEL_TEST = ([...ROW_PARTS, 'prText', 'from'] as const)
+  .filter(part => !isSteppedIn(part))
+  .map(part => `part == "${part}"`)
+  .join(' or ')
+
 export async function prepareClient(): Promise<void> {
   const layout = `${HEIGHT_SPRING.response}ms cubic-bezier(0.22, 1, 0.36, 1)`
   const motion = [
     'keyframes inboxEnter',
     `  from opacity=0 translate="0px -${SLIDE_PX}px"`,
     '  to opacity=1 translate="0px 0px"',
+    '',
+    'keyframes panelEnter',
+    '  from opacity=0',
     '',
     'keyframes inboxLeave',
     '  to opacity=0',
@@ -104,12 +132,31 @@ export async function prepareClient(): Promise<void> {
     '',
     `fn rowLayout(still: bool): string = still ? "none" : "${layout}"`,
     `fn rowPanelFade(still: bool): string = still ? "none" : "opacity ${ENTER_FADE_MS}ms ease-out"`,
+    `fn rowPanelEntry(still: bool, opening: bool): string = still or not opening ? "none" : "panelEnter ${ENTER_FADE_MS}ms ease-out"`,
     `fn rowBgFade(still: bool): string = still ? "none" : "background-color ${LEAVE_FADE_MS}ms ease-out"`,
     `fn rowEntry(still: bool, arriving: bool): string = still or not arriving ? "none" : "inboxEnter ${ENTER_FADE_MS}ms ease-out both"`,
     `fn rowExit(still: bool): string = still ? "none" : "inboxLeave ${LEAVE_FADE_MS}ms ease-out both"`,
     `fn rowSlide(hidden: bool): string = hidden ? "0px -${SLIDE_PX}px" : "0px 0px"`,
+    `fn barSlide(still: bool): string = still ? "none" : "translate ${layout}, background-color ${layout}"`,
     'fn markPulse(still: bool, running: bool): string = still or not running ? "none" : "runningPulse 1800ms ease-in-out infinite"',
     `fn textPillInset(times: number): number = times * ${TEXT_PILL_PAD_X_PT}`,
+    `fn centeredMarkLeft(): number = ${CENTERED_MARK_LEFT_PT}`,
+    `fn controlReach(): number = ${CONTROL_REACH_PT}`,
+    `fn answerReach(): number = ${ANSWER_REACH_PT}`,
+    `fn partStep(part: string): number = ${TITLE_LEVEL_TEST} ? 0 : ${MARK_PT}`,
+    `fn openTrunk(): number = ${OPEN_TRUNK_X_PT}`,
+    `fn openTrunkTop(): number = ${OPEN_TRUNK_TOP_PT}`,
+    `fn openArmEnd(): number = ${MARK_PT - OPEN_ARM_GAP_PT}`,
+    `fn buttonWeight(): number = ${BUTTON_LABEL.weight}`,
+    `fn quietLabelInk(): string = "ink.${BUTTON_LABEL.quietLevel}"`,
+    `fn responseLead(): string = ${JSON.stringify(responseLine(''))}`,
+    `fn responseName(): string = ${JSON.stringify(RESPONSE_NAME)}`,
+    `fn responseArrow(): string = ${JSON.stringify(RESPONSE_ARROW_D)}`,
+    `fn responseStroke(): number = ${RESPONSE_ARROW.stroke}`,
+    `fn responseIcon(): number = ${RESPONSE_ICON_PT}`,
+    `fn responseGap(): number = ${RESPONSE_GAP_PT}`,
+    `fn responseIconTop(): number = ${(LINE_PT - RESPONSE_ICON_PT) / 2}`,
+    `fn showsGoalBar(typing: bool, saving: bool): bool = typing ? ${isGoalBarShown('typing')} : saving ? ${isGoalBarShown('saving')} : ${isGoalBarShown(null)}`,
     '',
   ].join('\n')
   const formaPath = resolve(import.meta.dir, '../app.forma')

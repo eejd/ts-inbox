@@ -1,6 +1,9 @@
 /** A box's size in px. */
 type Size = { width: number; height: number }
 
+/** A size with the list block its box is part of, if any. */
+type Measured = Size & { blockId: string | undefined }
+
 /** What follows a block's id in the id of the copy it leaves behind when it moves to another place, and the time it moved. */
 const MOVED_FROM = '~from '
 
@@ -10,8 +13,10 @@ export const MOVED_TO = '~to '
 /** The id of the copy a block leaves in its old place, when it moves at `at` ms. */
 export const copyIdOf = (id: string, at: number): string => `${id}${MOVED_FROM}${at}`
 
+const COPY_END = new RegExp(`${MOVED_FROM}\\d+$`)
+
 /** The key of the block a copy was made from, or the key itself. */
-const originalKey = (key: string): string => key.replace(new RegExp(`${MOVED_FROM}\\d+$`), '')
+const originalKey = (key: string): string => (key.includes(MOVED_FROM) ? key.replace(COPY_END, '') : key)
 
 /** Whether `id` is the id of the copy a block left in its old place. */
 export const isCopyId = (id: string): boolean => originalKey(id) !== id
@@ -24,20 +29,26 @@ export function zoomOf(settings: Record<string, unknown>): number {
 }
 
 /** The sizes the look last measured, by key: each box's height and width. */
-export type Sizes = { get: (key: string) => number | undefined; widthOf: (key: string) => number | undefined }
+export type Sizes = {
+  get: (key: string) => number | undefined
+  widthOf: (key: string) => number | undefined
+  /** What `work` gives, which `name` and the sizes it reads decide. The look works it out once while no size changes. */
+  once: <T>(name: string, work: () => T) => T
+}
 
 /** No measured sizes, as before a look's first measure. */
-export const NO_SIZES: Sizes = { get: () => undefined, widthOf: () => undefined }
+export const NO_SIZES: Sizes = { get: () => undefined, widthOf: () => undefined, once: (_, work) => work() }
 
 /**
  * The size each list block and each row's panel last measured, by key, at zoom 1, the scale every size the look sets
  * is in. A block's box draws at its measured height so a change to its content glides from the old height to the new
  * one. A size stays while an element that reports it is drawn, since gpui-kit reports a size again only when it
- * changes. A size the last draw neither read nor drew an element for goes, since gpui-kit reports an element's size
- * afresh when it is drawn again.
+ * changes. A size the last finished draw neither read nor drew an element for goes, since gpui-kit reports an
+ * element's size afresh when it is drawn again. The sizes of a block the draw left out stay, so the block draws at once
+ * as it was when it comes back.
  */
 export class Heights {
-  private sizes = new Map<string, Size>()
+  private sizes = new Map<string, Measured>()
   private resized = new Set<string>()
   private isChanged = false
   private formingSince: number | null = null
@@ -45,26 +56,72 @@ export class Heights {
   wasForming = false
   private zoom: number | null = null
   private drawnKeys = new Set<string>()
+  private leftOut: ReadonlySet<string> = new Set()
+  private changed = new Set<string>()
+  private unsettled: ReadonlySet<string> = new Set()
+  /** The list blocks with a size as this page was begun. */
+  private sizedBefore: ReadonlySet<string> = new Set()
+  /** Whether a size came that only a page worked out anew takes in, as one a block on screen glides to. */
+  isPageDue = false
+  private worked = new Map<string, unknown>()
 
   /** Notes that this draw draws an element that reports its size under `key`, or reads the size, so the size stays. */
   drawn(key: string) {
+    if (this.drawnKeys.has(key)) return
     this.drawnKeys.add(key)
     this.drawnKeys.add(originalKey(key))
   }
 
+  /** Notes the ids of the blocks this draw leaves out of the list. */
+  leaveOut(ids: readonly string[]) {
+    this.leftOut = new Set(ids)
+  }
+
   /**
-   * Forgets the sizes the last draw neither read nor drew an element for, and starts noting this draw's. A size the
-   * draw reads stays, as the width of a copy drawn only until it measured.
+   * Forgets the sizes the last finished draw neither read nor drew an element for, but for those of the blocks it left
+   * out, and starts noting this draw's. A size the draw reads stays, as the width of a copy drawn only until it measured.
    */
   startDraw() {
-    for (const key of this.sizes.keys()) if (!this.drawnKeys.has(key)) this.sizes.delete(key)
+    this.settle()
+    this.isPageDue = false
+    for (const [key, { blockId }] of this.sizes) {
+      const isLeftOut = blockId !== undefined && this.leftOut.has(blockId)
+      if (!isLeftOut && !this.drawnKeys.has(key)) this.sizes.delete(key)
+    }
+    this.sizedBefore = new Set([...this.sizes.values()].flatMap(({ blockId }) => blockId ?? []))
     this.drawnKeys = new Set()
+    this.leftOut = new Set()
+    this.worked = new Map()
+  }
+
+  /** The blocks with a new size since the last `settle`. */
+  get newlySized(): ReadonlySet<string> {
+    return this.changed
+  }
+
+  /** Notes that the rows picked next were picked with every size reported so far. */
+  settle() {
+    this.unsettled = this.changed
+    this.changed = new Set()
+  }
+
+  /**
+   * Whether the last finished draw brought no new size of block `id`. A new size can change how the block draws, as a
+   * title is cut once its words are measured, so a height measured beside one may not be the height it rests at.
+   */
+  isSettled(id: string): boolean {
+    return !this.unsettled.has(id)
   }
 
   /** A block's copy in its old place has no size of its own until it measures, and takes its original's until then. */
   get(key: string): number | undefined {
     this.drawn(key)
     return (this.sizes.get(key) ?? this.sizes.get(originalKey(key)))?.height
+  }
+
+  once<T>(name: string, work: () => T): T {
+    if (!this.worked.has(name)) this.worked.set(name, work())
+    return this.worked.get(name) as T
   }
 
   /** The width a box last measured, at zoom 1, or its original's for a copy that has not measured yet, as `get`. */
@@ -80,19 +137,26 @@ export class Heights {
    * again with the sizes it reads from the zoom, as whether the pane is narrow. A box whose height changed with its
    * width, as when the pane is resized, takes its new height in the next draw instead of gliding to it, so its text
    * does not lag the pane. With `isWidthDrawn`, a change of width alone is also true, for a box whose width the look
-   * reads to choose a form, as answer buttons' widths choose whether they sit side by side.
+   * reads to choose a form, as answer buttons' widths choose whether they sit side by side. `blockId` is the list block
+   * the box is part of.
    */
-  measure(key: string, reported: Size, zoom: number, isWidthDrawn = false): boolean {
+  measure(key: string, reported: Size, zoom: number, isWidthDrawn = false, blockId?: string): boolean {
     const size = { width: reported.width / zoom, height: reported.height / zoom }
     const isZoomChanged = this.zoom !== null && this.zoom !== zoom
     this.zoom = zoom
     const was = this.sizes.get(key)
-    this.sizes.set(key, { width: size.width, height: size.height })
+    this.sizes.set(key, { ...size, blockId })
+    this.worked = new Map()
     const isRewrapped = was !== undefined && was.width !== size.width && was.height !== size.height
     if (isRewrapped) this.resized.add(key)
     if (was?.height !== size.height) this.isChanged = true
 
-    return was?.height !== size.height || isZoomChanged || (isWidthDrawn && was?.width !== size.width)
+    const isDrawDue = was?.height !== size.height || isZoomChanged || (isWidthDrawn && was?.width !== size.width)
+    if (isDrawDue && blockId !== undefined) this.changed.add(blockId)
+    const isOfNewBlock = blockId !== undefined && !this.sizedBefore.has(blockId)
+    if (isDrawDue && (!isOfNewBlock || isRewrapped || isZoomChanged)) this.isPageDue = true
+
+    return isDrawDue
   }
 
   /** The keys whose height changed with their width since the last draw. Each draws once at its own height. */
@@ -153,3 +217,9 @@ export const addedAboveLineId = (id: string, n: number): string => `added above 
 
 /** The key a row's panel is measured under, beside the row's own height. */
 export const panelId = (id: string): string => `panel ${id}`
+
+/** The key a row's widest age form measures its width under. It ends with the row's id, as a moved row's copy reads it. */
+export const widestAgeKey = (id: string): string => `widest age ${id}`
+
+/** The key a row's widest title word measures its width under, on one line. It ends with the row's id, as `widestAgeKey`. */
+export const widestWordKey = (id: string): string => `widest word ${id}`

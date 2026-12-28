@@ -1,6 +1,8 @@
 import { PathBuilder, div } from 'gpui-kit'
-import type { Element } from 'gpui-kit'
+import type { Color, Element } from 'gpui-kit'
 import { h_flex } from 'gpui-base'
+import { RESPONSE_ICON_PT, RESPONSE_LEAD_PT, SPACE_UNIT } from '../../core/view/layout'
+import { RESPONSE_ARROW, RESPONSE_NAME } from '../../core/view/response'
 import { LINE_HEIGHT, SMALL_GAP, faintOf } from './paint-theme'
 import type { Theme } from './paint-theme'
 import type { TextLevel } from '../../core/view/status-page-parts'
@@ -102,3 +104,56 @@ export function foldChevronEl(
           ],
     )
 }
+
+const pct = (at: number): `${number}%` => `${(at / RESPONSE_ICON_PT) * 100}%`
+const { stem, head } = RESPONSE_ARROW
+const RESPONSE_PATH = PathBuilder.stroke(RESPONSE_ARROW.stroke)
+  .move_to(pct(stem.from[0]), pct(stem.from[1]))
+  .line_to(pct(stem.to[0]), pct(stem.to[1]))
+  .curve_to(pct(stem.corner[0]), pct(stem.corner[1]), pct(stem.control[0]), pct(stem.control[1]))
+  .line_to(pct(stem.tip[0]), pct(stem.tip[1]))
+  .move_to(pct(head.from[0]), pct(head.from[1]))
+  .line_to(pct(head.tip[0]), pct(head.tip[1]))
+  .line_to(pct(head.to[0]), pct(head.to[1]))
+  .build()
+
+/** The arrow before what the person sent, with the space after it, on the first line of its text. */
+export const responseArrowEl = (color: Color): Element =>
+  h_flex()
+    .flex_none()
+    .w(RESPONSE_LEAD_PT)
+    .h(LINE_HEIGHT)
+    .items_center()
+    .accessibility_label(RESPONSE_NAME)
+    .child(window.paint_path(RESPONSE_PATH, color).w(RESPONSE_ICON_PT).h(RESPONSE_ICON_PT))
+
+/** The › is as wide as its line, so it ends where the ages under it do. */
+export const PAGE_ARROW_W = SPACE_UNIT
+const PAGE_ARROW_H = 3 * SPACE_UNIT
+const PAGE_ARROW_PATH = PathBuilder.stroke(1)
+  .move_to('12.5%', '25%')
+  .line_to('87.5%', '50%')
+  .line_to('12.5%', '75%')
+  .build()
+
+/** The › that says a press opens a page or goes to a terminal, on a line of text. */
+export const pageArrowEl = (color: Color): Element =>
+  h_flex()
+    .flex_none()
+    .w(PAGE_ARROW_W)
+    .h(LINE_HEIGHT)
+    .items_center()
+    .child(window.paint_path(PAGE_ARROW_PATH, color).w(PAGE_ARROW_W).h(PAGE_ARROW_H))
+
+const TERMINAL_ARROW = 2 * SPACE_UNIT
+const TERMINAL_ARROW_PATH = PathBuilder.stroke(STROKE_PX)
+  .move_to('12.5%', '87.5%')
+  .line_to('87.5%', '12.5%')
+  .move_to('25%', '12.5%')
+  .line_to('87.5%', '12.5%')
+  .line_to('87.5%', '75%')
+  .build()
+
+/** The ↗ after the name of a session whose terminal a press goes to. */
+export const terminalArrowEl = (color: Color): Element =>
+  window.paint_path(TERMINAL_ARROW_PATH, color).flex_none().w(TERMINAL_ARROW).h(TERMINAL_ARROW)

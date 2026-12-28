@@ -1,9 +1,10 @@
-import type { EarlierPresses, IsCollapsed } from '../../core/view/status-folds'
+import type { IsCollapsed } from '../../core/view/status-folds'
 import { cellWidth, cutForEllipsis, cutLine, cutToCells } from '../../core/domain/text'
 import { drawnSpans, type DrawnSpan } from '../../core/view/inline'
 import { spanLines } from '../../core/view/span-lines'
 import type { Style } from './panel'
 import { REPLY_FIELD_LINES } from '../../core/view/layout'
+import { responseLeadCells } from '../../core/view/response'
 import { inFieldOrder } from '../../core/view/field-buttons'
 
 const ANSI = /\x1b\[[0-9;]*m/g
@@ -30,28 +31,11 @@ export function fit(s: string, width: number): string {
 /** The fewest cells a title keeps when it is cut so the result mark after it stays in view. */
 const MARKED_TITLE_CELLS = 12
 
-/** The fewest cells a result label keeps when its line is short, so the label is cut at a word, not dropped. */
-const MARKED_LABEL_CELLS = 12
-
 /** A title cut to `room` cells, but never below `MARKED_TITLE_CELLS`, so a line's result mark is not cut off. */
 export function cutTitle(title: string, room: number): string {
   const cells = Math.max(MARKED_TITLE_CELLS, room)
 
   return cellWidth(title) <= cells ? title : `${cutToCells(title, cells - 1)}…`
-}
-
-/** A settled row's result label cut at a word (`cutLine`) to the cells left beside the title's minimum, as every look cuts it. */
-export function cutSettledLabel(label: string, room: number): string {
-  const cells = Math.max(MARKED_LABEL_CELLS, room - MARKED_TITLE_CELLS)
-
-  return cutLine(label, text => cellWidth(text) <= cells)
-}
-
-/** A settled row's title cut at a word (`cutLine`) to `room` cells, but never below `MARKED_TITLE_CELLS`, as every look cuts it. */
-export function cutSettledTitle(title: string, room: number): string {
-  const cells = Math.max(MARKED_TITLE_CELLS, room)
-
-  return cutLine(title, text => cellWidth(text) <= cells)
 }
 
 export function spread(left: string, right: string, width: number): string {
@@ -81,6 +65,14 @@ export function wrapText(text: string, width: number): string[] {
   }
 
   return out
+}
+
+/** `text` wrapped as `wrapText` does, with the words of what the person sent lined up after its arrow. */
+export function wrapResult(text: string, width: number): string[] {
+  const lead = responseLeadCells(text)
+  if (lead === 0) return wrapText(text, width)
+
+  return wrapText(text.slice(lead), width - lead).map((l, n) => (n === 0 ? text.slice(0, lead) : ' '.repeat(lead)) + l)
 }
 
 /**
@@ -134,7 +126,7 @@ export function indented(
   paint: (s: string) => string,
 ): string[] {
   const room = Math.max(10, width - indent - 1)
-  const wrapped = wrapText(text, room)
+  const wrapped = wrapResult(text, room)
   const shown = wrapped.slice(0, maxLines)
   if (wrapped.length > maxLines)
     shown[maxLines - 1] = `${cutForEllipsis(shown[maxLines - 1]!, t => cellWidth(t) <= room)}…`
@@ -174,12 +166,6 @@ export function inlineIndented(
 
   return lines.map(line => ' '.repeat(indent) + line.map(span => spanText(span, paint, s)).join(''))
 }
-
-/** How many times the person pressed Show earlier in each open done fold, as the panel's state says. */
-export const earlierPressesOf =
-  (ui: { statusEarlier: Record<string, number> }): EarlierPresses =>
-  id =>
-    ui.statusEarlier[id] ?? 0
 
 /** Whether the person folded the Status parent `id`, as the view's saved `collapsed` says. */
 export const collapsedIn =

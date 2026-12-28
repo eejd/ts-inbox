@@ -13,6 +13,7 @@ import {
   sameAsk,
 } from './ask-match'
 import type { AskBelow } from './ask-match'
+import { pointedAtBelow } from './ask-pointer'
 import { namesSubject } from './ask-subject'
 import { asksAbout, closedRecord, closeFinding, reopenAskedFindings } from './ledger-close'
 import { expireOpen } from './ledger-expiry'
@@ -106,7 +107,8 @@ export function withoutNewAsks(u: Update): Update {
  * answer, so it closes no question. A close of work done that copies an earlier
  * close's outcome closes nothing, as `repeatsEarlierOutcome` says. A NEW or TODO line whose ask names no subject,
  * as `namesSubject` says, adds nothing. Nor does one that repeats an open ask of a session under this one, one of
- * `below`, as `repeatedBelow` says: that session asks the person itself.
+ * `below`, as `repeatedBelow` says, or a task with no choices or steps that only sends the person to one, as
+ * `pointedAtBelow` says: that session asks the person itself.
  */
 export function applyUpdate(
   ledger: Ledger,
@@ -146,10 +148,8 @@ export function applyUpdate(
     if (isClosing) closed.push(closedRecord(item, { outcome, how: 'update' }, now))
     else items.push(withUpdate({ ...item, helps }, updated))
   }
-  const recordedThisTurn = new Set(
-    [...ledger.items, ...ledger.closed.flatMap(c => c.item ?? [])]
-      .filter(i => i.from === 'record' && i.turn === turn)
-      .map(i => i.kind),
+  const closedForNew = closed.filter(
+    (c, index) => index < ledger.closed.length || (c.item?.from === 'record' && c.item.turn === turn),
   )
 
   let nextId = ledger.nextId
@@ -157,11 +157,14 @@ export function applyUpdate(
   const addedIds: (string | null)[] = []
   const created = new Set<string>()
   for (const [place, a] of u.added.entries()) {
-    if (repeatsClosed(ledger.closed, a, promptAt, ledger.closedFindings) || repeatedBelow(below, a.ask)) {
+    const isPlainTask = a.kind === 'task' && a.options.length === 0 && a.helps.length === 0
+    const isPointer = isPlainTask && pointedAtBelow(below, a.ask) !== undefined
+    const isAskedBelow = isPointer || repeatedBelow(below, a.ask) !== undefined
+    if (isAskedBelow || repeatsClosed(closedForNew, a, promptAt, ledger.closedFindings, turn)) {
       addedIds.push(null)
       continue
     }
-    const at = matchOpen(items, a, created)
+    const at = matchOpen(items, a, created, turn)
     const restated = items[at]
     if (restated && recordedSince.has(restated.id)) {
       addedIds.push(restated.id)
@@ -179,7 +182,7 @@ export function applyUpdate(
       addedIds.push(restated.id)
       continue
     }
-    if (recordedThisTurn.has(a.kind) || !namesSubject(a.ask)) {
+    if (!namesSubject(a.ask)) {
       addedIds.push(null)
       continue
     }
@@ -208,7 +211,7 @@ export function applyUpdate(
     added += 1
   }
 
-  const { kept, expired } = expireOpen(items, turn, now)
+  const { kept, expired } = expireOpen(items, { turn, personTurns: ledger.personTurns }, now)
   closed.push(...expired)
 
   const askedBy = new Map<string, string>()
@@ -324,8 +327,8 @@ function optionsKey(options: readonly string[]): string {
 }
 
 /**
- * The closed item or dismissed finding that `candidate` asks again, which the agent may not ask again unless the user
- * brings it up. An item that expired or that the agent closed may be asked again. So may one the inbox closed when
+ * The closed item or dismissed finding that `candidate` asks again, which a new record may not do. The user brings a
+ * dismissed one back by asking for it, and the agent then records it by its id. An item that expired or that the agent closed may be asked again. So may one the inbox closed when
  * `candidate` gives other options and the outcome picked none of the old or new ones, as when the user put off a
  * placeholder question until a concrete one came.
  */

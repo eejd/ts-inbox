@@ -1,6 +1,6 @@
-import { saveDeliveryOutcome } from '../../core/runtime/remote-command-state'
+import { reopenedOnRefusal, saveDeliveryOutcome } from '../../core/runtime/remote-command-state'
 import type { CommandStore } from '../../core/runtime/remote-command-state'
-import { refuseDoneNotification, reopenOnFailure, withFailure } from '../../core/view/press-reducer'
+import { reopenRefusedDone, withFailure } from '../../core/view/press-reducer'
 import type { LastAction, Session } from '../../types'
 import type { Holding } from './deliver'
 
@@ -24,7 +24,7 @@ export function unreadIds(s: Holding): string[] {
 
 /**
  * Refuses the unread messages `deliveryIds` as a refused send does: their rows read Not sent with `reason`, an answer
- * they carried reopens its question, and Done rows they woke wake again. For messages agy will not read, as after the
+ * they carried reopens its question, and a Done message they carried reopens its tasks. For messages agy will not read, as after the
  * session ended or the inbox restarted.
  */
 export function refusedUnread<S extends Holding>(s: S, deliveryIds: readonly string[], reason: string): S {
@@ -32,7 +32,7 @@ export function refusedUnread<S extends Holding>(s: S, deliveryIds: readonly str
   const isUnread =
     s.held.some(h => refused.has(h.deliveryId)) || s.sent.some(x => x.deliveryId !== null && refused.has(x.deliveryId))
   if (!isUnread) return s
-  let { lastActions, ledger } = s
+  let { lastActions, ledger, told } = s
   for (const deliveryId of refused) {
     const sentRows = s.sent.flatMap(x => (x.deliveryId === deliveryId && x.row !== null ? [x.row] : []))
     const pendingRows = Object.keys(lastActions).filter(id => pendingDeliveryId(lastActions[id]) === deliveryId)
@@ -43,20 +43,21 @@ export function refusedUnread<S extends Holding>(s: S, deliveryIds: readonly str
       lastActions = withFailure(lastActions, [id], last.at, reason, deliveryId)
       const now = lastActions[id]
       const isRowFailed = now?.delivery?.state === 'failed' && now.delivery.id === deliveryId
-      if (isRowFailed && last.kind === 'mark') ledger = reopenOnFailure(ledger, id, last.at)
+      if (isRowFailed) ({ ledger, told } = reopenedOnRefusal({ ledger, told }, id, last.at))
     }
     const woken = ledger.closed.filter(c => c.doneNotification?.id === deliveryId && !rows.includes(c.id))
     lastActions = woken.reduce((actions, c) => {
       const last = actions[c.id]
       return last ? withFailure(actions, [c.id], last.at, reason, deliveryId) : actions
     }, lastActions)
-    ledger = refuseDoneNotification(ledger, deliveryId, reason)
+    ledger = reopenRefusedDone(ledger, deliveryId)
   }
 
   return {
     ...s,
     lastActions,
     ledger,
+    told,
     sent: s.sent.filter(x => x.deliveryId === null || !refused.has(x.deliveryId)),
     held: s.held.filter(h => !refused.has(h.deliveryId)),
   }

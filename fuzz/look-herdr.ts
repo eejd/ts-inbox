@@ -4,6 +4,7 @@ import { SESSION_LABEL } from '../core/remote/herdr-labels'
 import type { Painted } from '../herdr/tests/gpui-stand-in'
 import type { Block } from '../herdr/src/blocks'
 import type { Step } from '../herdr/tests/frames'
+import { whole } from '../herdr/tests/whole-work'
 import { frameAt } from '../herdr/tests/frame-grid'
 import type { SessionView } from '../core/view/session-view'
 import { notesOf } from '../core/view/ui-controller'
@@ -48,10 +49,10 @@ mock.module('../herdr/src/motion', () => ({
   ...motion,
   moveRows: (...args: Parameters<typeof realMoveRows>) => {
     wasMoved = true
-    wasFirst = args[3]
-    wasInput = args[4] ?? false
-    wasAnswer = args[8] ?? false
-    wasFetched = args[6] ?? new Set()
+    wasFirst ||= args[3]
+    wasInput ||= args[4] ?? false
+    wasAnswer ||= args[8] ?? false
+    wasFetched = new Set([...wasFetched, ...(args[6] ?? [])])
     return realMoveRows(...args)
   },
 }))
@@ -65,7 +66,7 @@ const { publishedSessionPath } = await import('../core/remote/herdr')
 const { pressFile } = await import('../core/remote/herdr-press-file')
 const { REREAD_MS, AGE_TICK_MS } = await import('../herdr/src/status-look')
 const { lookUiOf } = await import('../herdr/src/controller')
-const { fetchedIds } = await import('../herdr/src/fetched')
+const { fetchedIds, notedRead } = await import('../herdr/src/fetched')
 
 export const START = Date.UTC(2026, 10, 10, 12)
 
@@ -147,14 +148,15 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
     return { cancel: () => void (t.isCancelled = true) }
   }
   const lateMs = c.lateMs ?? 0
+  const { after: afterThisDraw } = p.cx.timer
   Object.assign(p.cx, {
     timer: {
-      after: (ms: number, fn: Timer['fn']) => add(ms + lateMs, fn, null),
+      after: (ms: number, fn: Timer['fn']) => (ms === 0 ? afterThisDraw(ms, fn) : add(ms + lateMs, fn, null)),
       every: (ms: number, fn: Timer['fn']) => add(ms + lateMs, fn, ms),
     },
   })
-  add(REREAD_MS, () => p.panel.sessionId && p.panel.load(p.panel.sessionId, p.cx as never), REREAD_MS)
-  add(AGE_TICK_MS, () => p.panel.viewCache.prepare(p.cx as never, true), AGE_TICK_MS)
+  add(REREAD_MS, () => p.panel.page.load(p.cx as never), REREAD_MS)
+  add(AGE_TICK_MS, () => p.panel.page.viewCache.prepare(p.cx as never, true), AGE_TICK_MS)
   await settle()
 
   const draws: HerdrDraw[] = []
@@ -170,7 +172,7 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
   /** The block and label of each press file the look wrote, by path, so the host's answer names them. */
   const pressed = new Map<string, Pick<Press, 'block' | 'label'>>()
   const fetchedAt = new Map<number, ReadonlySet<string>>()
-  let drawnRead = p.panel.readSession
+  let drawnRead = p.panel.page.readSession
   let after = -1
   let wasMessage = false
   /**
@@ -194,24 +196,30 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
     draw()
   }
   const draw = () => {
-    wasInput = false
-    wasAnswer = false
-    wasFirst = false
-    wasMoved = false
-    wasFetched = new Set()
-    const root = p.paint()
+    const isWorkedOut = wasMoved
+    if (isWorkedOut) record(p.drawOnce())
+    record(p.paint())
+  }
+  const record = (root: Painted) => {
     const isInput = wasInput
     const isMessageShown = !wasMoved && !wasMessage
     wasMessage = !wasMoved
     if ((wasFirst || isMessageShown) && pageAt.at(-1) !== clock - START) pageAt.push(clock - START)
     const blocks = p.panel.blocks
-    const read = p.panel.readSession
-    const fetched = isInput ? [...wasFetched] : [...fetchedIds(p.panel, drawnRead, read, p.panel.ui, clock)]
+    const { page } = p.panel
+    const read = page.readSession
+    const readNow = notedRead(p.panel, read, page.ui, clock)
+    const fetched = [...(isInput ? wasFetched : whole(fetchedIds(drawnRead, readNow)))]
     drawnRead = read
     if (fetched.length > 0) fetchedAt.set(clock - START, new Set([...(fetchedAt.get(clock - START) ?? []), ...fetched]))
-    const shownRead = read && withReadShown(read, p.panel.queue.shown)
-    const view =
-      shownRead && readView(shownRead, clock, holdsOf(p.panel.ui, clock), notesOf(p.panel.ui), p.panel.place.machine)
+    const shownRead = read && withReadShown(read, page.queue.shown)
+    const view = shownRead && readView(shownRead, clock, holdsOf(page.ui, clock), notesOf(page.ui), page.machine)
+    const isAnswer = wasAnswer
+    wasInput = false
+    wasAnswer = false
+    wasFirst = false
+    wasMoved = false
+    wasFetched = new Set()
     if (isInputDue) inputAt.push(clock - START)
     isInputDue = false
     draws.push({
@@ -220,15 +228,15 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
       root,
       blocks,
       view,
-      ui: lookUiOf(p.panel.ui, view),
-      isMessage: p.panel.readSession === null,
+      ui: lookUiOf(page.ui, view),
+      isMessage: read === null,
       fetched: new Set(fetched),
     })
     const last = steps.at(-1)
     const isSameMs = last !== undefined && last[0] === clock - START
     if (isSameMs) steps.pop()
     const kind =
-      (isInput && !wasAnswer) || (isSameMs && last[2] === 'input')
+      (isInput && !isAnswer) || (isSameMs && last[2] === 'input')
         ? 'input'
         : isInput || (isSameMs && last[2] === 'answer')
           ? 'answer'
@@ -238,7 +246,7 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
   const reread = async () => {
     if (!isPublished) return
     isPublished = false
-    if (p.panel.sessionId) p.panel.load(p.panel.sessionId, p.cx as never)
+    p.panel.page.load(p.cx as never)
     await settle()
   }
   const takePresses = async () => {
@@ -310,7 +318,7 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
       if (isPersonEv(e)) await waitForShown()
       after = i
       const filesBefore = new Set(files.keys())
-      const outBefore = new Set(Object.keys(p.panel.ui.pressesOut))
+      const outBefore = new Set(Object.keys(p.panel.page.ui.pressesOut))
       const target = { block: null as string | null }
       const startedAt = clock - START
       const drawsBefore = draws.length
@@ -319,7 +327,7 @@ export async function runHerdr(c: Case, restMs = 3000): Promise<HerdrRun> {
       if (!isPersonEv(e) && e.is !== 'wait') agentAt.push(startedAt)
       notes.push((await apply(e, target)) ?? '')
       await settle()
-      const outNow = Object.entries(p.panel.ui.pressesOut).filter(([id]) => !outBefore.has(id))
+      const outNow = Object.entries(p.panel.page.ui.pressesOut).filter(([id]) => !outBefore.has(id))
       const block = target.block ?? outNow[0]?.[1].rowId ?? null
       if (block !== null && (e.is === 'click' || e.is === 'key')) {
         const label = e.is === 'key' ? e.key : (notes.at(-1)?.match(/"(.*)"/)?.[1] ?? '')

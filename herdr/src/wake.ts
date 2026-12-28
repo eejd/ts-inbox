@@ -2,7 +2,7 @@ import { readWakeAt } from '../../core/view/ui-controller-clock'
 import type { UiEvent, UiState } from '../../core/view/ui-controller-types'
 import type { SessionView } from '../../core/view/session-view'
 import { NEXT_FRAME_MS } from './block-glide'
-import type { moveRows } from './motion'
+import type { MovedRows } from './motion'
 import { timeLeftNextAt } from './time-left'
 
 /**
@@ -10,7 +10,7 @@ import { timeLeftNextAt } from './time-left'
  * start of a held fade or a held line's next step (`heldAt`). The shared controller's wake covers the rest, such as a
  * fold, a title tint's step and an Undo ending.
  */
-export function nextDrawAt(now: number, moved: ReturnType<typeof moveRows>, heldAt: (number | null)[]): number | null {
+export function nextDrawAt(now: number, moved: MovedRows, heldAt: (number | null)[]): number | null {
   const isStarting = [...moved.motion.values()].some(m => m.isStart)
   const wakeAt = [
     isStarting ? now + NEXT_FRAME_MS : null,
@@ -26,12 +26,11 @@ type Timer = { cancel(): void }
 
 type WakeContext<C> = { timer: { after(ms: number, fn: (cx: C) => void): Timer } }
 
-/** What a wake uses of the look: its controller state, its session, and the wake it set last. */
+/** What a wake uses of the page: its controller state, and the wake it set last. */
 type WakingLook<C> = {
   ui: UiState
-  sessionId: string | null
   wake: { at: number; isRead: boolean; timer: Timer } | null
-  load(sessionId: string, cx: C): void
+  load(cx: C): void
   apply(events: UiEvent[], cx: C): void
 }
 
@@ -48,7 +47,7 @@ export function scheduleWake<C>(look: WakingLook<C>, at: number | null, view: Se
   if (at === null) return
   const timer = cx.timer.after(Math.max(0, at - Date.now()), cx => {
     look.wake = null
-    if (isRead && look.sessionId) look.load(look.sessionId, cx)
+    if (isRead) look.load(cx)
     else look.apply([{ type: 'tick' }], cx)
   })
   look.wake = { at, isRead, timer }

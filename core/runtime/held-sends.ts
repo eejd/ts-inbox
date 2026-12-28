@@ -1,11 +1,11 @@
-import { appliedCommands, confirmRemoteDelivery, hasCommandRows } from './remote-command-state'
+import { appliedCommands, confirmRemoteDelivery, hasCommandRows, reopenedOnRefusal } from './remote-command-state'
 import type { Delivery, LastAction, Session } from '../../types'
 import { recordPress } from '../view/pressed'
 import {
   doneWake,
+  isDoneNoticeDue,
   markSentToAgent,
-  refuseDoneNotification,
-  reopenOnFailure,
+  reopenRefusedDone,
   withFailure,
   withUnconfirmed,
 } from '../view/press-reducer'
@@ -41,7 +41,7 @@ function isJoinableAnswer(s: Session, id: string, last: LastAction): boolean {
 }
 
 /**
- * The held messages that are due, each as the rows that share it. Answers wait until none is still held for Undo,
+ * The held messages that are due, each as the rows that share it. Answers wait until none is still held for Cancel,
  * then go as one message, one line each, so the agent reads every answer as the person's own words in one prompt.
  */
 function dueSends(s: Session, now: number, applied: ReadonlySet<string>): string[][] {
@@ -50,7 +50,8 @@ function dueSends(s: Session, now: number, applied: ReadonlySet<string>): string
   )
   const isDue = (a: LastAction) => a.delivery?.state === 'held' && a.delivery.until <= now
   const answers = held.filter(([id, a]) => isJoinableAnswer(s, id, a)).sort(([, a], [, b]) => a.at - b.at)
-  const others = held.filter(row => !answers.includes(row) && isDue(row[1])).map(([id]) => [id])
+  const joined = new Set(answers)
+  const others = held.filter(row => !joined.has(row) && isDue(row[1])).map(([id]) => [id])
   const areAnswersDue = answers.length > 0 && answers.every(([, a]) => isDue(a))
 
   return areAnswersDue ? [...others, answers.map(([id]) => id)] : others
@@ -67,9 +68,10 @@ const deliveryIdOf = (last: LastAction | undefined) =>
   last?.delivery && 'id' in last.delivery ? last.delivery.id : undefined
 
 /** Whether a release is sending `last`'s message. */
-export function isReleasing(last: LastAction | undefined): boolean {
+export function isReleasing(last: LastAction | undefined, heldUntilRun = false): boolean {
   const id = deliveryIdOf(last)
-  return id !== undefined && releasing.has(id)
+  const release = id !== undefined ? releasing.get(id) : undefined
+  return release !== undefined && !(heldUntilRun && release.hasReachedHost)
 }
 
 /** Names the delivery a release sends, or with null, that it sends none. */
@@ -79,7 +81,7 @@ type Track = (deliveryId: string | null) => void
  * A running release. `delivered` resolves once its message reached `deliver`, which can wait a whole turn to return,
  * and never if it sends none. `done` settles once its outcome is recorded.
  */
-type Release = { delivered: Promise<void>; done: Promise<void> }
+type Release = { delivered: Promise<void>; done: Promise<void>; hasReachedHost: boolean }
 
 /**
  * Starts `release`, which names its delivery through `track` before its rows carry it, and calls `delivering` once it
@@ -90,14 +92,17 @@ function tracked(release: (track: Track, delivering: () => void) => Promise<void
   const delivered = new Promise<void>(resolve => (delivering = resolve))
   let ended: { resolve: () => void; reject: (err: unknown) => void } = { resolve: () => {}, reject: () => {} }
   const done = new Promise<void>((resolve, reject) => (ended = { resolve, reject }))
-  const started: Release = { delivered, done }
+  const started: Release = { delivered, done, hasReachedHost: false }
   let current: string | null = null
   const track: Track = deliveryId => {
-    if (current !== null) releasing.delete(current)
+    if (current !== null && releasing.get(current) === started) releasing.delete(current)
     current = deliveryId
     if (deliveryId !== null) releasing.set(deliveryId, started)
   }
-  release(track, delivering)
+  release(track, () => {
+    started.hasReachedHost = true
+    delivering()
+  })
     .finally(() => track(null))
     .then(ended.resolve, ended.reject)
 
@@ -107,15 +112,27 @@ function tracked(release: (track: Track, delivering: () => void) => Promise<void
 /** The held messages that are due in the saved session, each as the rows that share it. */
 async function dueNow<S extends Session>(host: WakeHost<S>, current?: S): Promise<string[][]> {
   const s = current ?? (await host.read())
+  if (!Object.values(s.lastActions).some(last => last.delivery?.state === 'held')) return []
   return dueSends(s, await host.now(), await appliedIn(host, s))
 }
 
 /**
- * Sends each answer and Fix whose Undo window has passed, as its press would have sent it. Undo drops a held press
+ * Sends each held message whose Cancel window has passed, as its press would have sent it. Cancel drops a held press
  * before this runs, so it sends nothing. A refused answer reopens its question, as a refused press does.
  */
-export async function releaseHeldSends<S extends Session>(host: WakeHost<S>, current?: S): Promise<void> {
-  for (const rows of await dueNow(host, current)) await releaseRows(host, rows, false).done
+export async function releaseHeldSends<S extends Session>(host: WakeHost<S>, current: S): Promise<S> {
+  const due = await dueNow(host, current)
+  if (!due.length) return current
+  const pending: Promise<void>[] = []
+  for (const rows of due) {
+    const release = releaseRows(host, rows, false)
+    if (due.length > 1 && waitsUntilDelivered(host)) {
+      await Promise.race([release.delivered, release.done])
+      pending.push(release.done)
+    } else await release.done
+  }
+  if (pending.length) await Promise.all(pending)
+  return host.read()
 }
 
 /**
@@ -127,7 +144,7 @@ const waitsUntilDelivered = (host: Pick<WakeHost<Session>, 'isDeliveryHeldUntilR
   host.isDeliveryHeldUntilRun === true
 
 /**
- * Sends the answers and Fixes whose Undo window has passed, then the Done notice that is due, as `releaseHeldSends`
+ * Sends the held messages whose Cancel window has passed, then the Done notice that is due, as `releaseHeldSends`
  * and `wakeForDone` do, for an Undo press. Each starts once the one before it recorded its outcome, and a failed
  * answer or Fix still lets the Done notice go. Returns once they all ended, or, as `waitsUntilDelivered` says, once the
  * first message reached `deliver`, while the rest go on.
@@ -150,7 +167,7 @@ export async function sendDueForPress<S extends Session>(host: WakeHost<S>): Pro
 }
 
 /**
- * Sends row `id`'s held message now, before Undo's window ends, or waits for the release already sending it. A second
+ * Sends row `id`'s held message now, before Cancel's window ends, or waits for the release already sending it. A second
  * press on the row replaces its last press, so the held message goes first, with its row, or it would never go.
  * `deliver` reads the row, since a host finds the act of the message's press there. It waits as `waitsUntilDelivered`
  * says: on a host whose `deliver` returns at once, a refusal still finds the row and marks it Not sent. A failure of
@@ -167,15 +184,14 @@ export async function releaseHeldSendEarly<S extends Session>(host: WakeHost<S>,
   await (isQuick ? ended : Promise.race([other.delivered, ended]))
 }
 
-/** Marks a held row Not sent with `reason`, and reopens an answer it closed, as a refused send does. */
+/** Marks a held row Not sent with `reason`, and opens it again as `reopenedOnRefusal` says. */
 function refusedHeld<S extends Session>(s: S, id: string, reason: string): S {
   const last = s.lastActions[id]
   if (last?.delivery?.state !== 'held') return s
 
   return {
-    ...s,
+    ...reopenedOnRefusal(s, id, last.at),
     lastActions: { ...s.lastActions, [id]: { ...last, delivery: { state: 'failed', reason } } },
-    ledger: last.kind === 'mark' ? reopenOnFailure(s.ledger, id, last.at) : s.ledger,
   }
 }
 
@@ -200,7 +216,7 @@ async function releaseTracked<S extends Session>(
   const applied = await appliedIn(host, await host.read())
   const started = await host
     .update(async s => {
-      // A host may run the change again on a newer session, where Undo or another release already took a row.
+      // A host may run the change again on a newer session, where Cancel or another release already took a row.
       attempt = null
       track(null)
       const now = await host.now()
@@ -225,7 +241,9 @@ async function releaseTracked<S extends Session>(
         id: deliveryId,
         sentAt: now,
       }
-      const sentRows = Object.fromEntries(rows.map(row => [row.id, { ...row.last, delivery }]))
+      // The turn that answers the message starts after it leaves, so a turn that ran while it was held does not count.
+      const { turnsStarted } = s.presence
+      const sentRows = Object.fromEntries(rows.map(row => [row.id, { ...row.last, turnsStarted, delivery }]))
 
       return {
         ...s,
@@ -257,14 +275,20 @@ async function releaseTracked<S extends Session>(
 
 /**
  * Tells the agent about rows closed with Done once their settle window has passed and no main-agent turn runs. A
- * refused message marks those rows with why, so they read "Not sent" and offer Undo.
+ * refused message opens those tasks again, and each reads "Not sent" with why.
  */
-export async function wakeForDone<S extends Session>(host: WakeHost<S>): Promise<void> {
-  await tracked((track, delivering) => wakeTracked(host, track, delivering)).done
+export async function wakeForDone<S extends Session>(host: WakeHost<S>, current: S): Promise<void> {
+  await tracked((track, delivering) => wakeTracked(host, track, delivering, current)).done
 }
 
-async function wakeTracked<S extends Session>(host: WakeHost<S>, track: Track, delivering: () => void): Promise<void> {
-  const first = await host.read()
+async function wakeTracked<S extends Session>(
+  host: WakeHost<S>,
+  track: Track,
+  delivering: () => void,
+  current?: S,
+): Promise<void> {
+  const first = current ?? (await host.read())
+  if (first.presence.isTurnRunning || !first.ledger.closed.some(c => isDoneNoticeDue(c, first.ledger.turn))) return
   const applied = await appliedIn(host, first)
   const check = async (s: S) =>
     doneWake(
@@ -290,8 +314,9 @@ async function wakeTracked<S extends Session>(host: WakeHost<S>, track: Track, d
     track(deliveryId)
     const lastActions = { ...s.lastActions }
     const sentAt = await host.now()
+    const woken = new Set(wake.ids)
     for (const closed of s.ledger.closed) {
-      if (!wake.ids.includes(closed.id)) continue
+      if (!woken.has(closed.id)) continue
       const previous = lastActions[closed.id]
       const last =
         previous?.kind === 'mark' && previous.action === 'done' && previous.at === closed.at
@@ -343,18 +368,19 @@ async function sendDeferred<S extends Session>(
 ): Promise<void> {
   if (!send) return
   const { deliveryId, text } = send
-  await confirmRemoteDelivery(host, started, deliveryId)
   const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(err))
-  const outcome: SendOutcome = await host.read().then(
-    s => {
-      const sending = host
-        .deliver(s, text, deliveryId)
-        .catch((err: unknown): SendOutcome => ({ state: 'unconfirmed', reason: reasonOf(err) }))
-      delivering()
-      return sending
-    },
-    (err: unknown): SendOutcome => ({ state: 'rejected', reason: reasonOf(err) }),
-  )
+  const outcome: SendOutcome = await confirmRemoteDelivery(host, started, deliveryId)
+    .then(() => host.read())
+    .then(
+      s => {
+        const sending = host
+          .deliver(s, text, deliveryId)
+          .catch((err: unknown): SendOutcome => ({ state: 'unconfirmed', reason: reasonOf(err) }))
+        delivering()
+        return sending
+      },
+      (err: unknown): SendOutcome => ({ state: 'rejected', reason: reasonOf(err) }),
+    )
   await recordDelivery(host, deliveryId, outcome, after => {
     if (outcome.state === 'accepted') return after
     if (outcome.state === 'unconfirmed') {
@@ -368,14 +394,14 @@ async function sendDeferred<S extends Session>(
         (actions, c) => withFailure(actions, [c.id], c.at, reason, deliveryId),
         after.lastActions,
       )
-      return { ...after, lastActions, ledger: refuseDoneNotification(after.ledger, deliveryId, reason) }
+      return { ...after, lastActions, ledger: reopenRefusedDone(after.ledger, deliveryId) }
     }
     return send.rows.reduce((failed, { id, at }) => {
       const lastActions = withFailure(failed.lastActions, [id], at, reason, deliveryId)
       const last = lastActions[id]
-      const isFailedAnswer =
-        last?.kind === 'mark' && last.delivery?.state === 'failed' && last.delivery.id === deliveryId
-      return { ...failed, lastActions, ledger: isFailedAnswer ? reopenOnFailure(failed.ledger, id, at) : failed.ledger }
+      const isRefusedHere = last?.delivery?.state === 'failed' && last.delivery.id === deliveryId
+
+      return { ...(isRefusedHere ? reopenedOnRefusal(failed, id, at) : failed), lastActions }
     }, after)
   })
 }

@@ -81,7 +81,10 @@ test('a press message hc send typed arrives as the exact prompt and reads arrive
       const parsed = parseHook(JSON.stringify(payload))
       if (parsed.kind === 'unreadable') throw new Error(parsed.why)
       const before = await host.read()
-      const r = turnEvents(tracker, parsed, before.presence.isTurnRunning)
+      const r = turnEvents(tracker, parsed, {
+        isTurnRunning: before.presence.isTurnRunning,
+        isStartedByAgy: false,
+      })
       tracker = r.tracker
       const sentBy: unknown[] = []
       for (const e of r.events)
@@ -115,12 +118,29 @@ test('a press message hc send typed arrives as the exact prompt and reads arrive
     expect(sends).toEqual([['hc', 'send', 't31', message]])
     expect((await rowsNow()).deliveries).toEqual(['queued'])
 
-    const [sentBy] = await hook({ ...preInvocation, lastUserInput: message })
+    const [sentBy] = await hook({ ...preInvocation, lastUserInput: `/plan ${message}` })
     await waking
     expect(sentBy).toMatchObject({ press: { action: 'answer', id: question.id } })
     expect(await rowsNow()).toEqual({ rows: ['Use Node or Python?: settled'], deliveries: ['arrived'] })
     expect((await host.read()).presence.lastTypedMessageAt).toBe(typedAt)
   }))
+
+test('a prompt starts a turn of the person’s unless another agent sent it, and a turn agy starts itself counts none', () => {
+  const context = { now: 1, isOpen: false, reply: '' }
+  const prompted = (s: AgyState, text: string) =>
+    applyTurnEvent(
+      s,
+      { kind: 'prompt', session: 'c1', text, cwd: null, transcriptPath: null, initialNumSteps: null },
+      context,
+    ).state
+  const typed = prompted(emptyAgyState('c1'), 'Add a greeting CLI')
+  const continued = applyTurnEvent(
+    prompted(typed, '<hc from="t9">CI is green</hc>'),
+    { kind: 'continuation', session: 'c1', cwd: null, transcriptPath: null, initialNumSteps: null },
+    context,
+  ).state
+  expect([continued.ledger.turn, continued.ledger.personTurns]).toEqual([2, [1]])
+})
 
 test("a turn's end passes the shown tab into the exchange's screen text", () => {
   const running = applyTurnEvent(

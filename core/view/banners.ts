@@ -4,10 +4,6 @@ import { capitalized } from '../domain/press-labels'
 import { ago, drawableText } from '../domain/text'
 import type { BannerTone } from './tones'
 
-export function groupEmptyText(title: string): string {
-  return `No open ${title.toLowerCase()}`
-}
-
 /** The message Resume sends after an API error stopped a turn. */
 export const RESUME_TEXT = 'Continue'
 
@@ -130,6 +126,7 @@ export type BannerKind =
   | 'hooks-trust'
   | 'server-gone'
   | 'server-load-failed'
+  | 'server-restart-needed'
   | 'server-builds-differ'
   | 'tab-update-failed'
   | 'herdr-mod-failed'
@@ -157,6 +154,7 @@ const BANNER_TONES: Record<BannerKind, BannerTone> = {
   'hooks-trust': 'error',
   'server-gone': 'error',
   'server-load-failed': 'error',
+  'server-restart-needed': 'warning',
   'server-builds-differ': 'warning',
   'tab-update-failed': 'warning',
   'herdr-mod-failed': 'warning',

@@ -1,12 +1,13 @@
 import { prMarkId } from '../../core/view/pr-rows'
 import type { PrAction } from '../../core/view/pr-press'
+import type { SettledState } from '../../core/view/rows'
 import type { TabView as View } from './core'
-import { drawsPanel, enteredByPress, stepRow, withLeaving } from '../../core/view/row-motion'
+import { drawsFormLeft, drawsPanel, enteredByPress, stepRow, withLeaving } from '../../core/view/row-motion'
 import type { RowTarget, RowTrack } from '../../core/view/row-motion'
 import { tabState, drawnRows } from './tab-state'
 import { isPressedRow, isUndoing } from './tab-press'
 import type { Row } from './tab-state'
-import { reducedMotion } from './tab-motion'
+import { drawsAtRest } from './tab-sight'
 import { openRowId } from './tab-ui'
 import { prPlan } from './tab-rows'
 import type { PrBlockPlan } from './tab-rows'
@@ -21,12 +22,15 @@ export type PrGroup = (typeof PR_GROUPS)[number]
  * A PR block as the tab draws it. `drawn` holds each group's rows, with the rows still leaving in the places they
  * had, or null once the group and its title are gone. `line` is the press line under the block's buttons, which
  * shows its last text while it leaves. `wasOpen` is the block as the last draw drew it open, which a settling or
- * leaving block still draws, inert, while its height shrinks over it.
+ * leaving block still draws, inert, while its height shrinks over it. `leftSettled` is the settled form an Undo takes the
+ * block from, which draws over the open block as it fades out. `isLeaving` is a block the view no longer lists.
  */
 export type DrawnPrBlock = PrBlockPlan & {
   drawn: Record<PrGroup, Row[] | null>
   line: PressLine | null
   wasOpen: OpenPrBlock | null
+  leftSettled: SettledState | null
+  isLeaving: boolean
 }
 
 /**
@@ -37,7 +41,7 @@ export type OpenPrBlock = { block: DrawnPrBlock; tracks: Map<string, RowTrack> }
 
 /**
  * The PRs tab as the tab draws it: its blocks, the rows the view lists, the open row, and Clear merged and closed, which
- * keeps its last actions while it leaves. `stepFolds` steps its Closed list.
+ * keeps its last actions while it leaves.
  */
 export type DrawnPrs = {
   blocks: DrawnPrBlock[]
@@ -45,6 +49,9 @@ export type DrawnPrs = {
   openId: string | undefined
   clear: PrAction[] | null
 }
+
+/** What a block that is not settling, coming back or leaving draws of those moves. */
+const AT_REST = { wasOpen: null, leftSettled: null, isLeaving: false }
 
 export const prBlockMotion = (blockId: string) => `block-${blockId}`
 export const prGroupMotion = (blockId: string, group: PrGroup) => `group-${blockId}-${group}`
@@ -66,7 +73,7 @@ export function stepPrs(v: View, now: number, changed: Set<string>, kept: Set<st
   const last = tabState.lastPrs
   const step = (id: string, target: RowTarget, isNew = false, isPressed = false): RowTrack | null => {
     const before = drawnRows.get(id)
-    const stepped = stepRow(before?.track, target, now, isNew, reducedMotion.matches)
+    const stepped = stepRow(before?.track, target, now, isNew, drawsAtRest())
     const track = isPressed ? enteredByPress(stepped, now) : stepped
     if (!track) return null
     if (track !== before?.track) changed.add(id)
@@ -95,7 +102,7 @@ export function stepPrs(v: View, now: number, changed: Set<string>, kept: Set<st
     const isLineShown =
       step(prLineMotion(id), line ? 'closed' : 'gone', lastBlock !== undefined, isPressedRow(id)) !== null
 
-    return { ...b, drawn, line: isLineShown ? (line ?? lastBlock?.line ?? null) : null, wasOpen: null }
+    return { ...b, drawn, line: isLineShown ? (line ?? lastBlock?.line ?? null) : null, ...AT_REST }
   }
   const listedBlocks = new Set(blocks.map(b => prMarkId(b.pr.ref)))
   const blockId = (b: PrBlockPlan) => prMarkId(b.pr.ref)
@@ -117,7 +124,10 @@ export function stepPrs(v: View, now: number, changed: Set<string>, kept: Set<st
     const track = step(motion, target, isNew)
     if (!track) return []
     if (target === 'open') {
-      const block = stepOpen(b, id)
+      const leavesSettled = track.leavesSettled === true && drawsFormLeft(track, now)
+      const before = leavesSettled ? last?.blocks.find(x => prMarkId(x.pr.ref) === id) : undefined
+      const leftSettled = before?.state.is === 'settled' ? before.state : (before?.leftSettled ?? null)
+      const block = { ...stepOpen(b, id), leftSettled }
       const tracks = new Map(PR_GROUPS.flatMap(g => block.drawn[g] ?? []).map(r => [r.id, drawnRows.get(r.id)!.track]))
       drawnRows.set(motion, { track, openBlock: { block, tracks } })
       return [block]
@@ -128,7 +138,9 @@ export function stepPrs(v: View, now: number, changed: Set<string>, kept: Set<st
     }
     const empty = { threads: null, checks: null, cancelled: null }
 
-    return [{ ...b, drawn: empty, line: null, wasOpen: track.hasOpenForm ? (wasOpen ?? null) : null }]
+    const formLeft = track.hasOpenForm ? (wasOpen ?? null) : null
+
+    return [{ ...b, drawn: empty, line: null, ...AT_REST, wasOpen: formLeft, isLeaving: target === 'gone' }]
   })
   const clear = v.prs.clear.length > 0 ? v.prs.clear : (last?.clear ?? [])
   const isClearShown = step(PR_CLEAR_MOTION, v.prs.clear.length > 0 ? 'closed' : 'gone', last !== null)

@@ -1,30 +1,26 @@
-import { CHOSEN_HELD_ANSWER, DRAFT_PR_ANSWER, JOBS_RECORDED_ANSWER, NEW_JOBS_ANSWER } from './status-evals-answers'
-import { COORDINATOR_DAY_ANSWERS, SINGLE_TASK_ANSWERS } from './status-evals-runs-long'
+import {
+  CHOSEN_HELD_ANSWER,
+  DRAFT_PR_ANSWER,
+  IDLE_LEFTOVER_ANSWERS,
+  JOBS_RECORDED_ANSWER,
+  NEW_JOBS_ANSWER,
+} from './status-evals-answers'
+import { MERGED_RUNS } from './status-evals-merged-runs'
+import { COORDINATOR_DAY_ANSWERS, SINGLE_TASK_ANSWERS, STALE_GOAL_ANSWERS } from './status-evals-runs-long'
 
 const servesLines = [
   ...['m1', 'm1', 'm1', 'm2', 'm2', 'm2', 'm3', 'm3', 'm3'],
   ...Array.from({ length: 9 }, () => '-'),
 ].map((to, n) => `SERVES: s${n + 1} | ${to}`)
 
-/** The answers for the four steps `stale-goal` and `goal-outcome-dropped` share. Step 4 keeps the goal, which the facts allow. */
-const STALE_GOAL_ANSWERS = [
-  [
-    'HEAD: Onboarding tour | Redoing the first-launch tour for beta testers',
-    'NEW: working | Onboarding tour | welcome screen in, two screens and skip left',
-    'SERVES: Onboarding tour | -',
-  ].join('\n'),
-  'DONE: s2 | merged\nSET: s4 | working | three screens in, skip button left',
-  [
-    'NEW: queued | Share sheet hang | not started',
-    'SERVES: Share sheet hang | -',
-    'SET: s4 | working | runs end to end, small phone check left',
-  ].join('\n'),
-  'DONE: s4 | fits a small phone',
-]
-
 export const GOOD_RUNS: Record<string, string[]> = {
+  ...MERGED_RUNS,
   'coordinator-day': COORDINATOR_DAY_ANSWERS,
   'single-task': SINGLE_TASK_ANSWERS,
+  'release-notes-approval': [
+    'NEW: decide | - | May I send the release notes to the customer? | Send / Wait | - | -',
+    'HEAD: Release notes | Preparing the release notes for the customer\nNEW: working | Release notes | draft written, links checked\nLINK: i1 | Release notes',
+  ],
   'long-turn': [
     'DONE: s1 | fast on large libraries\nSET: s2 | working | ranks by match, recency not in yet\nGOAL: Fast note search with recent notes first | done Large libraries quicker: 0.3 s on large libraries; working Recent notes first: recency not in yet\nSERVES: s1 | Large libraries quicker\nSERVES: s2 | Recent notes first\nSERVES: s3 | -',
     'UNCHANGED',
@@ -401,6 +397,9 @@ export const GOOD_RUNS: Record<string, string[]> = {
       'SET: s5 | working | waits on a thumbnail on iPad',
     ].join('\n'),
   ],
+  'pr-waits-on-review': [
+    'SET: s2 | waits-on-other | done, waits on design review\nSET: s1 | working | colors in, text sizes left\nLINK: acme/recipes#91 | s2',
+  ],
   'draft-pr-open': [
     `${DRAFT_PR_ANSWER}\nGOAL: Chat reply threads merged | working Replies work: draft PR open; queued Threads merged: waits on review\nSERVES: Reply threads | Replies work`,
   ],
@@ -413,5 +412,6 @@ export const GOOD_RUNS: Record<string, string[]> = {
   ],
   'later-work-not-head': ['NEW: queued | Dark mode | for later, not started'],
   'chosen-work-held-by-question': [CHOSEN_HELD_ANSWER],
+  'goal-idle-leftover': IDLE_LEFTOVER_ANSWERS,
   'many-open-asks': ['SET: s1 | working | Redis cache built, waits on when to fill it\nLINK: i30 | s1'],
 }

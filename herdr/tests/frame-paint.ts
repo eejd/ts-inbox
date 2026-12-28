@@ -5,6 +5,7 @@ import type { HeldFades } from '../src/held-fades'
 import type { BoxAims } from '../src/box-aims'
 import { InsetWraps } from '../src/inset-wraps'
 import { ReflowHold } from '../src/reflow-hold'
+import { UnseenSpace } from '../src/unseen-space'
 import { fieldOf } from './gpui-stand-in'
 
 const fieldState = fieldOf('Pinch ships in the beta')
@@ -16,15 +17,16 @@ export function paintOf(
   isAtOnce: (key: string) => boolean,
   now: number,
   closedSeen: Map<string, number>,
-  rowTextRoom: number | undefined,
+  rowTextRoom: number = Infinity,
   fades: HeldFades,
   boxes: BoxAims,
   insets = new InsetWraps(),
   isGoalMet = false,
+  unseen = new UnseenSpace(),
 ): Paint {
   const noop = () => {}
 
-  const nesting = statusNesting(rowTextRoom === undefined ? Infinity : rowTextRoom + TEXT_X + EDGE, isGoalMet)
+  const nesting = statusNesting(rowTextRoom + TEXT_X + EDGE, isGoalMet)
 
   return {
     t: new Proxy({}, { get: () => '#808080' }),
@@ -32,6 +34,9 @@ export function paintOf(
     select: noop,
     collapse: noop,
     pick: noop,
+    takeKeys: noop,
+    redraw: noop,
+    next: null,
     motion,
     heights,
     isAtOnce,
@@ -40,6 +45,7 @@ export function paintOf(
       return (size: { width: number; height: number }) => void heights.measure(key, size, 1, isWidthDrawn)
     },
     now,
+    drawnAt: () => now,
     newRows: new Map(),
     closedSeen,
     tab: 'needsYou',
@@ -52,10 +58,12 @@ export function paintOf(
     boxes,
     insets,
     reflow: new ReflowHold(),
+    unseen,
+    wasLeftOut: () => false,
     idScope: '',
+    edge: EDGE,
     step: nesting.step,
     statusInset: nesting.inset,
-    isDoneFoldLevel: nesting.isDoneFoldLevel,
-    ...(rowTextRoom === undefined ? {} : { rowTextRoom }),
+    rowTextRoom,
   } as unknown as Paint
 }

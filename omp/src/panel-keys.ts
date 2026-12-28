@@ -15,7 +15,7 @@ import { withUnshownReplies } from '../../core/view/unshown-press'
 import { entriesOf } from './panel-entries'
 import { focusOf, isSelectable, isShut, linesOf, pageFocus, waitsOf } from './panel-lines'
 import type { Button, Line } from './panel-lines'
-import { collapsedIn, earlierPressesOf } from './panel-text'
+import { collapsedIn } from './panel-text'
 import type { LocalPress, PanelScreen, PanelUi } from './panel'
 
 type Local = Pick<PanelUi, 'focus' | 'resuming' | 'resumeFailure' | 'opened' | 'pageTop' | 'pageReveal'>
@@ -167,10 +167,6 @@ function rowTabKey(screen: PanelScreen, ui: PanelUi, lines: Line[], selected: Li
   if (isShut(selected, ui) && selected.row !== null && key === 'enter')
     return { events: [{ type: 'collapse', id: selected.id, isCollapsed: false } as UiEvent] }
   if (selected.isCollapsed) return {}
-  if (selected.fold && key === 'enter')
-    return { events: [{ type: 'fold', fold: selected.fold, isOpen: !ui.unfolded.includes(selected.fold) } as UiEvent] }
-  if (selected.earlierOf && key === 'enter')
-    return { events: [{ type: 'earlier', fold: selected.earlierOf } as UiEvent] }
   if (isShut(selected, ui)) return key === 'enter' ? { patch: { opened: selected.id } } : {}
   if (selected.buttons.length === 0) return {}
   if (key === 'left' || key === 'right') {
@@ -178,7 +174,8 @@ function rowTabKey(screen: PanelScreen, ui: PanelUi, lines: Line[], selected: Li
     return { patch: { focus: { rowId: selected.id, index } } }
   }
   const button = key === 'enter' ? selected.buttons[focusOf(selected, ui)] : selected.buttons.find(b => b.key === key)
-  if (!button || isGuardedPress(ui, ui.tab, selected.id, 'key', now)) return {}
+  const isReplyLetter = key !== 'enter' && button?.press.action === 'type'
+  if (!button || (!isReplyLetter && isGuardedPress(ui, ui.tab, selected.id, 'key', now))) return {}
 
   return activate(screen, ui, selected, button)
 }
@@ -263,9 +260,8 @@ function pageKey(screen: PanelScreen, ui: PanelUi, key: string): KeyPlan | null 
   const page = screen.view.statusPage
   const isUnfolded = (id: string) => ui.statusUnfolded.includes(id)
   const isCollapsed = collapsedIn(screen.view)
-  const presses = earlierPressesOf(ui)
-  const rows = statusKeyRows(page, isUnfolded, isCollapsed, presses)
-  const row = statusSelected(page, ui.statusSelection, isUnfolded, isCollapsed, presses)
+  const rows = statusKeyRows(page, isUnfolded, isCollapsed)
+  const row = statusSelected(page, ui.statusSelection, isUnfolded, isCollapsed)
   if (!row) return null
   const select = (id: string): UiEvent => ({ type: 'select', tab: 'overview', id, by: 'key' })
   if (key === 'j' || key === 'k') {
@@ -291,10 +287,9 @@ function pageKey(screen: PanelScreen, ui: PanelUi, key: string): KeyPlan | null 
   if (!pressed) return null
   const { press } = pressed
   if (press.action === 'toggle-collapse') return null
-  if (press.action === 'show-ask') return { events: [{ type: 'show-ask', id: press.askId, by: 'key' }] }
+  if (press.action === 'show-row') return { events: [{ type: 'show-row', tab: press.tab, id: press.id, by: 'key' }] }
   if (press.action === 'toggle-fold')
     return { events: [select(row.id), { type: 'status-fold', id: press.foldId, isOpen: !isUnfolded(press.foldId) }] }
-  if (press.action === 'show-earlier') return { events: [select(row.id), { type: 'status-earlier', id: press.foldId }] }
   if (press.action === 'type-goal')
     return {
       events: [select(row.id), { type: 'open-field', id: GOAL_KEYS_ID, seed: press.text }],

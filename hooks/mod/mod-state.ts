@@ -17,6 +17,10 @@ class PaneState {
   uiQueue: Promise<void> = Promise.resolve()
   /** The one timer the controller asks for. `isRead` when the view changes then, not only a drawn frame. */
   uiWake: { at: number; isRead: boolean; timer: Timer } | null = null
+  /** The save of what the person typed that is due, or null. */
+  typedSave: Timer | null = null
+  desktopSave?: Promise<void>
+  desktopSaveAgain = false
   /** The terminal look draws the pane, so the timer keeps its frames and steps while desktop draws beside it. */
   drawsTerminal = false
   /** The terminal drew the last frame. A frame due before then waits for that render, so no frame supersedes it. */
@@ -86,8 +90,8 @@ export function suspendUndoReveal(): number {
 class SessionState {
   /** The conversation whose first prompt has had the Status's head and open subjects carried beside it. */
   carriedFor: string | null = null
-  /** Why the last conversation ended, until the next conversation loads. */
-  endReason: string | null = null
+  /** A fork can inherit the last conversation even after its writable owner is gone. */
+  ended: { id: string; reason: string } | null = null
   stepTexts: string[] = []
   /** True while session.state reports that Claude Code waits on a permission dialog. */
   isAskingPermission = false
@@ -141,6 +145,8 @@ class ModState {
   queue: Promise<void> = Promise.resolve()
   toolsRefused = false
   version: string | null = null
+  /** The Claude Code release the session runs, such as `2.1.337`, or '' when it cannot be told. */
+  engineRelease = ''
   /** Whether the installed copy holds `NEXT_BUILD_MARK`, which adds "next" to the version label and keeps Status call records. */
   isNextBuild = false
   /** Where a next build keeps its Status call records, or null on a release build. */

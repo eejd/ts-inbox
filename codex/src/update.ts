@@ -73,7 +73,7 @@ const OFF = [
  * where the person's own Codex never reads it. Null when the person has no `auth.json`, as with a keyring sign-in, or
  * when the link cannot be made: the model then runs in their own home.
  */
-async function modelHome(dir: string, personHome: string): Promise<string | null> {
+async function modelHome(dir: string, personHome: string, keepSignIn: boolean): Promise<string | null> {
   const auth = join(personHome, 'auth.json')
   const hasSignInFile = await access(auth).then(
     () => true,
@@ -86,7 +86,7 @@ async function modelHome(dir: string, personHome: string): Promise<string | null
     await mkdir(home, { recursive: true })
     const isLinked = (await readlink(link).catch(() => null)) === auth
     if (isLinked) return home
-    await keepNewerSignIn(link, auth)
+    if (keepSignIn) await keepNewerSignIn(link, auth)
     const made = `${link}.${randomUUID()}`
     await symlink(auth, made)
     await rename(made, link)
@@ -113,13 +113,23 @@ async function keepNewerSignIn(link: string, auth: string): Promise<void> {
  * when the command failed and `no-reply` when it exited 0 and wrote no reply. `personHome` is the person's Codex home,
  * which holds their sign-in.
  */
-export function codexAsk(exec: RunWithInput, cli: string, dir: string, personHome: string): Ask {
+export function codexAsk(
+  exec: RunWithInput,
+  cli: string,
+  dir: string,
+  personHome: string,
+  opts: { strictHome?: boolean; keepSignIn?: boolean } = {},
+): Ask {
+  const strictHome = opts.strictHome ?? false
+  const keepSignIn = opts.keepSignIn ?? true
   return async (prompt, instructions, _kind, report) => {
     const work = join(dir, 'exec')
     const system = join(dir, `inbox-system-${createHash('sha256').update(instructions).digest('hex').slice(0, 12)}.md`)
     const out = join(work, `reply-${randomUUID()}.txt`)
     await mkdir(work, { recursive: true })
-    const home = await modelHome(dir, personHome)
+    const home = await modelHome(dir, personHome, keepSignIn)
+    if (strictHome && home === null)
+      throw new Error(`Codex eval needs a linkable auth.json in ${join(personHome, 'auth.json')}`)
     if ((await readFile(system, 'utf8').catch(() => '')) !== instructions) await writeFile(system, instructions)
     let off = [...OFF]
     for (let tries = 0; tries <= OFF.length; tries += 1) {
@@ -227,6 +237,18 @@ export const refreshStatus = (
     records,
   })
 
+function onlyRunningTurn(s: SessionState, turn: string): boolean {
+  return (
+    s.presence.isTurnRunning &&
+    s.presence.turnsStarted === 1 &&
+    s.heard.promptTurns.at(-1) === turn &&
+    s.presence.ledgerState === 'behind' &&
+    !s.presence.hasDroppedReply &&
+    !s.pending.length &&
+    !s.coveredTurn
+  )
+}
+
 export const runUpdates = (
   dir: string,
   sessionId: string,
@@ -249,16 +271,32 @@ export const runUpdates = (
     delegate,
     ...(asksBelow ? { asksBelow } : {}),
     ...(previews ? { previews } : {}),
-    catchUp: async s => {
+    canReadBeforeTurn: true,
+    catchUp: async (s, canAsk) => {
+      const running = s.presence.isTurnRunning
+      const before = running && s.turn.person !== null ? s.heard.promptTurns.at(-1) : undefined
+      if (running && (!before || s.coveredTurn === before)) return { kind: 'deferred' }
       const isMoved = (await withCurrentRollout(s)) !== s
       const path = isMoved ? (await store.update(withCurrentRollout)).transcriptPath : s.transcriptPath
 
+      const history = await readRollout(path, s.root, before)
+      if (before && !history?.conversation) {
+        if (history?.earlierTurns === 0 && onlyRunningTurn(s, before)) {
+          await store.update(current =>
+            onlyRunningTurn(current, before)
+              ? { ...current, presence: { ...current.presence, ledgerState: 'current' } }
+              : current,
+          )
+        }
+        return { kind: 'deferred' }
+      }
       return askOverConversation(
         { ask, now: store.now },
         CODEX,
         s,
         screenText(CODEX, isTabOpen(s, now()), screenTabOf(s.shownTab)),
-        (await readRollout(path, s.root))?.conversation ?? null,
+        history?.conversation ?? null,
+        canAsk,
       )
     },
   })

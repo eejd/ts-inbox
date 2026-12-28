@@ -90,7 +90,6 @@ export const CLAUDE_CODE: Client = {
     'pr-order': { kind: 'full' },
     'pr-rank-again': { kind: 'full' },
     'clear-merged-and-closed-prs': { kind: 'full' },
-    'pr-closed-list': { kind: 'full' },
     'pr-check-rerun': { kind: 'full' },
     'pr-fetch-notice': { kind: 'full' },
     'help-page': {
@@ -99,8 +98,14 @@ export const CLAUDE_CODE: Client = {
         "The engine binds only a digit or a lowercase letter as a Button's hotkey, so no key opens the terminal's Help. The desktop pane takes no keys, so its Help lists only the marks.",
     },
     'status-view-ask': { kind: 'full' },
+    'status-view-link': { kind: 'full' },
+    'status-waits-on-pr': { kind: 'full' },
     'status-goal': { kind: 'full' },
-    'status-done-fold': { kind: 'full' },
+    'goal-bar': {
+      kind: 'different',
+      reason:
+        'The terminal draws the segments as lines of text and desktop as flat boxes with square ends. Both change in one draw.',
+    },
     'status-named-fold': { kind: 'full' },
     'status-faint-text': {
       kind: 'different',
@@ -155,5 +160,10 @@ export const CLAUDE_CODE: Client = {
         'Draws one conversation, which has no All scope; Resume all in Herdr and Exact resumes its stopped sessions.',
     },
     'not-taking-presses': { kind: 'full' },
+    'fault-report': { kind: 'full' },
+    'next-session': {
+      kind: 'unsupported',
+      reason: 'A pane draws one conversation and knows of no other session, so an empty tab points to none.',
+    },
   },
 }

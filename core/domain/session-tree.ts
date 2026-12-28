@@ -22,6 +22,8 @@ export type SummaryAsk = {
   title: string
   context: string | null
   options: readonly string[]
+  /** What each option does, by option, for those with a note. Absent when none has one, and from an older summary. */
+  optionDescriptions?: Readonly<Record<string, string>>
   rec: string | null
   recReason: string | null
   isDesignChoice: boolean
@@ -63,12 +65,16 @@ export type SummaryPr = {
   headSha: string | null
   /** The PR's own page, as its forge gave it. Absent from a summary written before the inbox sent it. */
   url?: string
+  /** Whether it waits on the person, by the rule the PRs tab counts by. Absent from an earlier build's summary. */
+  needsYou?: boolean
 }
 
 export type SummaryDelegate = {
   name: string
   status: 'working' | 'blocked' | 'finished'
   summary: string | null
+  /** The helper's id in its session's Status, which the `ref` of its `LiveTerminal` equals. */
+  ref?: string
 }
 
 export type LocalPressOutcome = {
@@ -104,6 +110,8 @@ export type SessionSummary = {
   findings: readonly SummaryFinding[]
   prs: readonly SummaryPr[]
   delegates: readonly SummaryDelegate[]
+  /** The session carries the coordinator label. `role` also says coordinator for one that only ran a helper. */
+  hasCoordinatorLabel?: true
   unreachableSince: number | null
   unreachableWhy: string | null
   capabilities: { canFocus: boolean; remoteActions: readonly string[] }
@@ -161,7 +169,8 @@ export function parseScopeKey(raw: string): Scope | null {
 }
 
 const LEADING_STATUS_GLYPHS = /^[\s\u2800-\u28ff\uFE0E\uFE0F✳✦✧✱✲✴✵✶✷✸✹●○◌◎◐◑◒◓◔◕⏳🔄•·◦]+/u
-const TRAILING_AGENT_SUFFIX = /\s+(?:[-–—·]\s+|\()?(?:Claude(?:\s+Code)?|Codex)\)?$/i
+/** An agent's name set off at the end of a session's name, as "· Claude" or "(Codex)". */
+const TRAILING_AGENT_SUFFIX = /\s+(?:[-–—·]\s+|\()(?:Claude(?:\s+Code)?|Codex)\)?$/i
 const TRAILING_COORD_SESSION = /\s+coordinator\s+session$/i
 
 /** True when `node` or any descendant is not in `'ended'` state. */
@@ -254,6 +263,26 @@ export function sessionDisplayName(raw: string | null | undefined, fallback?: st
   if (cleaned) return cleaned
   const cleanedFallback = cleanDisplayCandidate(fallback)
   return cleanedFallback || 'Session'
+}
+
+/** A home folder on macOS, Linux or Windows, whose name is its owner's. */
+const HOME_FOLDER = /^(([a-z]:)?[/\\](users|home)[/\\][^/\\]+|\/root)[/\\]*$/i
+
+/** What a session goes by when nothing names it: its folder, or its agent when it runs in the home folder or none. */
+export function untitledSessionName(folder: string | null | undefined, agent: string): string {
+  if (!folder || HOME_FOLDER.test(folder)) return agent
+  return folder.split(/[/\\]/).findLast(part => part !== '') ?? agent
+}
+
+/**
+ * A session's name under one that runs it, without that one's name before brackets: "inbox [0.11.0 live pass]" under
+ * "inbox" reads "0.11.0 live pass". `above` names the sessions it sits under.
+ */
+export function nameUnderSession(name: string, above: readonly string[]): string {
+  const [, session, own] = name.match(/^(.+?)\s*\[(.+)\]$/) ?? []
+  const isNamedAfterOne = above.some(a => a.toLowerCase() === session?.toLowerCase())
+
+  return own?.trim() && isNamedAfterOne ? own.trim() : name
 }
 
 /**

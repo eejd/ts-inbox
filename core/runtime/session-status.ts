@@ -9,7 +9,10 @@ import type { AskBelow } from '../domain/ask-match'
 import { lookEnded, lookReported, lookStarted } from '../domain/status-children'
 import type { ReportedLook, ShownRows } from '../domain/status-children'
 import { applyStatus } from '../domain/status-ops'
+import { openStatusPrs } from '../domain/status-prs'
+import type { StatusPrs } from '../domain/status-prs'
 import type { StatusAnswer } from '../domain/status'
+import { endedLinkedPrs } from '../view/pr-ended'
 import type { Ledger, SessionStatus, StatusFailure, Session } from '../../types'
 
 /**
@@ -22,10 +25,24 @@ export function isStatusCallCurrent(s: Session, appliedAfter: number): boolean {
 }
 
 /**
+ * The session's PRs as a Status answer applies. The link of an ended PR goes only when the call read it as ended, in
+ * `readEnded`, so one that merged while the call ran is left for the next call to read.
+ */
+export function statusPrsOf(
+  s: Pick<Session, 'ledger' | 'prViews' | 'lastActions'>,
+  readEnded: readonly string[] = endedLinkedPrs(s).map(pr => pr.ref),
+): StatusPrs {
+  const ended = endedLinkedPrs(s).map(pr => pr.ref)
+
+  return { open: openStatusPrs(s), ended: new Set(ended.filter(ref => readEnded.includes(ref))) }
+}
+
+/**
  * Writes the Status call's answer for an update that is already applied. `appliedAfter` is the session's
  * `turnsApplied` when the update landed. The answer is dropped unless `isStatusCallCurrent`. A saved failure stays
  * until a catch-up call writes (`isCatchUp` also covers a run that cannot catch up), since only a catch-up reads the exchange the failed call missed. `readAt` is when the call read the
  * Status. `readSetAt` is when the goal the call read was set, and `readRemovedAt` when the person made the removal it read.
+ * `readEnded` are the linked PRs it read as merged or closed.
  */
 export function appliedStatus<S extends Session>(
   s: S,
@@ -34,12 +51,21 @@ export function appliedStatus<S extends Session>(
   now: number,
   readSetAt: number | null = s.ledger.overview?.goal?.setAt ?? null,
   isCatchUp = false,
-  readAt = now,
+  readAt: number | null = now,
   readRemovedAt: number | null = s.ledger.overview?.goalRemoved?.removedAt ?? null,
+  readEnded?: readonly string[],
 ): S {
   if (!isStatusCallCurrent(s, appliedAfter)) return s
   const askIds = new Set(s.ledger.items.map(i => i.id))
-  const applied = applyStatus(s.ledger.overview, answer, now, askIds, readSetAt, readRemovedAt)
+  const applied = applyStatus(
+    s.ledger.overview,
+    answer,
+    now,
+    askIds,
+    readSetAt,
+    readRemovedAt,
+    statusPrsOf(s, readEnded),
+  )
 
   return {
     ...s,
@@ -98,8 +124,7 @@ export function claimedStatusRefresh<S extends Session>(s: S, now: number): S {
 
 /**
  * Whether the ledger or the Status may have missed a turn: a failed or behind update, turns that started with no
- * exchange waiting, or a failed Status call while a new exchange waits. Not while a turn runs, since that turn has not
- * ended yet. A Status failure catches up at the next reply. After each failed catch-up, the next waits twice as many
+ * exchange waiting, or a failed Status call while a new exchange waits. A running turn is left out or the read waits for it to end. A Status failure catches up at the next reply. After each failed catch-up, the next waits twice as many
  * turns: 2, then 4, then 8.
  */
 export function needsCatchUp(s: Session): boolean {

@@ -1,13 +1,15 @@
 import { publishedSessionPath } from '../../core/remote/herdr'
-import { readSessionFile } from '../../core/remote/herdr-read'
+import { isTooLargeError, readSession, readSessionFile } from '../../core/remote/herdr-read'
 import type { ReadSession } from '../../core/remote/herdr-read'
 import type { HerdrCalls } from './io'
 import { REMOTE_APP_HOME, REMOTE_SUM } from './machine'
 import { isWindowsPath } from '../../core/domain/local-paths'
-import type { QueueIo } from './press-queue'
+import { CutTries, ownStep } from './own-step'
+import type { QueueIo } from './queue-io'
+import type { HeldRead } from './reads'
 
-/** A session the look cannot read where it is, with why. */
-export type Unsupported = { is: 'unsupported'; why: string }
+/** A session on a Windows machine, which the look cannot read from another machine. */
+export type Unsupported = { is: 'unsupported' }
 
 /**
  * What reading the session gave: its file as read, `unchanged` when a check found the file as the last read left it,
@@ -19,10 +21,7 @@ export type PlaceRead = ReadSession | Unsupported | { is: 'unchanged' } | { is: 
  * Why a session on another machine whose app home is a Windows path is not read: a read there runs `cksum`, and a
  * press is written through `sh`, which a Windows machine may not have.
  */
-const WINDOWS_MACHINE: Unsupported = {
-  is: 'unsupported',
-  why: 'Reading an inbox on a Windows machine from another machine is not supported yet.',
-}
+const WINDOWS_MACHINE: Unsupported = { is: 'unsupported' }
 
 /** What a read waits with: `sleep` for a pause, and `timer.after` for a deadline it cancels once its answer comes. */
 export type ReadClock = {
@@ -39,8 +38,39 @@ export type Place = {
   io: QueueIo
   /** The app home. On another machine whose host does not name it, it is known after the first read. */
   appHome(): string
-  /** With `isCheck`, a session on another machine is read only when its file changed since this place last read it. */
-  read(sessionId: string, clock: ReadClock, isCheck?: boolean): Promise<PlaceRead>
+  /**
+   * Gives `unchanged` while the file is still as the read `held` gives found it. It asks `held` once it has the file,
+   * since another pane can have read the same change meanwhile. It also gives `unchanged` for a file Herdr cut off the
+   * parsing of, and until `tries` says that file is due again.
+   */
+  read(
+    sessionId: string,
+    clock: ReadClock,
+    held?: () => HeldRead | null,
+    tries?: CutTries<string | null>,
+  ): Promise<PlaceRead>
+}
+
+export const UNCHANGED = { is: 'unchanged' } as const
+
+/** The file each read came from: its text on this computer, its checksum on another machine. */
+const fileOf = new WeakMap<HeldRead, string>()
+
+/** Names the file `read` came from, or null when nothing was read or its machine gave no checksum. */
+export const fileNameOf = (read: HeldRead | null): string | null => (read && fileOf.get(read)) ?? null
+
+/** Parses `text` in a step of its own. `file` names it to `tries`. */
+async function parsed(
+  text: string,
+  file: string,
+  clock: ReadClock,
+  tries: CutTries<string | null>,
+): Promise<ReadSession | typeof UNCHANGED> {
+  const cut = tries.onCutIfDue(file, Date.now())
+  if (!cut) return UNCHANGED
+  const step = await ownStep(() => readSession(text), clock)
+  if (step === null) cut(Date.now())
+  return step?.value ?? UNCHANGED
 }
 
 /** Before a read finds the app home on another machine: a relative path, which a remote write refuses. */
@@ -48,6 +78,9 @@ const UNKNOWN_HOME = 'app-home-not-read'
 
 /** How long a command on another machine may take before the look counts the machine unreachable. */
 const REMOTE_TIMEOUT_MS = 10_000
+
+/** `cksum`'s exit code for a file it cannot read, such as one with no read permission, so the machine did answer. */
+const CKSUM_READ_FAILED = 1
 
 /** How long reading the session file there may take: longer than a command, since the file can hold up to 1 MiB. */
 const READ_TIMEOUT_MS = 30_000
@@ -82,8 +115,17 @@ export function placesOn(calls: HerdrCalls, local: QueueIo, ioOn: (machine: stri
     machine: null,
     io: local,
     appHome: calls.appHome,
-    read: (sessionId, clock) =>
-      readSessionFile(calls.readTextFile, publishedSessionPath(calls.appHome(), sessionId), ms => clock.sleep(ms)),
+    async read(sessionId, clock, held = () => null, tries = new CutTries()) {
+      const parse = async (text: string | null) => {
+        if (text === null) return readSession(null)
+        if (text === fileNameOf(held())) return UNCHANGED
+        const read = await parsed(text, text, clock, tries)
+        if (read.is !== 'unchanged') fileOf.set(read, text)
+        return read
+      }
+      const path = publishedSessionPath(calls.appHome(), sessionId)
+      return readSessionFile(calls.readTextFile, path, ms => clock.sleep(ms), parse)
+    },
   }
   const asked = new Map<string, string>()
 
@@ -92,7 +134,6 @@ export function placesOn(calls: HerdrCalls, local: QueueIo, ioOn: (machine: stri
       const [command = '', ...args] = argv
       return within(calls.exec(command, args, { on: machine, timeout: REMOTE_TIMEOUT_MS }), REMOTE_TIMEOUT_MS, clock)
     }
-    const lastSum = new Map<string, string>()
 
     async function homeOf(clock: ReadClock): Promise<string | PlaceRead> {
       const known = labelledHome ?? asked.get(machine)
@@ -100,7 +141,7 @@ export function placesOn(calls: HerdrCalls, local: QueueIo, ioOn: (machine: stri
       const r = await run(REMOTE_APP_HOME, clock).catch((e: unknown) => String(e))
       if (typeof r === 'string') return { is: 'unreachable', why: r }
       const found = r.stdout.trim()
-      if (r.code !== 0 || !found.startsWith('/')) return { is: 'refused', reason: `no app home on ${machine}` }
+      if (r.code !== 0 || !found.startsWith('/')) return { is: 'read-failed', reason: `no app home on ${machine}` }
       asked.set(machine, found)
       return found
     }
@@ -109,7 +150,7 @@ export function placesOn(calls: HerdrCalls, local: QueueIo, ioOn: (machine: stri
       machine,
       io: ioOn(machine),
       appHome: () => labelledHome ?? asked.get(machine) ?? UNKNOWN_HOME,
-      async read(sessionId, clock, isCheck = false) {
+      async read(sessionId, clock, held = () => null, tries = new CutTries()) {
         if (labelledHome !== null && isWindowsPath(labelledHome)) return WINDOWS_MACHINE
         const home = await homeOf(clock)
         if (typeof home !== 'string') return home
@@ -117,18 +158,21 @@ export function placesOn(calls: HerdrCalls, local: QueueIo, ioOn: (machine: stri
         const summed = await run([...REMOTE_SUM, path], clock).catch((e: unknown) => String(e))
         if (typeof summed === 'string') return { is: 'unreachable', why: summed }
         const sum = summed.code === 0 ? summed.stdout.split(' ').slice(0, 2).join(' ') : ''
-        if (isCheck && sum !== '' && sum === lastSum.get(path)) return { is: 'unchanged' }
+        if (sum !== '' && (sum === fileNameOf(held()) || !tries.isDue(sum, Date.now()))) return UNCHANGED
         let failure: string | null = null
         const readText = (p: string) =>
           within(calls.readTextFile(p, { on: machine }), READ_TIMEOUT_MS, clock).catch((e: unknown) => {
-            failure = String(e)
+            if (!isTooLargeError(e)) failure = String(e)
             throw e
           })
-        const read = await readSessionFile(readText, path, ms => clock.sleep(ms))
-        if (failure !== null) return { is: 'unreachable', why: failure }
-        const isHeldBySum = sum !== '' && read.is !== 'torn' && read.is !== 'missing'
-        if (isHeldBySum) lastSum.set(path, sum)
-        else lastSum.delete(path)
+        const parse = async (text: string | null) =>
+          text === null ? readSession(null) : parsed(text, sum || text, clock, tries)
+        const read = await readSessionFile(readText, path, ms => clock.sleep(ms), parse)
+        const isUnreadableThere = summed.code === CKSUM_READ_FAILED
+        if (failure !== null && !isUnreadableThere) return { is: 'unreachable', why: failure }
+        if (read.is === 'unchanged') return UNCHANGED
+        const isKnownBySum = sum !== '' && read.is !== 'torn' && read.is !== 'missing'
+        if (isKnownBySum) fileOf.set(read, sum)
         return read
       },
     }

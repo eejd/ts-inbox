@@ -6,6 +6,7 @@ const { FRAME_MS } = await import('../../core/view/springs')
 const { FAINT_OPACITY, LEAVE_FADE_MS } = await import('../../core/view/row-motion')
 const { FIRST_FRAME_AT } = await import('./frame-grid')
 type Step = import('./frames').Step
+type Block = import('../src/blocks').Block
 const { tabBlocks } = await import('../src/draw')
 const { NOW, demoScreen, outOn, uiOn, withDismissedAsk, withQuestion } = await import('./fixtures')
 
@@ -61,8 +62,14 @@ test.each(undoTimings)(
 function tallerSettledForm() {
   const session = withQuestion('d13', { ask: 'Show glances while walking or driving?', options: ['No'], rec: 'No' })
   const open = tabBlocks(demoScreen(session), uiOn('needsYou', { selected: 'd13' }))
-  const dismissed = tabBlocks(withDismissedAsk('d13', NOW, session), uiOn('needsYou', { selected: 'd13' }))
-  const undone = outOn(dismissed, 'd13', 'undo', 'Undo', 'view')
+  const text = `Not applied: ${'only while walking indoors '.repeat(12)}`
+  const withLongStatus = (blocks: Block[]) =>
+    blocks.map(b =>
+      b.kind === 'row' && b.id === 'd13' ? { ...b, feedback: { text, tone: 'error' as const, source: null } } : b,
+    )
+  const settled = tabBlocks(withDismissedAsk('d13', NOW, session), uiOn('needsYou', { selected: 'd13' }))
+  const dismissed = withLongStatus(settled)
+  const undone = withLongStatus(outOn(settled, 'd13', 'undo', 'Undo', 'view'))
 
   return { open, dismissed, undone }
 }
@@ -122,7 +129,7 @@ test.each([0, FRAME_MS].flatMap(lag => [150, 300, 450].map(undoAt => [lag, undoA
   },
 )
 
-test('a dismissed PR keeps its title where the open PR’s title starts, with its ✕ starting the Dismissed line under it and its Undo label under that', async () => {
+test('a dismissed PR keeps its title where the open PR’s title starts, with its ✕ starting the Dismissed line under it and Undo ending that line', async () => {
   const { layoutAtRest } = await import('./frames')
   const { dismissedPr } = await import('./fixtures')
   const { TEXT_PILL_PAD_X } = await import('../src/paint-theme')
@@ -135,9 +142,14 @@ test('a dismissed PR keeps its title where the open PR’s title starts, with it
     return leftOf(parent) + (parent.style.pl ?? 0) + (n.style.ml ?? 0) + widths
   }
   const title = 'Show the battery level as a glance'
-  const textsOf = (blocks: import('../src/blocks').Block[]) => [...layoutAtRest(blocks).placed.keys()]
-  const open = textsOf(tabBlocks(demoScreen(), uiOn('prs')))
-  const dismissed = textsOf(dismissedPr('acme/visor#29').blocks)
+  const open = [...layoutAtRest(tabBlocks(demoScreen(), uiOn('prs'))).placed.keys()]
+  const { placed } = layoutAtRest(dismissedPr('acme/visor#29').blocks)
+  const dismissed = [...placed.keys()]
+  const middleOf = (n: Painted): number => {
+    const box = placed.get(n)
+    if (!box) throw new Error('Missing a box in the dismissed PR')
+    return box.top + box.height / 2
+  }
   const openTitle = open.find(n => n.text === title)
   const dismissedTitle = dismissed.find(n => n.text === title)
   const dismissedLine = dismissed.find(n => n.text?.endsWith('Dismissed'))
@@ -160,10 +172,9 @@ test('a dismissed PR keeps its title where the open PR’s title starts, with it
   const timed = columnOf([buttonEl(undoButton, fullTime)], LINE).kids[0]
   const fill = timed?.kids.find(k => k.id?.startsWith('time left'))
   if (!timed || !fill) throw new Error('Missing the Undo’s time-left fill')
-  const labelLeftOf = (pill: Painted) =>
-    pill.style.isCentered ? 'centered in its fixed width' : leftOf(pill) + (pill.style.pl ?? 0)
   const fillEdges = {
-    left: leftOf(undo) + (fill.style.left ?? 0),
+    leftOfLabel: undo.style.pl,
+    left: fill.style.left ?? 0,
     width: String(fill.style.w),
     rightPastLabel: timed.style.w === undefined ? timed.style.pr : 'the button’s fixed width',
   }
@@ -172,61 +183,112 @@ test('a dismissed PR keeps its title where the open PR’s title starts, with it
     title: leftOf(dismissedTitle),
     line: leftOf(dismissedLine),
     text: dismissedLine.text,
-    undo: labelLeftOf(undo),
+    undoMiddle: middleOf(undo),
     fillEdges,
   }).toEqual({
     title: leftOf(openTitle),
     line: leftOf(openTitle),
     text: '✕ Dismissed',
-    undo: leftOf(openTitle),
-    fillEdges: { left: leftOf(openTitle) - TEXT_PILL_PAD_X, width: '100%', rightPastLabel: TEXT_PILL_PAD_X },
+    undoMiddle: middleOf(dismissedLine),
+    fillEdges: { leftOfLabel: TEXT_PILL_PAD_X, left: 0, width: '100%', rightPastLabel: TEXT_PILL_PAD_X },
   })
 })
 
-test('a row Undo turns back while its lines fade out eases the trunk beside its title back with those lines', async () => {
-  const { allOf, columnOf } = await import('./gpui-stand-in')
+const RUNS_OUT_AT = 400
+const askWithUndo = tabBlocks(withDismissedAsk('d13', NOW), uiOn('needsYou', { selected: 'd13' })).map(b =>
+  b.kind === 'row' && b.id === 'd13'
+    ? { ...b, buttons: b.buttons.map(x => ({ ...x, runsOutAt: NOW + RUNS_OUT_AT })) }
+    : b,
+)
+const askWithSpentUndo = askWithUndo.map(b =>
+  b.kind === 'row' && b.id === 'd13' ? { ...b, buttons: b.buttons.map(x => ({ ...x, isSpent: true as const })) } : b,
+)
+const shownAsItEnds = (last: Step) => {
+  const open = tabBlocks(demoScreen(), uiOn('needsYou', { selected: 'd13' }))
+  const { shown } = framesOf([[0, open], [0, askWithUndo, 'input'], last], RUNS_OUT_AT + 300, 0, undefined, NOW)
+  const opacitiesOf = (text: string) =>
+    shown.filter(s => s.block === 'd13' && s.at >= RUNS_OUT_AT && s.text.endsWith(text)).map(s => s.opacity)
+
+  return { undo: opacitiesOf('Undo'), result: opacitiesOf('Dismissed') }
+}
+
+test('Undo fades out over a leave’s fade once its time ends, while the result beside it stays', () => {
+  const { undo, result } = shownAsItEnds([RUNS_OUT_AT, askWithSpentUndo])
+  const partway = undo.filter(o => o > 0.01 && o < 0.99)
+  expect(partway.length).toBeGreaterThanOrEqual(Math.floor(LEAVE_FADE_MS / FRAME_MS) - 1)
+  expect(partway).toEqual([...partway].sort((a, b) => b - a))
+  expect(undo.at(-1)).toBeCloseTo(0)
+  expect(new Set(result)).toEqual(new Set([1]))
+})
+
+test.each<[string, Step]>([
+  ['its row leaves', [RUNS_OUT_AT, askWithUndo.filter(b => b.id !== 'd13')]],
+  ['Undo opens its row', [RUNS_OUT_AT, tabBlocks(demoScreen(), uiOn('needsYou', { selected: 'd13' })), 'input']],
+])('Undo fades with the result beside it when %s as its time ends', (_, last) => {
+  const { undo, result } = shownAsItEnds(last)
+  expect(undo.some(o => o > 0.01 && o < 0.99)).toBe(true)
+  expect(undo).toEqual(result)
+})
+
+test('a settled row keeps its hidden age’s room, so its title has one width before a press, after it and after Undo', async () => {
+  const { layoutAtRest } = await import('./frames')
+  const { widestAgeKey, widestWordKey } = await import('../src/heights')
+  const measured = { [widestWordKey('d13')]: 60, [widestAgeKey('d13')]: 24 }
+  const ageOf = (blocks: Block[]) => {
+    const age = [...layoutAtRest(blocks, measured).placed.keys()].find(n => n.id === 'age d13')
+    if (!age) throw new Error('Missing the row’s age')
+    return { text: age.text, gap: age.style.ml, isShown: age.style.opacity !== 0 }
+  }
+  const open = ageOf(tabBlocks(demoScreen(), uiOn('needsYou', { selected: 'd13' })))
+  expect(open.isShown).toBe(true)
+  expect(ageOf(tabBlocks(withDismissedAsk('d13', NOW), uiOn('needsYou', { selected: 'd13' })))).toEqual({
+    ...open,
+    isShown: false,
+  })
+})
+
+test('Undo drawn again as its time ends, after its page was last drawn, still takes the whole fade', async () => {
+  const { buttonEl } = await import('../src/paint-parts')
   const { paintOf } = await import('./frame-paint')
-  const { moveRows } = await import('../src/motion')
-  const { NO_TRACKS } = await import('../src/tracks')
   const { Heights } = await import('../src/heights')
   const { HeldFades } = await import('../src/held-fades')
   const { BoxAims } = await import('../src/box-aims')
-  const { rowEl } = await import('../src/paint-row')
-  type Block = import('../src/blocks').Block
-  const id = 'd13'
-  const open = tabBlocks(demoScreen(), uiOn('needsYou', { selected: id }))
-  const dismissed = tabBlocks(withDismissedAsk(id, NOW), uiOn('needsYou', { selected: id }))
-  const undoAt = 100
-  const backAt = undoAt + FRAME_MS
-  const steps: [number, Block[], boolean][] = [
-    [0, open, false],
-    [0, outOn(open, id, 'dismiss', 'Dismiss', 'mark'), true],
-    [FRAME_MS, dismissed, false],
-    [undoAt, outOn(dismissed, id, 'undo', 'Undo', 'view'), true],
-    [backAt, open, false],
-  ]
-  const start = 1_000_000
-  const heights = new Heights()
+  const undo = askWithUndo.flatMap(b => (b.kind === 'row' && b.id === 'd13' ? b.buttons : [])).at(-1)
+  if (!undo) throw new Error('Missing the dismissed row’s Undo')
+  const endsAt = NOW + RUNS_OUT_AT
   const fades = new HeldFades()
-  let tracks = NO_TRACKS
-  const drawn: { at: number; trunk: unknown; form: unknown }[] = []
-  const draw = ([at, blocks, isInput]: [number, Block[], boolean]) => {
-    const moved = moveRows(blocks, tracks, start + at, tracks === NO_TRACKS, isInput, heights)
-    tracks = moved.tracks
-    const paint = paintOf(moved.motion, heights, () => false, start + at, new Map(), undefined, fades, new BoxAims())
-    const row = moved.blocks.find(b => b.kind === 'row' && b.id === id)
-    const nodes = row?.kind === 'row' ? allOf(columnOf([rowEl(row, paint)], '16px')) : []
+  const pageDrawnAt = endsAt - LEAVE_FADE_MS
+  const page = paintOf(new Map(), new Heights(), () => true, pageDrawnAt, new Map(), undefined, fades, new BoxAims())
+  const drawAt = (drawnAt: number) => {
+    fades.begin()
+    buttonEl(undo, { ...page, drawnAt: () => drawnAt })
     fades.drew()
-    const fadeOf = (nodeId: string) => {
-      const n = nodes.find(n => n.id === nodeId)
-      return n && { opacity: n.style.opacity, ms: n.transitions.get('opacity') }
-    }
-    drawn.push({ at, trunk: fadeOf(`trunk ${id}`), form: fadeOf(`form ${id}`) })
   }
-  for (const step of steps) draw(step)
-  for (let at = backAt + FRAME_MS; at <= backAt + 10 * FRAME_MS; at += FRAME_MS) draw([at, open, false])
-  const easingBack = drawn.filter(d => d.at >= backAt && (d.form as { ms?: number } | undefined)?.ms !== undefined)
+  drawAt(pageDrawnAt)
+  drawAt(endsAt)
+  const shownAfter = (ms: number) => fades.shownOf(`timed ${undo.id}`, endsAt + ms)
+  expect(shownAfter(0)).toBe(1)
+  expect(shownAfter(LEAVE_FADE_MS)).toBe(0)
+})
 
-  expect(easingBack.length).toBeGreaterThan(0)
-  expect(easingBack.filter(d => JSON.stringify(d.trunk) !== JSON.stringify(d.form))).toEqual([])
+test('a new row’s title keeps its color as the row settles', async () => {
+  const { titleColorOf } = await import('../src/paint-title-tint')
+  const { paintOf } = await import('./frame-paint')
+  const { Heights } = await import('../src/heights')
+  const { HeldFades } = await import('../src/held-fades')
+  const { BoxAims } = await import('../src/box-aims')
+  const paint = paintOf(new Map(), new Heights(), () => true, NOW, new Map(), undefined, new HeldFades(), new BoxAims())
+  const colors: typeof paint.t = { ...paint.t, ansi4: '#0000ff', foreground: '#ffffff', muted: '#808080' }
+  const colorIn = (blocks: Block[], newRows: typeof paint.newRows) => {
+    const row = blocks.find(b => b.kind === 'row' && b.id === 'd13')
+    if (row?.kind !== 'row') throw new Error('Missing the row')
+
+    return titleColorOf(row, { ...paint, t: colors, newRows })
+  }
+  const isNew = new Map([['d13', { tab: 'needsYou', shownAt: NOW }]])
+  const open = tabBlocks(demoScreen(), uiOn('needsYou', { selected: 'd13' }))
+
+  expect(colorIn(open, isNew)).not.toBe(colorIn(open, new Map()))
+  expect(colorIn(askWithUndo, isNew)).toBe(colorIn(open, isNew))
+  expect(colorIn(askWithUndo, new Map())).toBe(colorIn(open, new Map()))
 })

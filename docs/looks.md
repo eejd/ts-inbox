@@ -26,8 +26,9 @@ The structure check requires entries for TypeScript and HTML in `core/`, `hooks/
 - [Shared modules for Herdr](looks/files-shared-herdr.md)
 - [Shared modules for scoped inboxes](looks/files-shared-scoped.md)
 - [Shared Node host adapters](looks/files-node-host.md)
-- [Shared modules for a question's body and previews](looks/files-shared-questions.md)
+- [Shared modules for a question's body, previews and earlier answers](looks/files-shared-questions.md)
 - [Shared modules for the band, sync state and press checks](looks/files-shared-sync.md)
+- [Shared modules for MCP App tabs](looks/files-shared-mcp-tab.md)
 - [Shared parity record](looks/files-shared-clients.md)
 - [The shared UI controller](looks/files-shared-controller.md)
 - [The mod](looks/files-mod.md)
@@ -37,39 +38,39 @@ The structure check requires entries for TypeScript and HTML in `core/`, `hooks/
 - [omp](looks/files-omp.md)
 - [Antigravity](looks/files-antigravity.md)
 - [The Herdr look](looks/files-herdr.md)
-- [The Herdr look's Group and All pages](looks/files-herdr-scope.md)
+- [The Herdr look's pages, with All and a coordinator's page](looks/files-herdr-scope.md)
 - [How the Herdr look paints](looks/files-herdr-paint.md)
 - [How the Herdr look steps a block's lines](looks/files-herdr-lines.md)
-- [Exact Web and iOS (private)](looks/files-exact.md)
+- [Exact Web and iOS (early alpha)](looks/files-exact.md)
 
 ## Who owns each rule
 
 Change a rule in its owner. Do not change it in a reader.
 
-- [Tabs, lists, banners and the footer](looks/owners-tabs-and-lists.md)
+- [Tabs, lists and banners](looks/owners-tabs-and-lists.md)
+- [A page of several sessions](looks/owners-several-sessions.md)
 - [Rows, presses and feedback](looks/owners-rows-and-feedback.md)
 - [A question's parts on its row](looks/owners-question-rows.md)
-- [Rows: folds, keys and marks](looks/owners-rows-folds-and-keys.md)
+- [Rows: folds, keys, marks, and where Cancel and Undo go](looks/owners-rows-folds-and-keys.md)
 - [Presses: their messages, status and reducer](looks/owners-presses.md)
 - [The Status page](looks/owners-status.md)
 - [The Status page's folds](looks/owners-status-folds.md)
-- [The Status goal and Other work](looks/owners-status-goal.md)
+- [The Status goal and the work outside it](looks/owners-status-goal.md)
 - [The Status call](looks/owners-status-call.md)
 - [The ledger, sessions and model-read texts](looks/owners-ledger-and-sessions.md)
 - [Asks in a fleet: a delegate's, and a repeat of one a session below has open](looks/owners-fleet-asks.md)
 - [PRs](looks/owners-prs.md)
 - [GitLab merge requests](looks/owners-gitlab.md)
 - [The PR order and Rank again](looks/owners-pr-order.md)
-- [The PRs tab's Closed list and Reopen](looks/owners-pr-closed.md)
 - [Rules still written in two places](looks/owners-written-twice.md)
 
 ## Differences on purpose
 
 A difference is on purpose when a look cannot do something or the product decided it. Anything not listed here is drift.
 
-A row that covers a host difference names its feature id in backticks in the first column. `core/domain/clients.ts` is the parity record. `CLIENTS` classifies every feature as `full`, `different` or `unsupported` for each host (`claude-code` for the terminal and desktop looks, `codex`, `omp` and `antigravity`). `PUBLISHED_LOOKS` does the same for each look that draws a session a host publishes (`herdr`, plus the private unannounced `exact-web` and `exact-ios` looks). A published look's entry can also be `host`: the publishing host does all of the feature, so the host's own entry says what the person gets. `scripts/check-structure.mjs` fails when a feature that is not `full` or `host` has no row in the table that covers its host or look, and when a row names an id the record lacks. The main table covers `claude-code` and `codex`. omp and Antigravity each have a table. Each published look has its own table, in the parts named `differences-<look id>`.
+A row that covers a host difference names its feature id in backticks in the first column. `core/domain/clients.ts` is the parity record. `CLIENTS` classifies every feature as `full`, `different` or `unsupported` for each host (`claude-code` for the terminal and desktop looks, `codex`, `omp` and `antigravity`). `PUBLISHED_LOOKS` does the same for each look that draws a session a host publishes (`herdr`, plus the early alpha `exact-web` and `exact-ios` looks). A published look's entry can also be `host`: the publishing host does all of the feature, so the host's own entry says what the person gets. `scripts/check-structure.mjs` fails when a feature that is not `full` or `host` has no row in the table that covers its host or look, and when a row names an id the record lacks. The main table covers `claude-code` and `codex`. omp and Antigravity each have a table. Each published look has its own table, in the parts named `differences-<look id>`.
 
-A published look gets its own list, apart from `CLIENTS`, because a `ClientId` names the host that publishes a session: the Herdr publish code, the Status call's hosts and the press messages all read it that way. Exact's web and iOS clients sit in `PUBLISHED_LOOKS` as `exact-web` and `exact-ios` (private / not yet publicly announced), each with its own `core/domain/clients-<id>.ts` and `differences-<id>` parts.
+A published look gets its own list, apart from `CLIENTS`, because a `ClientId` names the host that publishes a session: the Herdr publish code, the Status call's hosts and the press messages all read it that way. Exact's web and iOS clients sit in `PUBLISHED_LOOKS` as `exact-web` and `exact-ios` (both an early alpha), each with its own `core/domain/clients-<id>.ts` and `differences-<id>` parts.
 
 Each public look's contract test also fails when the look leaves out a field of the shared row or Status page. `tests/view-contract.ts` gives every field's rule, and a new `RowView` or `StatusPage` field fails the type check until it has one. A field a look leaves out on purpose goes in `LOOK_GAPS` in `tests/view-contract.ts`, with a feature that is not `full` or `host` for that look.
 
@@ -80,10 +81,11 @@ The parts below hold the main table, split by subject. The omp table is in the p
 - [The Status goal's buttons and field](looks/differences-input-goal.md)
 - [The reply field](looks/differences-input-reply-field.md)
 - [Rows, tabs, banners and motion](looks/differences-drawing.md)
-- [A control held down](looks/differences-pressed.md)
+- [A control held down, and Cancel or Undo as it leaves](looks/differences-pressed.md)
 - [The Status page and marks](looks/differences-status-and-marks.md)
 - [The Status call's text](looks/differences-status-call.md)
 - [Text levels](looks/differences-status-text.md)
+- [The selected row's fill](looks/differences-selected-row.md)
 - [Spacing](looks/differences-spacing.md)
 - [How each host runs](looks/differences-hosts.md)
 - [How each host runs its hooks](looks/differences-hosts-hooks.md)
@@ -99,7 +101,7 @@ omp draws the terminal's text and handles, with its own keys and a panel it owns
 
 ### Antigravity
 
-Antigravity (the agy CLI) has no look of its own. It publishes its sessions to the Herdr look, so this table compares agy with the other hosts and the Herdr look. `CLIENTS` names it `antigravity`.
+Antigravity runs in two modes: in `Antigravity.app`, it renders the shared MCP App side pane (`aux_pane`) directly in the app; in the `agy` CLI, it publishes its sessions to the Herdr look. This table compares both modes with the other hosts and looks. `CLIENTS` names it `antigravity`.
 
 - [How Antigravity runs](looks/differences-antigravity.md)
 
@@ -108,6 +110,7 @@ Antigravity (the agy CLI) has no look of its own. It publishes its sessions to t
 The Herdr look is a Herdr app mod that draws the session a host publishes. This table compares it with the Codex tab. The structure check reads the parts whose file names start with `differences-herdr` as this table.
 
 - [The Herdr look](looks/differences-herdr.md)
+- [The Herdr look's pages](looks/differences-herdr-pages.md)
 - [The Herdr look's Status page](looks/differences-herdr-status.md)
 - [The Herdr look's motion](looks/differences-herdr-motion.md)
 - [The Herdr look's motion after input](looks/differences-herdr-input-motion.md)
@@ -120,12 +123,12 @@ The Herdr look is a Herdr app mod that draws the session a host publishes. This 
 - [The Herdr look's row buttons](looks/differences-herdr-buttons.md)
 - [The Herdr look's sessions on other machines](looks/differences-herdr-machines.md)
 
-### Exact Web and iOS (private)
+### Exact Web and iOS (early alpha)
 
-The Exact Web and iOS looks (`exact-web` and `exact-ios`) are private, unannounced clients built under `exact/` that read published Herdr sessions and opted-in Codex companion sessions through the helper in `exact/bridge/server.ts`. Their tables compare them with the Codex tab, and the structure check reads `differences-exact-web*.md` and `differences-exact-ios*.md`.
+The Exact Web and iOS looks (`exact-web` and `exact-ios`) are early alpha clients built under `exact/` that read published Herdr sessions and opted-in Codex companion sessions through the helper in `exact/bridge/server.ts`. Their tables compare them with the Codex tab, and the structure check reads `differences-exact-web*.md` and `differences-exact-ios*.md`.
 
-- [Exact Web (private)](looks/differences-exact-web.md)
-- [Exact iOS (private)](looks/differences-exact-ios.md)
+- [Exact Web (early alpha)](looks/differences-exact-web.md)
+- [Exact iOS (early alpha)](looks/differences-exact-ios.md)
 
 ## Adding a host
 

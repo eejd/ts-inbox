@@ -18,7 +18,7 @@ Each item saves what added it in `from`: `'record'` for the agent's `record` cal
 ### 1. The agent owns what it records
 
 - For an item with `from: 'record'`, apply a model `CLOSED:` line only when its outcome is the person's answer. Drop "done:" and "no longer applies:" closes of agent-recorded items. The agent closes those itself with `close`, which its guidance already asks for.
-- Skip a `NEW:` line in a turn where the agent recorded an item of the same kind, so the model fills only gaps the agent left. A turn here is the person-prompt count, which the item saves as `turn`. A `NEW:` line that restates an open item still adds its `HELP:` steps to that item.
+- Compare each `NEW:` question or task with the items the agent recorded on that prompt. A reworded request can add `HELP:` steps to the open item. If the person already dismissed it, it stays closed. A different action or target gets its own row, even when both items are questions or both are tasks.
 - Keep `UPDATE:` for agent-recorded items. It is how a recommendation the agent states in a later reply reaches the item, and it works today.
 - Items from `NEW:` lines keep today's rules.
 
@@ -38,7 +38,7 @@ Add one case per row of the table above to `evals/cases/`, and to `evals/agent-c
 
 ## Decisions for the owner
 
-- **Stale questions (decided).** An item the inbox model added from a `NEW:` line expires after 12 turns with no answer (`STALE_AFTER` in `core/domain/ledger-expiry.ts`). An item the agent recorded (`from: 'record'`) stays open until it is answered or closed, and does not count toward the cap. While more than 20 items the inbox model added are open (`MAX_OPEN`), the oldest of them expire. Once more than 20 recorded items are open, the `record` answer gives the count and asks the agent to close each one the work has settled. Findings follow the same rule: the agent records every finding, so none closes to make room, and past 30 open findings the `record` answer gives the count. An expired item's outcome says which rule closed it, so its row shows why, and the next `inbox:` text tells the agent.
+- **Stale questions (decided).** An item the inbox model added from a `NEW:` line expires after 12 turns the person started with no answer (`STALE_AFTER` in `core/domain/ledger-expiry.ts`). An item the agent recorded (`from: 'record'`) stays open until it is answered or closed, and does not count toward the cap. While more than 20 items the inbox model added are open (`MAX_OPEN`), the oldest of them expire, but only those that more than 6 turns the person started have passed over (`CROWDED_AFTER`). So more than 20 can stay open after a night of work nobody watched. Once more than 20 recorded items are open, the `record` answer gives the count and asks the agent to close each one the work has settled. Findings follow the same rule: the agent records every finding, so none closes to make room, and past 30 open findings the `record` answer gives the count. An expired item's outcome says which rule closed it, so its row shows why, and the next `inbox:` text tells the agent.
 - **Missed closes (decided).** With change 1, a question the work has made moot stays open until the agent or the person closes it. An occasional extra open row is accepted as the cost of never losing an unanswered decision.
 
 ## Checks

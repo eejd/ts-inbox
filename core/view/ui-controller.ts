@@ -14,13 +14,14 @@ import {
   undoKey,
 } from './ui-controller-reply'
 import {
+  collapsedOf,
   collapseRow,
   foldAll,
+  moveOnFromReply,
   readCursors,
   selectedOf,
   selectRestored,
   selectRow,
-  setFold,
   setStatusFold,
   settleHeldClose,
   stepSelection,
@@ -38,6 +39,7 @@ import {
   recordTabs,
   shownTab,
   visible,
+  withSeenClosed,
 } from './ui-controller-tabs'
 import {
   chain,
@@ -49,21 +51,18 @@ import {
   type UiStep,
   withCommands,
 } from './ui-controller-types'
-import type { RowNote } from '../../types'
+import type { InputKind, RowNote, Tab } from '../../types'
 
 /** The events the person makes in a look, which count as their use of the list. */
 export const PERSON_EVENTS: ReadonlySet<UiEvent['type']> = new Set<UiEvent['type']>([
   'show-tab',
   'show-help',
-  'show-ask',
+  'show-row',
   'select',
   'step',
   'title-press',
   'collapse',
-  'fold',
   'status-fold',
-  'status-earlier',
-  'earlier',
   'show-options',
   'fold-all',
   'open-field',
@@ -89,12 +88,23 @@ function resetUi(ui: UiState, now: number): UiState {
     nextPressId: ui.nextPressId,
     drafts: ui.drafts,
     discarded: ui.discarded,
-    unfolded: ui.unfolded,
-    closedAll: ui.closedAll,
     statusUnfolded: ui.statusUnfolded,
-    statusEarlier: ui.statusEarlier,
     optionsShown: ui.optionsShown,
   }
+}
+
+/** `ui` with what the person typed in the real inbox, without what they typed on the sample. */
+export function withoutDemo(ui: UiState): UiState {
+  return ui.beforeDemo ? { ...ui, typing: null, ...ui.beforeDemo, beforeDemo: null } : ui
+}
+
+/** Starts the look over on the sample, or on the real inbox. Neither shows what the person typed on the other. */
+function demoShown(ui: UiState, isShown: boolean, now: number): UiState {
+  const real = withoutDemo(ui)
+  if (!isShown) return { ...resetUi(real, now), sentReplies: real.sentReplies }
+  const { drafts, discarded, sentReplies } = real
+
+  return { ...resetUi(real, now), drafts: {}, discarded: {}, beforeDemo: { drafts, discarded, sentReplies } }
 }
 
 /** The state to go on from after a reload or a page swap. No press's answer or timer survives one. */
@@ -106,6 +116,7 @@ export function restoredUi(ui: UiState): UiState {
     heldArrivals: {},
     heldClose: {},
     handOffOpened: null,
+    repliedOn: null,
     isOpening: false,
     opensOnAsks: false,
     isFirstOpen: false,
@@ -114,7 +125,7 @@ export function restoredUi(ui: UiState): UiState {
 
 function read(ui: UiState, view: SessionView, host: UiState['host'], now: number): UiStep {
   const recorded = recordTabs(ui, view, host, now)
-  const settled = expired(releasedDrafts(expirePresses(recorded.ui, view, now), view), view, now)
+  const settled = expired(releasedDrafts(expirePresses(recorded.ui, view, now), view, now), view, now)
   const start = { ...settled, undoSeen: seenSettled(settled, view, now) }
 
   return chain(
@@ -128,7 +139,8 @@ function read(ui: UiState, view: SessionView, host: UiState['host'], now: number
 /** The work that comes due on the clock. It runs after every event, so a due time an event passes is not lost. */
 function due(step: UiStep, view: SessionView, now: number): UiStep {
   return chain(
-    { ...step, ui: expired(expirePresses(step.ui, view, now), view, now) },
+    { ...step, ui: withSeenClosed(expired(expirePresses(step.ui, view, now), view, now), view, now) },
+    next => moveOnFromReply(next, view, now),
     next => settleHeldClose(next, view, now),
     next => (hasHeldArrivals(next) ? follow(next, view, {}, now) : withCommands(next)),
     next => dueDemoReplies(next, now),
@@ -152,13 +164,16 @@ function withHoldsRead(before: UiState, step: UiStep, now: number): UiStep {
   return isChanged && !hasRead ? { ...step, commands: [...step.commands, { kind: 'read' }] } : step
 }
 
-function showAsk(ui: UiState, view: SessionView, id: string, by: 'click' | 'key', now: number): UiStep {
-  const shown = shownTab(ui, 'needsYou', now)
-  const index = tabWaits(shown, view, 'needsYou').findIndex(r => r.id === id)
-  const selected = withCursor(shown, 'needsYou', { id, index, guard: { by, at: now } })
+function showRow(ui: UiState, view: SessionView, tab: Tab, id: string, by: InputKind, now: number): UiStep {
+  const shown = shownTab(ui, tab, now)
+  const isCollapsed = collapsedOf(shown, view).includes(id)
+  const opened = isCollapsed ? collapseRow(shown, view, id, false, now) : withCommands(shown)
+  const index = tabWaits(opened.ui, view, tab).findIndex(r => r.id === id)
+  const selected = withCursor(opened.ui, tab, { id, index, guard: { by, at: now } })
   const commands: UiCommand[] = [
-    { kind: 'tab-shown', tab: 'needsYou', startsOver: false },
-    { kind: 'reveal', tab: 'needsYou', id, closedId: null },
+    ...opened.commands,
+    { kind: 'tab-shown', tab, startsOver: false },
+    { kind: 'reveal', tab, id, closedId: null },
   ]
 
   return withCommands(selected, ...commands)
@@ -181,17 +196,19 @@ function handle(ui: UiState, view: SessionView, e: UiEvent, now: number): UiStep
     case 'closed':
       return withCommands(closed(ui))
     case 'reset':
-      return withCommands(resetUi(ui, now))
+      return withCommands({ ...resetUi(ui, now), sentReplies: ui.sentReplies })
+    case 'demo':
+      return withCommands(demoShown(ui, e.isShown, now))
     case 'read':
       return read(ui, view, e.host, now)
     case 'visible':
-      return withCommands(visible(ui, e.isVisible))
+      return withCommands(visible(ui, e.isVisible, now))
     case 'show-tab':
       return withCommands(shownTab(ui, e.tab, now), { kind: 'tab-shown', tab: e.tab, startsOver: false })
     case 'show-help':
       return withCommands(helpShown(ui, e.isShown, now))
-    case 'show-ask':
-      return showAsk(ui, view, e.id, e.by, now)
+    case 'show-row':
+      return showRow(ui, view, e.tab, e.id, e.by, now)
     case 'select':
       return withCommands(selectRow(ui, view, e.tab, e.id, e.by, now))
     case 'step':
@@ -200,14 +217,8 @@ function handle(ui: UiState, view: SessionView, e: UiEvent, now: number): UiStep
       return titlePress(ui, view, e.id, e.by, now)
     case 'collapse':
       return collapseRow(ui, view, e.id, e.isCollapsed, now)
-    case 'fold':
-      return withCommands(setFold(ui, e.fold, e.isOpen))
     case 'status-fold':
       return withCommands(setStatusFold(ui, e.id, e.isOpen))
-    case 'status-earlier':
-      return withCommands({ ...ui, statusEarlier: { ...ui.statusEarlier, [e.id]: (ui.statusEarlier[e.id] ?? 0) + 1 } })
-    case 'earlier':
-      return withCommands({ ...ui, closedAll: [...ui.closedAll, e.fold] })
     case 'show-options':
       return withCommands({ ...ui, optionsShown: addOnce(ui.optionsShown, e.id) })
     case 'fold-all':
@@ -232,8 +243,9 @@ function handle(ui: UiState, view: SessionView, e: UiEvent, now: number): UiStep
 }
 
 /**
- * The look's interaction state after `event`, the commands the host runs for it, and when to send the next `tick`. The
- * host builds `view` at `now` with `holdsOf(ui, now)` and `notesOf(ui)` before every event.
+ * The look's interaction state after `event`, the commands the host runs for it, and when to send the next `tick`. A
+ * host builds `view` with `holdsOf` and `notesOf` of `ui`. The Herdr look passes the last one it built, since an event
+ * there has no time to build another.
  */
 export function reduceUi(
   ui: UiState,

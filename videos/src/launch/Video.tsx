@@ -10,6 +10,9 @@ import { ThreadView } from './ThreadView'
 import { MUSIC, ROW_LINES, timeline } from './timeline'
 import type { Placed, Variant } from './timeline'
 
+/** When the first caption started to enter, in seconds, so it is whole on frame 0. */
+const BEFORE_FRAME_0 = -1
+
 /** The launch video's cut `cut`, one of `VARIANTS`. */
 export function Video({ cut }: { cut: string }) {
   const variant = cut as Variant
@@ -26,12 +29,13 @@ function BeatView(props: { beat: Placed; previous: Placed | undefined; variant: 
   const { beat, previous, variant, starts } = props
   const t = useCurrentFrame() / FPS
   const hasCaptions = variant !== 'launch-captions-off'
+  const isFirst = previous === undefined
   return (
     <AbsoluteFill>
       {beat.kind === 'thread' && (
         <>
           <ThreadView starts={starts} t={beat.start + t} />
-          {hasCaptions && <Caption text={beat.caption} t={t} from={0} to={beat.length} />}
+          {hasCaptions && <Caption text={beat.caption} t={t} from={isFirst ? BEFORE_FRAME_0 : 0} to={beat.length} />}
         </>
       )}
       {beat.kind === 'solo' && (

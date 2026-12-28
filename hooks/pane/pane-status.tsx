@@ -21,7 +21,6 @@ import {
   desktopButtonLines,
   desktopFrameLines,
   desktopSpaceLines,
-  desktopCountsFoldLines,
   desktopTextLines,
   exactly,
   inkLines,
@@ -32,9 +31,9 @@ import {
 } from './pane-status-tops'
 import type { Drawn, RowTop } from './pane-status-tops'
 import { GOAL_KEYS_ID, statusKeyPlan, type StatusKeyTarget } from '../../core/view/status-keys'
-import { seenSubjectIds, type StatusRow, WAS_PREFIX } from '../../core/view/status-page'
+import { seenMilestoneIds, seenWorkIds, type StatusRow, WAS_PREFIX } from '../../core/view/status-page'
 import { mergedLine, nameLevelOf, textLevelOf, WAS_LEVEL } from '../../core/view/status-page-parts'
-import { countsText, countsUnits, hasTreeDown, isParentCollapsed, unfoldedRows } from '../../core/view/status-folds'
+import { hasTreeDown, isParentCollapsed, unfoldedRows } from '../../core/view/status-folds'
 import { foldGlyph } from '../../core/view/fold-chevron'
 import { statusRowPads } from '../../core/view/status-gaps'
 import { askSpan, levelSpan, SELECTION_BAR } from './terminal-text'
@@ -43,7 +42,7 @@ export function paneStatus(
   ctx: PaneStatusCtx,
   handlers: Pick<
     PaneHandlers,
-    | 'showAsk'
+    | 'showRow'
     | 'runPress'
     | 'editDraft'
     | 'closeField'
@@ -52,7 +51,6 @@ export function paneStatus(
     | 'startTyping'
     | 'selectStatusRow'
     | 'setStatusFold'
-    | 'showStatusEarlier'
     | 'toggleParent'
   >,
 ) {
@@ -90,14 +88,10 @@ export function paneStatus(
     section,
     foldRow,
     foldButton,
-    desktopFoldLines,
-    desktopFoldLinesOf,
     statusUnfolded,
-    statusEarlier,
   } = ctx
-  const { showAsk, runPress, startTyping, selectStatusRow, setStatusFold, showStatusEarlier, toggleParent } = handlers
+  const { showRow, runPress, startTyping, selectStatusRow, setStatusFold, toggleParent } = handlers
   const isUnfolded = (id: string) => statusUnfolded.includes(id)
-  const presses = (id: string) => statusEarlier[id] ?? 0
   const isCollapsed = (id: string) => view.collapsed.includes(id)
   const { parentName } = paneStatusParent(
     {
@@ -240,17 +234,15 @@ export function paneStatus(
       emphasis,
       ...(t.id === statusKeyRow?.id && typing !== GOAL_KEYS_ID ? { hotkey } : {}),
       onPress: (p: UiPressArgument) =>
-        press.action === 'show-ask'
-          ? showAsk(press.askId)
+        press.action === 'show-row'
+          ? showRow(press.tab, press.id)
           : press.action === 'type-goal'
             ? startTyping(GOAL_KEYS_ID, press.text)
             : press.action === 'toggle-fold'
               ? toggleFold(press.foldId)
-              : press.action === 'show-earlier'
-                ? void showStatusEarlier(press.foldId)
-                : press.action === 'toggle-collapse'
-                  ? void toggleParent(press.id)
-                  : pressGoal(press.action, p),
+              : press.action === 'toggle-collapse'
+                ? void toggleParent(press.id)
+                : pressGoal(press.action, p),
     }))
   const { goalSection, setGoalBare, isTypingGoal, goalPadBelow } = paneStatusGoal(ctx, handlers, {
     statusRowLine,
@@ -258,11 +250,9 @@ export function paneStatus(
     keysRow,
     statusKeys,
     statusPartLine,
-    isUnfolded,
     isCollapsed,
-    presses,
     parentName,
-    seenTops: (r, padY) => seenTops(r, padY),
+    seenTops: (m, padY) => seenTops(seenMilestoneIds(m), padY),
     pathAt: depth =>
       paneStatusPath(
         {
@@ -273,12 +263,7 @@ export function paneStatus(
           statusStep,
           statusMarkAt,
           statusFrameEdge,
-          statusTextWidth,
-          foldRow,
-          foldButton,
-          desktopFoldLinesOf,
         },
-        { isUnfolded, toggleFold },
         depth,
       ),
   })
@@ -291,8 +276,8 @@ export function paneStatus(
     )
   // On desktop a row's first line starts under its frame's border and padding.
   const firstLine = (padY: number) => (look === 'desktop' ? desktopSpaceLines(desktopFrameEdge(padY)) : 0)
-  const seenTops = (r: StatusRow, padY = STATUS_PAD_Y) =>
-    seenSubjectIds(r).map(id => [id, exactly(firstLine(padY))] as [string, RowTop])
+  const seenTops = (ids: string[], padY = STATUS_PAD_Y) =>
+    ids.map(id => [id, exactly(firstLine(padY))] as [string, RowTop])
   const statusRow = (r: StatusRow, n: number, pad: { padY: number; padBelow: number }, rowAbovePad: number) => {
     if (r.kind === 'subject') {
       const mark = statusMark(r)
@@ -337,12 +322,11 @@ export function paneStatus(
         ...pad,
       })
 
-      return { ...line, tops: seenTops(r, pad.padY) }
+      return { ...line, tops: seenTops(seenWorkIds(r), pad.padY) }
     }
     if (r.kind === 'child') {
       const mark = statusMark(r)
-
-      return statusRowLine({
+      const line = statusRowLine({
         key: `status-${r.id}`,
         depth: r.depth,
         mark,
@@ -353,20 +337,27 @@ export function paneStatus(
         tree: r.branch ? statusTree(`status-${r.id}-tree`, r.branch, r.depth - 1, pad.padY, pad.padBelow) : null,
         ...pad,
       })
+
+      return { ...line, tops: seenTops(seenWorkIds(r), pad.padY) }
     }
-    if (r.kind === 'ask')
+    if (r.kind === 'ask' || r.kind === 'link') {
+      const isRowSelected = look === 'terminal' && r.id === statusKeyRow?.id
+
       return statusRowLine({
         key: `status-${r.id}`,
         depth: r.depth,
-        mark: markGlyph({ text: r.mark, isRunning: false }, r.id, pal.mark[r.tone], r.tone),
+        mark: r.tone ? markGlyph({ text: r.mark, isRunning: false }, r.id, pal.mark[r.tone], r.tone) : null,
         content: [
-          statusPageText(`status-${r.id}-text`, [askSpan(r)], r.depth),
+          r.kind === 'ask'
+            ? statusPageText(`status-${r.id}-text`, [askSpan(r)], r.depth)
+            : statusNameLine(`status-${r.id}-text`, levelSpan(r.text, 'muted', isRowSelected), r.state, r.depth),
           ...keysRow({ id: r.id, keys: statusKeyPlan(r) }, statusTextWidth(r.depth)),
         ],
         tree: r.branch ? statusTree(`status-${r.id}-tree`, r.branch, r.depth - 1, pad.padY, pad.padBelow) : null,
-        isSelected: look === 'terminal' && r.id === statusKeyRow?.id,
+        isSelected: isRowSelected,
         ...pad,
       })
+    }
     if (r.kind === 'more')
       return statusRowLine({
         key: `status-${r.id}`,
@@ -376,65 +367,30 @@ export function paneStatus(
         tree: r.branch ? statusTree(`status-${r.id}-tree`, r.branch, r.depth - 1, pad.padY, pad.padBelow) : null,
         ...pad,
       })
-    if (r.kind === 'earlier') {
-      const label = r.text
-      const button = (
-        <Button
-          plain
-          dimColor
-          key={`earlier-${r.foldId}`}
-          label={label}
-          onPress={() => void showStatusEarlier(r.foldId)}
-        />
-      )
-
-      return statusRowLine({
-        key: `status-${r.id}`,
-        depth: r.depth,
-        mark: null,
-        content:
-          look === 'desktop'
-            ? { el: button, lines: desktopButtonLines([label], statusTextWidth(r.depth)) }
-            : plainText(button, label, r.depth),
-        isSelected: look === 'terminal' && r.id === statusKeyRow?.id,
-        ...pad,
-      })
-    }
-    if (r.kind === 'done-fold' || r.kind === 'counts') {
-      const key = foldKey({ statusId: r.id })
+    if (r.kind === 'work-fold') {
+      const key = foldKey(r.id)
       const toggle = () => toggleFold(r.id)
-      const text = r.kind === 'counts' ? countsText(r.counts) : r.text
-      const units = r.kind === 'counts' ? countsUnits(r.counts) : undefined
-      const glyph = foldGlyph(isUnfolded(r.id))
-
-      const tops = seenSubjectIds(r).map(id => [id, exactly(0)] as [string, RowTop])
+      const line = `${r.text} ${foldGlyph(isUnfolded(r.id))}`
 
       return look === 'desktop'
         ? {
             el: (
               <Box key={`status-${r.id}`} paddingLeft={DESKTOP_MARK_CELLS * 2 * r.depth}>
-                {foldRow(key, text, isUnfolded(r.id), toggle, undefined, units, undefined, { mark: null })}
+                {foldRow(key, r.text, isUnfolded(r.id), toggle, pad)}
               </Box>
             ),
-            lines: units
-              ? desktopFoldLinesOf(desktopCountsFoldLines(units, statusTextWidth(r.depth), glyph))
-              : desktopFoldLines,
-            tops,
+            lines: plus(desktopTextLines(line, statusTextWidth(r.depth)), desktopFrameLines(pad.padY, pad.padBelow)),
           }
-        : {
-            ...statusRowLine({
-              key: `status-${r.id}`,
-              depth: r.depth,
-              mark: null,
-              content: plainText(foldButton(key, text, isUnfolded(r.id), toggle, units), text, r.depth),
-              isSelected: r.id === statusKeyRow?.id,
-              ...pad,
-            }),
-            tops: seenTops(r, pad.padY),
-          }
+        : statusRowLine({
+            key: `status-${r.id}`,
+            depth: r.depth,
+            mark: null,
+            content: plainText(foldButton(key, r.text, isUnfolded(r.id), toggle), line, r.depth),
+            isSelected: r.id === statusKeyRow?.id,
+            ...pad,
+          })
     }
-    if (r.kind === 'part')
-      return statusPartLine(r.id, r.text, n === 0, r.isTitle ? { description: r.description } : undefined, rowAbovePad)
+    if (r.kind === 'part') return statusPartLine(r.id, r.text, n === 0, { description: r.description }, rowAbovePad)
     const fold = statusRowLine({
       key: `status-${r.id}`,
       depth: r.depth,
@@ -447,7 +403,7 @@ export function paneStatus(
       ...pad,
     })
 
-    return { ...fold, tops: seenTops(r, pad.padY) }
+    return { ...fold, tops: seenTops(seenWorkIds(r), pad.padY) }
   }
   /** A Status list's rows, each padded by half the gap `statusGaps` sets on each side, as desktop writes padding. */
   /** Status rows, each padded as `pads` says, by default half the gap beside it. */
@@ -462,7 +418,7 @@ export function paneStatus(
   }
   /** The padding a desktop section starts with, above its first part, in cells as written. */
   const sectionPadCells = isInline ? 0 : 1
-  /** The Status page, and each subject row's first line from the page's top. */
+  /** The Status page, and the first line of each subject's and delegate's row, from the page's top. */
   const drawStatus = (): { el: JSX.Element; tops: Map<string, RowTop> } => {
     const page = view.statusPage
     const empty = emptyTab(view, { tab: 'overview', isGoalFieldOpen: isTypingGoal })
@@ -478,7 +434,7 @@ export function paneStatus(
         tops: new Map(),
       }
     }
-    const shownRows = unfoldedRows(page.rows, isUnfolded, isCollapsed, presses)
+    const shownRows = unfoldedRows(page.rows, isUnfolded, isCollapsed)
     const rows = statusRows(shownRows)
     // The space above the list counts its first line's padding, so that line sits `SECTION_GAP_PT` under the goal. A
     // part pads its line as a one-line row does, so a part that starts the list counts the same way.
@@ -510,9 +466,8 @@ export function paneStatus(
       desktopSpaceLines(DESKTOP_SECTION_SPACE - goalTrim) +
       desktopSpaceLines(DESKTOP_SECTION_SPACE - sectionPadCells)
     const sectionGap = look === 'desktop' ? desktopSectionGap : TERMINAL_SECTION_GAP
-    // The goal's section and the list after it draw no hairline between them: Other work's own rule sets that list
-    // apart while the goal shows milestones, and nothing does while it shows none. With no goal, a heading's own rule
-    // sets the list apart.
+    // The goal's section and the list after it draw no hairline between them. With no goal, a heading's own rule sets
+    // the list apart.
     const isUnruledAfterGoal = (page.goal !== null || page.rows[0]?.kind === 'part') && rows.length > 0
 
     return {
@@ -527,7 +482,7 @@ export function paneStatus(
   let drawn: ReturnType<typeof drawStatus> | null = null
   const drawnStatus = () => (drawn ??= drawStatus())
   const statusView = () => drawnStatus().el
-  /** Each subject row's first line, from the top of `statusView`. */
+  /** The first line of each subject's and delegate's row, from the top of `statusView`. */
   const statusTops = () => drawnStatus().tops
 
   return { statusRowLine, statusKeys, statusView, statusTops }

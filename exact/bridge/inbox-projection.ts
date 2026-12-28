@@ -5,12 +5,16 @@ import { collapseProjection } from './collapse-view'
 import type { ViewPreferences } from './collapse-view'
 import { projectPrs } from './pr-view'
 import { tabBadge } from '../../core/view/tabs'
-import { remoteRowDigest } from '../../core/remote/remote-commands'
+import { remoteRowDigest, remoteRowDigests } from '../../core/remote/remote-commands'
 import { emptyTab } from '../../core/view/empty-tab'
+import { withDialogRow, type OpenDialog } from '../../core/view/dialog-row'
+import type { OtherMachine } from '../../core/domain/other-machine'
+import { sessionDisplayName } from '../../core/domain/session-tree'
+import type { HooksTrust } from '../../core/view/hooks-trust'
+import { footerError } from '../../core/view/view'
 import { projectRowGroups } from './row-view'
 import type { AllowedAction, ViewIdentity } from './row-view'
 import { sessionView } from '../../core/view/session-view'
-import { withRowVersionsOf } from '../../core/view/press-preconditions'
 import { isMaybeStale } from '../../core/view/band'
 import { waitingCount, ROW_COPY } from '../../core/view/rows'
 import { SETTLED_MS } from '../../core/view/timing'
@@ -18,7 +22,9 @@ import type { SignInHost } from '../../core/view/banners'
 import type { Holds } from '../../core/view/timing'
 import type { Session } from '../../types'
 import { projectStatus } from './status-view'
+import { sessionRowsVersion } from './render-version'
 import type { BannerView } from '../../core/view/banners'
+import type { Result } from '../app.contract'
 
 type ProjectionSource = {
   sessionId: string
@@ -36,6 +42,13 @@ type ProjectionSource = {
   actions: readonly string[]
   /** The banner of a host that stopped reading its press folder, with how to fix it. */
   notTakingPresses?: BannerView | null
+  openDialog?: OpenDialog | null
+  isReadFailed?: boolean
+  turnReadFailedAt?: number | null
+  isSendHeld?: boolean
+  isTrimmed?: boolean
+  hooksTrust?: HooksTrust | null
+  otherMachine?: OtherMachine | null
   /** The session as its host holds it, which a press's row versions are hashed from, as `asSaved` says. */
   published: Session
 }
@@ -49,22 +62,34 @@ export async function projectInbox(
   preferences: ViewPreferences,
 ) {
   const collapsedView = collapseProjection(state, preferences, now)
-  const drawn = sessionView(collapsedView.state, now, SETTLED_MS, holds, {}, false, {
-    isReadFailed: false,
-    isFetchingPrs: source.fetching,
-    turnReadFailedAt: null,
-    isDemo: false,
-  })
-  const view = withRowVersionsOf(drawn, source.published)
-  const allowed = new Map<string, AllowedAction>()
-  const versions = new Map(
-    await Promise.all(
-      [...state.ledger.items, ...state.ledger.findings, ...state.ledger.closed, ...state.ledger.closedFindings].map(
-        async row => [row.id, await remoteRowDigest(source.published, row.id)] as const,
-      ),
+  const view = withDialogRow(
+    sessionView(
+      collapsedView.state,
+      now,
+      SETTLED_MS,
+      holds,
+      {},
+      false,
+      {
+        isReadFailed: source.isReadFailed === true,
+        isFetchingPrs: source.fetching,
+        turnReadFailedAt: source.turnReadFailedAt ?? null,
+        isDemo: false,
+      },
+      source.otherMachine ?? null,
+      source.published,
     ),
+    source.openDialog ?? null,
+    source.agent,
   )
-  versions.set('goal', await remoteRowDigest(source.published, 'goal'))
+  const allowed = new Map<string, AllowedAction>()
+  const { items, findings, closed, closedFindings } = state.ledger
+  const rowIds = new Set<string>()
+  for (const list of [items, findings, closed, closedFindings]) {
+    for (const row of list) rowIds.add(row.id)
+  }
+  rowIds.add('goal')
+  const versions = await remoteRowDigests(source.published, rowIds)
   const prVersion = await remoteRowDigest(source.published, 'pr:remote')
   const remoteActions = source.actions
   const foldPlans = projectFolds(view, collapsedView.offer)
@@ -87,16 +112,18 @@ export async function projectInbox(
     now,
     collapsedView.offer,
     source.agent,
+    source.isSendHeld === true,
   )
   const emptyFor = (tab: 'needsYou' | 'findings', listed: typeof groups.askGroups) =>
     emptyTab(view, {
       tab,
       agent: source.agent,
-      drawn: listed.reduce((n, group) => n + group.rows.length + group.closedAll.length, 0),
-      hasBlocker: source.waiting,
+      drawn: listed.reduce((n, group) => n + group.rows.length, 0),
+      hasBlocker: tab === 'needsYou' && source.waiting,
     })
   const asksEmpty = emptyFor('needsYou', groups.askGroups)
   const findsEmpty = emptyFor('findings', groups.findingGroups)
+  const statusEmpty = emptyTab(view, { tab: 'overview', isGoalFieldOpen: false })
   return {
     view,
     versions,
@@ -112,6 +139,8 @@ export async function projectInbox(
         versions,
         allowed,
         source.notTakingPresses,
+        source.hooksTrust ?? null,
+        source.isTrimmed === true,
       ),
       prVersion,
       foldPlans,
@@ -122,7 +151,7 @@ export async function projectInbox(
       collapsed: collapsedView.collapsed,
       collapses: collapsedView.collapses,
       session: source.sessionId,
-      name: source.name,
+      name: sessionDisplayName(source.name, 'Agent session'),
       connected: source.connected,
       updatedAt: source.writtenAt,
       serverNow: now,
@@ -137,20 +166,23 @@ export async function projectInbox(
         .filter(Boolean)
         .join(' '),
       fresh: source.reliable && !isMaybeStale(view.sync.ledger),
-      statusError:
-        view.statusPage.sync.is === 'stale' && view.statusPage.sync.why === 'failed'
-          ? (view.statusPage.syncText ?? '')
-          : '',
-      asks: groups.askGroups.flatMap(group => group.rows),
-      findings: groups.findingGroups.flatMap(group => group.rows),
+      statusError: footerError('overview', view.status, view.statusPage) ?? '',
       ...groups,
-      ...projectPrs(view, { ...state.prViews, isFetching: source.fetching }, source.agent, now, collapsedView.offer, {
-        binding,
-        version: prVersion,
-        versions,
-        allowed,
-        actions: source.durable ? remoteActions : [],
-      }),
+      ...projectPrs(
+        view,
+        { ...state.prViews, isFetching: source.fetching },
+        source.agent,
+        now,
+        collapsedView.offer,
+        {
+          binding,
+          version: prVersion,
+          versions,
+          allowed,
+          actions: source.durable ? remoteActions : [],
+        },
+        source.isSendHeld === true,
+      ),
       asksBadge:
         tabBadge('needsYou', { needsYou: view.needsYou.count, findings: view.findings.count, prs: view.prs.count }) ??
         '',
@@ -169,14 +201,76 @@ export async function projectInbox(
         { folds: preferences.folds, collapsed: collapsedView.collapsed },
         {
           binding,
-          version: versions.get('goal')!,
+          version: versions.get('goal') ?? '',
           allowed,
           actions: remoteActions,
         },
         collapsedView.offer,
+        statusEmpty,
       ),
       questionCount: waitingCount(view.needsYou.questions),
       taskCount: waitingCount(view.needsYou.tasks),
     },
+  }
+}
+
+type ProjectedSnapshot = Omit<Result<'loadInbox'>, 'key' | 'readOnly' | 'connectionState' | 'rowVersion'>
+
+function readOnlySnapshot(snapshot: ProjectedSnapshot): ProjectedSnapshot {
+  const gate = (action: ProjectedSnapshot['asks'][number]['actions'][number]) => ({
+    ...action,
+    disabled: action.disabled || (action.command !== 'options' && action.command !== 'local'),
+  })
+  const buttons = (values: ProjectedSnapshot['asks'][number]['actions']) => values.map(gate)
+  const rows = (values: ProjectedSnapshot['asks']) =>
+    values.map(row => ({
+      ...row,
+      actions: buttons(row.actions),
+      shownActions: buttons(row.shownActions),
+      allActions: buttons(row.allActions),
+      options: row.options.map(option => ({ ...option, button: gate(option.button) })),
+      allOptions: row.allOptions.map(option => ({ ...option, button: gate(option.button) })),
+    }))
+  const groups = (values: ProjectedSnapshot['askGroups']) =>
+    values.map(group => ({
+      ...group,
+      rows: rows(group.rows),
+      actions: buttons(group.actions),
+    }))
+  const askGroups = groups(snapshot.askGroups)
+  const findingGroups = groups(snapshot.findingGroups)
+  return {
+    ...snapshot,
+    banners: snapshot.banners.map(banner => ({ ...banner, disabled: true })),
+    prLines: snapshot.prLines.map(line => ({
+      ...line,
+      controls: line.controls.map(control => ({
+        ...control,
+        disabled: control.disabled || control.href === '',
+      })),
+    })),
+    statusGoalKey: '',
+    statusActions: snapshot.statusActions.map(a => ({ ...a, disabled: true })),
+    asks: askGroups.flatMap(group => group.rows),
+    findings: findingGroups.flatMap(group => group.rows),
+    askGroups,
+    findingGroups,
+  }
+}
+
+/** Applies read-only button gating and computes `rowVersion` for a single session snapshot. */
+export function finalizeSessionSnapshot(
+  snapshot: ProjectedSnapshot,
+  key: string,
+  connectionState: string,
+  readOnly: boolean,
+): Result<'loadInbox'> {
+  const projection = readOnly ? readOnlySnapshot(snapshot) : snapshot
+  return {
+    ...projection,
+    key,
+    connectionState,
+    readOnly,
+    rowVersion: sessionRowsVersion(projection, readOnly),
   }
 }

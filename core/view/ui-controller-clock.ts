@@ -1,4 +1,4 @@
-import { NEW_FADE_MS, NEW_HOLD_MS, NEW_STEPS, titleTintEndsAt } from './arrivals'
+import { tintStepsAfter, titleTintEndsAt } from './arrivals'
 import { prMarkId } from './pr-rows'
 import { allRows, type SettledState } from './rows'
 import { PRESS_TIMEOUT_MS, showsRunningMark, type SessionView } from './session-view'
@@ -6,7 +6,7 @@ import { isRowTab } from './tabs'
 import {
   earliestOf,
   FOLD_QUIET_MS,
-  isSendOnItsWay,
+  isSeenAt,
   nextFoldAt,
   PRESS_GUARD_MS,
   QUEUED_AFTER_MS,
@@ -19,14 +19,6 @@ import { pressEndsAt } from './ui-controller-reply'
 import { hasHeldArrivals, newRowsOf } from './ui-controller-tabs'
 import { COLLAPSE_WAIT_MS, type UiCommand, type UiState, type UiStep, withCommands } from './ui-controller-types'
 
-/**
- * When a settled row's spent Undo stops keeping its place, if its message is still queued then. The host sends an
- * answer or Fix held for Undo once Undo ends, and a message still queued `QUEUED_AFTER_MS` after it left waits for the
- * agent and reads Queued from then.
- */
-export const undoPlaceEndsAt = (state: SettledState): number =>
-  Math.max(state.at + SETTLED_MS, state.sentAt ?? 0) + QUEUED_AFTER_MS
-
 /** Each settled row and PR the view still draws, by the id its Undo clock is kept under. */
 function settledStates(view: SessionView): { id: string; state: SettledState }[] {
   const rows = allRows(view).flatMap(r => (r.state.is === 'settled' ? [{ id: r.id, state: r.state }] : []))
@@ -37,11 +29,16 @@ function settledStates(view: SessionView): { id: string; state: SettledState }[]
   return [...rows, ...prs]
 }
 
-/** For the first-read Undo clock: when the look first read each settled row or PR it still draws. */
+/**
+ * For the first-read Undo clock: when the look first read each settled row or PR it still draws, or when a row settled
+ * that did so before the look showed its tab or out of the person's sight, since Cancel's time began at its press.
+ */
 export function seenSettled(ui: UiState, view: SessionView, now: number): Record<string, number> {
   if (ui.config.undoClock !== 'first-read') return {}
 
-  return Object.fromEntries(settledStates(view).map(({ id }) => [id, ui.undoSeen[id] ?? now]))
+  const firstSeenAt = ({ at }: SettledState) => (isSeenAt(at, ui) ? now : at)
+
+  return Object.fromEntries(settledStates(view).map(({ id, state }) => [id, ui.undoSeen[id] ?? firstSeenAt(state)]))
 }
 
 const nextBoundary = (now: number, step: number) => (Math.floor(now / step) + 1) * step
@@ -52,19 +49,15 @@ function tintWakeAt(ui: UiState, view: SessionView, now: number): number | null 
   const seen = new Map(Object.entries(ui.closedSeen))
   const endsAt = titleTintEndsAt(newRowsOf(ui), view, seen, now)
   if (ui.config.titleTint === 'end' || endsAt === null) return endsAt
-  const step = NEW_FADE_MS / NEW_STEPS
   const starts = [...Object.values(ui.newRows).flatMap(r => (r.shownAt === null ? [] : [r.shownAt])), ...seen.values()]
-  const steps = starts.flatMap(at =>
-    Array.from({ length: NEW_STEPS + 1 }, (_, k) => at + NEW_HOLD_MS + k * step).filter(t => t > now),
-  )
 
-  return earliestOf([...steps, endsAt])
+  return earliestOf([...starts.flatMap(at => tintStepsAfter(at, now)), endsAt])
 }
 
 /** When the next running-mark frame is due, for a look that draws the marks as text frames. */
 function frameWakeAt(ui: UiState, view: SessionView, now: number): number | null {
   if (ui.config.runningMarks !== 'frames' || ui.shownSince === null) return null
-  const isRunning = showsRunningMark(view, ui.tab, ui.isHelpShown, kind => ui.unfolded.includes(kind))
+  const isRunning = showsRunningMark(view, ui.tab, ui.isHelpShown, now)
 
   return isRunning ? nextBoundary(now, RUNNING_FRAME_MS) : null
 }
@@ -89,9 +82,6 @@ export function readWakeAt(ui: UiState, view: SessionView, now: number): number 
     ...pressEndsAt(ui, view),
     ...settled.flatMap(({ id, state }) =>
       state.canUndo ? [isFirstRead ? (ui.undoSeen[id] ?? now) + SETTLED_MS : state.at + SETTLED_MS] : [],
-    ),
-    ...settled.flatMap(({ state }) =>
-      state.offersUndo && isSendOnItsWay(state.delivery) ? [undoPlaceEndsAt(state)] : [],
     ),
     nextFoldAt(folding, {
       lastTypedMessageAt: ui.host.lastTypedMessageAt,

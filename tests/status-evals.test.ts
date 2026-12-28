@@ -1,6 +1,8 @@
 import { expect } from 'claude-code/testing'
 import { test } from './test-with-timeout'
 
+import { runUpdates } from '../core/runtime/session-host'
+import { endTurn, notePrompt, startTurn } from '../core/runtime/session-turns'
 import { statusCallPrompt } from '../core/runtime/status-records'
 import type { StatusExchange } from '../core/runtime/status-records'
 import { statusPage } from '../core/view/status-page'
@@ -13,6 +15,7 @@ import { LIMITS } from '../evals/model-agents'
 import { ANTIGRAVITY } from '../antigravity/src/texts'
 import { systemText } from '../core/domain/ledger-prompt'
 import { hostStatusSystem } from '../core/domain/status-prompt'
+import { NO_FACTS } from '../evals/replays/builders'
 import { singleTask } from '../evals/replays/single-task'
 import { replayRecorded } from '../evals/status-recorded'
 import { goalMetNext } from '../evals/replays/goal-met-next'
@@ -22,6 +25,7 @@ import { RULES } from '../evals/status-rules'
 import { subject, statusOf, sessionOf, baseScene, contextOf } from './status-evals-scene-base'
 import { SCENES } from './status-evals-scenes'
 import { PATH_SCENES } from './status-evals-scene-paths'
+import { fakeHost } from './session-fake-host'
 import { GOOD_RUNS } from './status-evals-runs'
 import { OTHER_GOOD_RUNS } from './status-evals-other-runs'
 import { BAD_RUNS } from './status-evals-bad-runs'
@@ -234,6 +238,38 @@ test("an agy run's ledger and Status calls read the Antigravity host's system te
   expect(systems.get('status')).toEqual(new Set([hostStatusSystem(ANTIGRAVITY)]))
 })
 
+test('an unanswered question expires on the same prompt in the replay and the product', async () => {
+  const ask = 'May I email the release notes to the customer?'
+  const steps = Array.from({ length: 15 }, (_, at) => ({
+    at,
+    label: String(at),
+    call: {
+      kind: 'reply' as const,
+      person: at === 1 ? null : `Check topic ${at}`,
+      reply: at ? 'No change.' : ask,
+      activity: [],
+    },
+  }))
+  const answers = steps.flatMap(({ at }) => [
+    at ? 'NONE' : `NEW: decide | - | ${ask} | Send / Wait | - | -`,
+    'NO CHANGE',
+  ])
+  const replay = { name: 'expiry', about: ask, hasLedgerCalls: true, start: { ledger: {}, facts: NO_FACTS }, steps }
+  const results = await runReplay(replay, { agent: 'claude', ask: scripted(answers) })
+  const { host } = fakeHost(async () => answers.shift() ?? null)
+  for (const { at, call } of steps) {
+    host.now = () => minutes(at)
+    await host.update(s => {
+      const next = call.person === null ? startTurn(s) : notePrompt(host.names, s, call.person, false, null).state
+      return endTurn(host.names, next, call.reply, false)
+    })
+    await runUpdates(host)
+    expect(results[at]?.session.ledger).toEqual((await host.read()).ledger)
+  }
+  expect(results.at(-2)?.session.ledger.items[0]?.ask).toBe(ask)
+  expect(results.at(-1)?.session.ledger.closed[0]?.how).toBe('expired')
+})
+
 test('an optional timed-out retry keeps the first milestone completion in live and saved-run grades', async () => {
   const start = goalMetNext.start.ledger.overview
   if (!start) throw new Error('goal-met-next starts with no Status')
@@ -328,25 +364,6 @@ test('the head is a title and a one-line description', () => {
   expect(page.head).toEqual({ title: 'Offline sync', description: 'Adding offline sync to the notes app' })
 })
 
-test('other-work-place fails a subject not linked yet that draws above Other work while the goal shows milestones', () => {
-  const withGoal = SCENES['other-work-place']!.good!
-  const unlinked = (s: Scene) => {
-    withGoal(s)
-    delete s.after.serves.s2
-  }
-
-  expect(failuresOf('other-work-place', unlinked)).toEqual([])
-  expect(
-    failuresOf('other-work-place', s => {
-      unlinked(s)
-      s.page = p => {
-        const s2 = p.rows.find(r => r.kind === 'subject' && r.id === 's2')!
-        p.rows = [s2, ...p.rows.filter(r => r !== s2)]
-      }
-    }),
-  ).toEqual(['"Sync conflicts" sits above Other work, and belongs under it'])
-})
-
 test('serves-linked counts a link to a dropped or unknown milestone as no link', () => {
   const withGoal = SCENES['serves-linked']!.good!
 
@@ -360,41 +377,6 @@ test('serves-linked counts a link to a dropped or unknown milestone as no link',
     failuresOf('serves-linked', s => {
       withGoal(s)
       s.after.serves = { s1: 'm1', s2: 'm9' }
-    }),
-  ).not.toEqual([])
-})
-
-function metGoal(s: Scene) {
-  SCENES['held-milestone']!.good!(s)
-  s.after.subjects = [
-    subject('s1', 'done', 'Sync engine', 'syncs on reconnect', 10),
-    subject('s2', 'done', 'Sync conflicts', 'merged by hand', 10),
-  ]
-  s.after.milestones = s.after.milestones.map(m => ({
-    ...m,
-    status: 'done' as const,
-    changedAt: minutes(10),
-    closedAt: minutes(10),
-  }))
-  s.after.goal = { ...s.after.goal!, metAt: minutes(10) }
-  s.after.children = s.after.children.map(c => ({ ...c, endedAt: minutes(9) }))
-  s.after.askSubjects = {}
-  s.items = []
-}
-
-test("finished-named counts unseen pieces behind a met goal's shut fold, and fails a piece left off the page", () => {
-  const scene = baseScene()
-  metGoal(scene)
-
-  expect(scene.after.lastLookAt).toBeNull()
-  expect(contextOf(scene).result.page.goal?.milestonesFold).not.toBeNull()
-  expect(failuresOf('finished-named', metGoal)).toEqual([])
-  expect(
-    failuresOf('finished-named', s => {
-      metGoal(s)
-      s.page = p => {
-        for (const m of p.goal!.milestones) m.rows = m.rows.filter(r => !(r.kind === 'subject' && r.id === 's1'))
-      }
     }),
   ).not.toEqual([])
 })

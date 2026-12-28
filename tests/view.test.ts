@@ -9,7 +9,7 @@ import { sessionView } from '../core/view/session-view'
 import { applyPrPress, checkActions } from '../core/view/pr-tab'
 import { footerError, inboxView, perTurnStatus } from '../core/view/view'
 import { NO_SESSION_PRS } from '../core/domain/help-steps'
-import { deliveryLabel, outcomeLabel, rowMark, settledLabel } from '../core/view/rows'
+import { deliveryLabel, outcomeLabel, responseLabel, rowMark, settledLabel } from '../core/view/rows'
 import { allRows } from '../core/view/rows'
 import type { RowView } from '../core/view/rows'
 import { cellWidth } from '../core/domain/text'
@@ -136,12 +136,10 @@ test('a row that comes due while the person keeps using the list waits until the
   expect(isSettledInPlace(settled, placing(due + FOLD_QUIET_MS + 1, { listInput: later }))).toBe(false)
 })
 
-test('a row whose message is on its way stays past the settle window, a refused or unconfirmed one folds then, and a message typed after its Undo ended folds a row before the window', () => {
+test('a row whose message is on its way stays past the settle window, an unconfirmed one folds then, and a message typed after its Undo ended folds a row before the window', () => {
   expect(isSettledInPlace({ ...settled, delivery: 'queued' }, placing(AT + 10 * SETTLED_MS))).toBe(true)
   expect(isSettledInPlace({ ...settled, delivery: 'held' }, placing(AT + SETTLED_MS))).toBe(true)
   expect(isSettledInPlace({ ...settled, delivery: 'unconfirmed' }, placing(AT + SETTLED_MS))).toBe(false)
-  const refused = { error: 'blocked', canUndo: false }
-  expect(isSettledInPlace({ ...settled, delivery: refused }, placing(AT + SETTLED_MS))).toBe(false)
   expect(isSettledInPlace(settled, placing(AT + 20, { lastTypedMessageAt: AT + 10 }))).toBe(false)
   expect(isSettledInPlace({ ...settled, canUndo: true }, placing(AT + 20, { lastTypedMessageAt: AT + 10 }))).toBe(true)
 })
@@ -218,30 +216,27 @@ test('a folded row stays folded: a press on another row, a Talk press or list in
   )
 })
 
-test('a reply reads with the words the person typed at every step of its way, on one line, and an answer reads as its option', () => {
+test('what the person sent reads after an arrow at every step of its way, on one line, and a press reads as its label', () => {
   const words = 'Go with Redis,\n  it survives restarts.\n\nKeep the  old API.'
   const line = 'Go with Redis, it survives restarts. Keep the old API.'
-  expect(deliveryLabel('sending', 'Reply', words)).toBe(`Sending reply: ${line}`)
-  expect(deliveryLabel('queued', 'Reply', words)).toBe(`Queued reply: ${line}`)
-  expect(deliveryLabel('unconfirmed', 'Reply', words)).toBe(`Reply not confirmed: ${line}`)
-  expect(deliveryLabel('arrived', 'Replied', words)).toBe(`Replied: ${line}`)
+  expect(responseLabel('sending', words)).toBe(`↳ Sending: ${line}`)
+  expect(responseLabel('queued', words)).toBe(`↳ Queued: ${line}`)
+  expect(responseLabel('unconfirmed', words)).toBe(`↳ Not confirmed: ${line}`)
+  expect(responseLabel('arrived', words)).toBe(`↳ ${line}`)
 
-  expect(deliveryLabel('sending', 'Yes')).toBe('Yes')
-  expect(deliveryLabel('queued', 'Yes')).toBe('Queued: Yes')
-  expect(deliveryLabel('unconfirmed', 'Yes')).toBe('Not confirmed: Yes')
-  expect(deliveryLabel('arrived', 'Yes')).toBe('Yes')
-
-  expect(deliveryLabel('queued', 'Reply')).toBe('Queued: Reply')
-  expect(deliveryLabel('arrived', 'Replied')).toBe('Replied')
+  expect(deliveryLabel('sending', 'Fix')).toBe('Sending: Fix')
+  expect(deliveryLabel('queued', 'Fix')).toBe('Queued: Fix')
+  expect(deliveryLabel('unconfirmed', 'Fix')).toBe('Not confirmed: Fix')
+  expect(deliveryLabel('arrived', 'Fix')).toBe('Fix')
 })
 
-test('a settled row reads its reply’s words with its message’s step, and a refused message with why', () => {
-  expect(settledLabel('Replied', 'queued', 'Call it hello')).toBe('Queued reply: Call it hello')
-  expect(settledLabel('Replied', 'sending', 'Call it hello')).toBe('Sending reply: Call it hello')
-  expect(settledLabel('Replied', null, 'Call it hello')).toBe('Replied: Call it hello')
-  expect(settledLabel('Yes', 'held')).toBe('Yes')
-  expect(settledLabel('Yes', 'unconfirmed')).toBe('Not confirmed: Yes')
-  expect(settledLabel('Yes', { error: 'a hook refused it', canUndo: true })).toBe('Yes · Not sent: a hook refused it')
+test('a settled row reads what the person sent after an arrow, with its message’s step', () => {
+  const reply = { label: 'Replied', reply: 'Call it hello' }
+  expect(settledLabel({ ...reply, delivery: 'queued' })).toBe('↳ Queued: Call it hello')
+  expect(settledLabel({ ...reply, delivery: 'sending' })).toBe('↳ Sending: Call it hello')
+  expect(settledLabel({ ...reply, delivery: null })).toBe('↳ Call it hello')
+  expect(settledLabel({ label: 'Yes', delivery: 'held', isResponse: true })).toBe('↳ Sending: Yes')
+  expect(settledLabel({ label: 'Dismissed', delivery: 'unconfirmed' })).toBe('Not confirmed: Dismissed')
 })
 
 const dismissedAt = (at: number, now: number, undoOut: string[]) => {
@@ -344,6 +339,7 @@ const ask = (id: string, turn: number, kind: Item['kind'] = 'question'): Item =>
 test('the inbox view lists questions and tasks newest reply first, counts each open one as waiting, and marks an open question ? and an open task □', () => {
   const s = emptySession()
   const v = inboxView({
+    sent: [],
     ledger: { ...s.ledger, items: [ask('q1', 1), ask('t1', 2, 'task'), ask('q2', 3)] },
     lastActions: {},
     notes: {},
@@ -367,6 +363,17 @@ test('the inbox view lists questions and tasks newest reply first, counts each o
     { text: '?', isRunning: false, tone: 'needsYou' },
     { text: '□', isRunning: false, tone: 'tasks' },
   ])
+})
+
+test('an open issue and an open opportunity each carry the icon of their kind', () => {
+  const rows = sessionView(demoSession(AT, 'Claude'), AT, SETTLED_MS).findings.rows
+  const marksOf = (kind: 'issue' | 'opportunity') => [
+    ...new Set(
+      rows.filter(r => r.finding?.kind === kind && r.state.is === 'open' && !r.feedback).map(r => rowMark(r)?.text),
+    ),
+  ]
+  expect(marksOf('issue')).toEqual(['▲'])
+  expect(marksOf('opportunity')).toEqual(['✦'])
 })
 
 test('the footer shows a failed update on every tab but PRs, and on Status puts the page’s failure first, then the update’s, then its quiet note', () => {

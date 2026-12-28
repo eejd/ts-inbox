@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { closeItem } from '../../core/domain/ledger-close'
 import { sessionView } from '../../core/view/session-view'
 import { FOLD_QUIET_MS, SETTLED_MS } from '../../core/view/timing'
-import { freshUi } from '../../core/view/ui-controller-types'
+import { DEMO_REPLY_MS, freshUi } from '../../core/view/ui-controller-types'
 import type { SettledOutcome } from '../../core/view/ui-controller-types'
 import type { ShownTab } from '../../core/view/tabs'
 import { demoState } from '../src/demo'
@@ -38,6 +38,32 @@ test('a panel reopened on another row tab moves to Asks while a row waits there,
 test('a panel reopened on the Status page keeps it', async () => {
   expect(await openedOn('overview')).toBe('overview')
   expect(await openedOn('overview', true)).toBe('overview')
+})
+
+test('opening the panel retries unread drafts and the first screen independently', async () => {
+  const demo = demoOf(() => 1_700_000_000_000)
+  let savedFails = true
+  let screenFails = true
+  let shown = ''
+  const { panel, runFor } = open({
+    savedUi: async () => {
+      if (savedFails) throw new Error('drafts unavailable')
+      return freshUi(OMP_LOOK, 'overview')
+    },
+    screen: (holds, notes) =>
+      screenFails ? Promise.reject(new Error('screen unavailable')) : demo.screen(holds, notes),
+    shown: tab => {
+      shown = tab
+    },
+  })
+  await panel.start()
+  savedFails = false
+  await runFor(1000)
+  expect(shown).toBe('')
+  screenFails = false
+  await runFor(1000)
+  expect(shown).toBe('overview')
+  panel.dispose()
 })
 
 async function agentClosing() {
@@ -130,6 +156,8 @@ test('a reply’s draft stays while its press is out, and leaves once the sessio
   const harness = open({
     ...overrides,
     screen: demo.screen,
+    demoReply: demo.demoReply,
+    onChange: demo.onChange,
     press: (p, holds, pressId) =>
       new Promise(resolve => {
         release = async () => resolve(await demo.press(p, holds, pressId))
@@ -145,6 +173,8 @@ test('a reply’s draft stays while its press is out, and leaves once the sessio
   await release()
   await flush()
   await flush()
+  expect(Object.values(kept.drafts).map(d => d.text)).toEqual(['oh'])
+  await harness.runFor(2 * DEMO_REPLY_MS)
   expect(Object.values(kept.drafts).map(d => d.text)).toEqual([])
 })
 
@@ -155,7 +185,7 @@ test('a row the person dismisses keeps its Undo in place, and the cursor moves t
   await flush()
   await flush()
   const lines = panel.render(200)
-  expect(lines.find(l => l.includes('Dismiss a glance with a pinch'))).toContain('Undo')
+  expect(lines[lines.findIndex(l => l.includes('Dismiss a glance with a pinch')) + 1]).toContain('Undo')
   expect(lines.find(l => l.includes('❯'))).toContain('Bring a dismissed glance back')
 })
 

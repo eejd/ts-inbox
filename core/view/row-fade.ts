@@ -21,6 +21,10 @@ export const ENTER_FADE_MS = 150
  */
 export const SLIDE_PX = 8
 
+/** Each delay `enterDelayMs` worked out. A look asks for the same ones in every draw of a move. */
+const enterDelays = new Map<string, number>()
+const ENTER_DELAYS_KEPT = 2000
+
 /**
  * How long the content of a space that opens to `height` px, from none at rest or from `from`, waits before it fades
  * in, in ms: until the space stays within `slackPx` of open, half of `SLIDE_PX` by default, so the edge of a space
@@ -30,9 +34,15 @@ export const SLIDE_PX = 8
  * slowly, so the wait is at most what lets the fade end as the height spring comes to rest.
  */
 export function enterDelayMs(height: number, from: SpringState = { x: 0, v: 0 }, slackPx = SLIDE_PX / 2): number {
+  const key = `${height} ${from.x} ${from.v} ${slackPx}`
+  const known = enterDelays.get(key)
+  if (known !== undefined) return known
   const at = springFrames(from, height).findLastIndex(x => height - x > slackPx) + 1
+  const delay = Math.min(at * FRAME_MS, HEIGHT_SETTLE_MS - ENTER_FADE_MS)
+  if (enterDelays.size >= ENTER_DELAYS_KEPT) enterDelays.clear()
+  enterDelays.set(key, delay)
 
-  return Math.min(at * FRAME_MS, HEIGHT_SETTLE_MS - ENTER_FADE_MS)
+  return delay
 }
 
 /** How long a line that moves from one section to another takes to reach its new place, in ms: as long as a height spring. */
@@ -162,5 +172,6 @@ export function titleFades(isOpening: boolean): { taken: TitleFade; left: TitleF
   return { taken: { delayMs: 0, ms }, left: { delayMs: ms / 2, ms: ms / 2 } }
 }
 
-/** The vertical offset of content at `opacity`: none when shown, `SLIDE_PX` above its place when faded out. */
-export const slideOffset = (opacity: number): number => -SLIDE_PX * (1 - Math.min(1, Math.max(0, opacity)))
+/** The vertical offset of content at `opacity`: none when shown, `slidePx` above its place when faded out. */
+export const slideOffset = (opacity: number, slidePx = SLIDE_PX): number =>
+  -slidePx * (1 - Math.min(1, Math.max(0, opacity)))

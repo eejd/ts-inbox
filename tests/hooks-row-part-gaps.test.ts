@@ -6,7 +6,7 @@ import { demoView } from '../core/view/demo'
 import { DESKTOP_LINE_PT } from '../hooks/pane/pane-sizes'
 import { emptySession } from '../core/view/session-files'
 import { SESSION_VERSION } from '../core/domain/session-version'
-import { partPairs, partPt, partRows, rowParts } from '../core/view/row-parts'
+import { isSteppedIn, partPairs, partPt, partRows, rowParts } from '../core/view/row-parts'
 import type { AnswersForm, RowPart } from '../core/view/row-parts'
 import type { RowView } from '../core/view/rows'
 import type { TabsProps } from '../hooks/pane/tabs-client'
@@ -16,7 +16,7 @@ import { NO_SESSION_PRS } from '../core/domain/help-steps'
 import { caseName, rowCases } from './row-part-cases'
 import type { RowCase, RowKind } from './row-part-cases'
 import { w, world } from './hooks-world'
-import { click, PANE, selectRow } from './hooks-helpers'
+import { click, PANE } from './hooks-helpers'
 
 type Node = { type: string; key?: string; props?: Record<string, unknown>; children?: unknown[] }
 type Look = 'desktop' | 'terminal'
@@ -27,6 +27,7 @@ const BASE_ID = { question: 'd12', task: 'd14', finding: 'd23' } as const
 const WIDE_COLUMNS = 80
 const NARROW_COLUMNS = 24
 const ROWS_PER_SESSION = 16
+const ROUNDING_CELLS = 0.01
 
 const ENTRY_PART: [RegExp, RowPart][] = [
   [/^holds-up$/, 'holdsUp'],
@@ -38,10 +39,11 @@ const ENTRY_PART: [RegExp, RowPart][] = [
   [/^reason-options$/, 'reason'],
   [/^detail$/, 'detail'],
   [/^file$/, 'file'],
-  [/^status$/, 'status'],
+  [/^title-status$/, 'titleStatus'],
   [/^result$/, 'result'],
 ]
 
+const levelName = (isStepped: boolean) => (isStepped ? 'one step in' : 'at the title’s edge')
 const idOf = (n: number) => `i${n + 1}`
 
 function feedbackOf(c: RowCase): LastAction | null {
@@ -124,6 +126,7 @@ function rowsOf({ ledger, lastActions }: Seeded, now: number): RowView[] {
   const view = inboxView({
     ledger,
     lastActions,
+    sent: [],
     notes: {},
     turns: { turnsStarted: 0, turnsApplied: 0 },
     sessionPrs: NO_SESSION_PRS,
@@ -151,8 +154,8 @@ function answersOf(row: RowView, isWide: boolean): AnswersForm | null {
 function expectedSpaces(look: Look, c: RowCase, row: RowView): string[] {
   const parts = rowParts(row, {
     answers: answersOf(row, c.isWide),
-    hasTitleStatus: false,
-    hasStatus: c.feedback === 'above',
+    hasTitleStatus: c.feedback === 'above',
+    hasStatus: false,
     hasButtons: true,
     isTyping: c.typing,
     hasResult: c.feedback === 'under',
@@ -162,7 +165,7 @@ function expectedSpaces(look: Look, c: RowCase, row: RowView): string[] {
   return partPairs(parts).map(([above, below]) => {
     const space = look === 'desktop' ? partPt(above, below) : partRows(above, below, true)
 
-    return `${above} ${below} ${space}`
+    return `${above} ${below} ${space} ${levelName(isSteppedIn(below))}`
   })
 }
 
@@ -176,6 +179,8 @@ const above = (n: Node) => num(n.props?.marginTop ?? n.props?.marginY ?? n.props
 const below = (n: Node) => num(n.props?.marginBottom ?? n.props?.marginY ?? n.props?.margin)
 const padTop = (n: Node) => num(n.props?.paddingTop ?? n.props?.paddingY ?? n.props?.padding)
 const padBottom = (n: Node) => num(n.props?.paddingBottom ?? n.props?.paddingY ?? n.props?.padding)
+const marginLeft = (n: Node) => num(n.props?.marginLeft ?? n.props?.marginX ?? n.props?.margin)
+const padLeft = (n: Node) => num(n.props?.paddingLeft ?? n.props?.paddingX ?? n.props?.padding)
 const textOf = (n: Node): string =>
   (n.children ?? [])
     .map(k => (typeof k === 'string' ? k : typeof k === 'object' && k ? textOf(k as Node) : ''))
@@ -184,6 +189,19 @@ const hasContent = (n: Node): boolean =>
   !isAbsolute(n) && (n.type === 'Box' ? kidsOf(n).some(hasContent) : n.type !== 'Text' || textOf(n) !== '')
 const takesSpace = (n: Node) =>
   hasContent(n) || num(n.props?.height) > 0 || above(n) + below(n) + padTop(n) + padBottom(n) > 0
+
+function widthBefore(row: Node, kid: Node): number {
+  const kids = kidsOf(row).filter(k => !isAbsolute(k))
+
+  return kids.slice(0, kids.indexOf(kid)).reduce((sum, k) => sum + marginLeft(k) + num(k.props?.width), 0)
+}
+
+function contentLeft(n: Node): number {
+  const kid = n.type === 'Box' ? kidsOf(n).find(hasContent) : undefined
+  if (!kid) return marginLeft(n) + num((n.props?.props as { pad?: number } | undefined)?.pad)
+
+  return marginLeft(n) + padLeft(n) + (isRow(n) ? widthBefore(n, kid) : 0) + contentLeft(kid)
+}
 
 function partOf(n: Node, title: string, typing: boolean): RowPart | null {
   const key = keyOf(n)
@@ -201,30 +219,35 @@ function drawnSpaces(row: Node, title: string, typing: boolean, unit: number): s
   let owner: Node | null = null
   let ownerPart: RowPart | null = null
   let space = 0
-  const shown = (n: Node) => {
+  let titleLeft = 0
+  const shown = (n: Node, left: number) => {
     const at = parts.at(-1)
     if (!at) out.push(`${keyOf(n) || n.type} outside any part, after ${ownerPart}`)
     else if (at.node !== owner) {
-      if (ownerPart) out.push(`${ownerPart} ${at.part} ${space * unit}`)
+      const partLeft = left + contentLeft(n)
+      if (ownerPart)
+        out.push(`${ownerPart} ${at.part} ${space * unit} ${levelName(partLeft - titleLeft > ROUNDING_CELLS)}`)
+      else titleLeft = partLeft
       owner = at.node
       ownerPart = at.part
     }
     space = 0
   }
-  const visit = (n: Node) => {
+  const visit = (n: Node, left: number) => {
     if (isAbsolute(n)) return
     const part = partOf(n, title, typing)
     const isNewPart = part !== null && parts.at(-1)?.part !== part
     if (isNewPart) parts.push({ part, node: n })
+    const inside = left + marginLeft(n) + padLeft(n)
     space += above(n)
     if (n.type !== 'Box') {
-      if (hasContent(n)) shown(n)
+      if (hasContent(n)) shown(n, left)
     } else if (!hasContent(n)) space += Math.max(num(n.props?.height), padTop(n) + padBottom(n))
     else if (isRow(n)) {
       const inner = kidsOf(n).find(hasPart)
       space += padTop(n)
-      if (inner) visit(inner)
-      else shown(n)
+      if (inner) visit(inner, inside + widthBefore(n, inner))
+      else shown(n, left)
       space += padBottom(n)
     } else {
       space += padTop(n)
@@ -232,14 +255,14 @@ function drawnSpaces(row: Node, title: string, typing: boolean, unit: number): s
         .filter(k => !isAbsolute(k) && takesSpace(k))
         .forEach((k, i) => {
           if (i > 0) space += num(n.props?.rowGap ?? n.props?.gap)
-          visit(k)
+          visit(k, inside)
         })
       space += padBottom(n)
     }
     space += below(n)
     if (isNewPart) parts.pop()
   }
-  visit(row)
+  visit(row, 0)
 
   return out
 }
@@ -256,7 +279,7 @@ const sessions = (['question', 'task', 'finding'] as const).flatMap(kind => {
 
 for (const look of ['desktop', 'terminal'] as const)
   for (const { kind, wide, first } of sessions)
-    test(`each part of an open ${kind} sits partGap under the part above, wide and narrow, with the answers kept while the field is open, in the ${look} look, cases ${first} to ${first + wide.length - 1}`, async ($, on) => {
+    test(`each part of an open ${kind} sits partGap under the part above, at the title’s edge or one step in, wide and narrow, with the answers kept while the field is open, in the ${look} look, cases ${first} to ${first + wide.length - 1}`, async ($, on) => {
       const clock = mock.clock(on, { now: NOW })
       let now = NOW
       const settle = async () => {
@@ -326,35 +349,3 @@ for (const look of ['desktop', 'terminal'] as const)
 
       expect(drawn).toEqual(expected)
     })
-
-test('in the docked terminal, one blank row sits between a list’s last row and its Closed fold, whether that row is open or collapsed', async ($, on) => {
-  type Node = { type: string; key?: string; props?: Record<string, unknown>; children?: unknown[] }
-  const kids = (n: Node) => (n.children ?? []).filter((k): k is Node => typeof k === 'object' && k !== null)
-  const textOf = (n: unknown): string => (typeof n === 'string' ? n : ((n as Node).children ?? []).map(textOf).join(''))
-  const bottomPad = (n: Node) =>
-    Math.max(0, ...kids(n).map(k => Number(k.props?.paddingBottom ?? k.props?.paddingY ?? 0)))
-  const blankRowsAboveFold = (n: Node): number | null => {
-    const list = kids(n).filter(k => k.props?.position !== 'absolute')
-    const at = list.findIndex(k => k.props?.key === 'fold-row-question')
-    if (at < 0) return list.map(blankRowsAboveFold).find(r => r !== null) ?? null
-    let blank = 0
-    let i = at - 1
-    for (; i >= 0 && textOf(list[i]).trim() === ''; i--) blank++
-    return blank + (i >= 0 ? bottomPad(list[i]!) : 0)
-  }
-  const clock = mock.clock(on, { now: 1_000_000 })
-  world($, on, [])
-  w.paneState = { isShown: true, isFocused: true }
-  await $.session.start({ cwd: '/tmp/project', surface: 'terminal', isInteractive: true })
-  for (const ask of ['First one?', 'Second one?', 'Third one?'])
-    await $.tool.call({ tool: 'mcp__inbox__record', kind: 'question', ask, options: ['Yes', 'No'] })
-  await $.tool.call({ tool: 'mcp__inbox__close', id: 'i1', reason: 'no longer applies: done' } as never)
-  await clock.advance(60_000)
-  const pane = await $.ui.mount(PANE)
-  await clock.settle()
-
-  await selectRow(pane, 'i3')
-  expect(blankRowsAboveFold((await pane.drawn()) as Node)).toBe(1)
-  await selectRow(pane, 'i2')
-  expect(blankRowsAboveFold((await pane.drawn()) as Node)).toBe(1)
-})

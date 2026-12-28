@@ -1,10 +1,10 @@
 import { expect, mock } from 'claude-code/testing'
 import { test } from './test-with-timeout'
-import { PRESS_GUARD_MS } from '../core/view/timing'
+import { PRESS_GUARD_MS, SETTLED_MS } from '../core/view/timing'
 import { w, world } from './hooks-world'
 import { BAND, PANE, openTitle, selectRow, replyField, replyKey } from './hooks-helpers'
 
-test('a question Claude closes while the person types an answer stays in place with its field and words, out of the count, until its answer sends, then settles and folds into Closed', async ($, on) => {
+test('a question Claude closes while the person types an answer stays in place with its field and words, out of the count, until its answer sends, then settles and leaves the list', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   on('ui.focus', () => ({}))
@@ -36,24 +36,19 @@ test('a question Claude closes while the person types an answer stays in place w
   expect(await pane.find({ key: 'discard-i2' })).toBeDefined()
   expect(await pane.find({ key: 'cancel-i2' })).toBeUndefined()
   expect(await band.find({ text: /Asks 1/ })).toBeDefined()
-  expect(await pane.find({ text: /closed/ })).toBeUndefined()
 
   await pane.press({ key: 'send-i2' })
   await clock.settle()
-  expect(w.sent.at(-1)).toBe('Re "Name the command greet?": Call it hello')
   expect(await replyField(pane, 'i2')).toBeUndefined()
   expect(await pane.find({ key: 'settled-i2' })).toBeDefined()
-  expect(await pane.find({ text: /^Replied: Call it hello$/ })).toBeDefined()
-  expect((await pane.find({ key: 'settled-i2' }))?.text).toMatch(/⊘\s*Replied: Call it hello/)
+  expect(await pane.find({ text: /^↳ Sending: Call it hello$/ })).toBeDefined()
   await clock.advance(9000)
+  expect(w.sent.at(-1)).toBe('Re "Name the command greet?": Call it hello')
   expect(await pane.find({ key: 'row-i2' })).toBeUndefined()
   expect(await pane.find({ key: 'settled-i2' })).toBeUndefined()
-  expect(await pane.find({ text: /1 closed/ })).toBeDefined()
-  await pane.press({ key: 'fold-question' })
-  expect((await pane.find({ key: 'closed-i2' }))?.text).toMatch(/⊘\s*Closed\sby\sClaude/)
 })
 
-test('a held row and the rows that closed while the tab shows stay in place, and the reply still sends, after more items close than the Closed list keeps', async ($, on) => {
+test('a held row and the rows that closed while the tab shows stay in place, and the reply still sends, after more items close than the ledger keeps', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   on('ui.focus', () => ({}))
@@ -115,11 +110,12 @@ test('a held row and the rows that closed while the tab shows stay in place, and
 
   await pane.press({ key: 'send-i2' })
   await clock.settle()
-  expect(w.sent.at(-1)).toBe('Re "Name the command greet?": Call it hello')
   expect(await pane.find({ key: 'settled-i2' })).toBeDefined()
+  await clock.advance(SETTLED_MS)
+  expect(w.sent.at(-1)).toBe('Re "Name the command greet?": Call it hello')
 })
 
-test('a held row whose field closed when the pane lost focus keeps the cursor when Claude closes it, Discard ends its reply and folds it into Closed at once, and a row the person dismisses with a draft settles with Undo instead of holding', async ($, on) => {
+test('a held row whose field closed when the pane lost focus keeps the cursor when Claude closes it, Discard ends its reply and takes it off the list at once, and a row the person dismisses with a draft settles with Undo instead of holding', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   world($, on, [])
   on('ui.focus', () => ({}))
@@ -159,7 +155,6 @@ test('a held row whose field closed when the pane lost focus keeps the cursor wh
   expect(await pane.find({ key: 'row-i2' })).toBeUndefined()
   expect(await pane.find({ key: 'settled-i2' })).toBeUndefined()
   expect(await pane.find({ text: /settled\sin\schat/ })).toBeUndefined()
-  expect(await pane.find({ text: /1 closed/ })).toBeDefined()
   expect(w.sent).toEqual([])
 
   await selectRow(pane, 'i1')
@@ -170,7 +165,6 @@ test('a held row whose field closed when the pane lost focus keeps the cursor wh
   await clock.advance(9000)
   expect(await pane.find({ key: 'row-i1' })).toBeUndefined()
   expect(await pane.find({ key: 'settled-i1' })).toBeUndefined()
-  expect(await pane.find({ text: /2 closed/ })).toBeDefined()
 })
 
 test('a held row’s label that does not fit beside its title takes its own line under it with no separator, and stays beside the title where it fits', async ($, on) => {
@@ -194,14 +188,12 @@ test('a held row’s label that does not fit beside its title takes its own line
   await pane.input({ key: await replyKey(pane, 'i2'), text: 'Call it hello', kind: 'change' })
   await $.tool.call({ tool: 'mcp__inbox__close', id: 'i2', answer: '--shout' } as never)
   await clock.settle()
-  const label = async (drawn: { findAll(q: { type: 'Text'; text: RegExp }): Promise<{ text: string }[]> }) =>
-    (await drawn.findAll({ type: 'Text', text: /^(\n|\s·\s)Answered:\s--shout\s·\sYour\sdraft\sis\skept$/ })).map(t =>
-      t.text.replaceAll('\u00a0', ' '),
-    )
+  const titleLines = async () =>
+    ((await pane.find({ key: 'collapse-i2' }))?.text ?? '').split('\n').map(l => l.replace(/\s+/g, ' ').trim())
 
-  expect(await label(pane)).toEqual(['\nAnswered: --shout · Your draft is kept'])
+  expect(await titleLines()).toEqual(['Name the command now', 'greet?', 'Answered: --shout ·', 'Your draft is kept'])
   await pane.redraw({ ...PANE.props, bodyColumns: 80 })
-  expect(await label(pane)).toEqual([' · Answered: --shout · Your draft is kept'])
+  expect(await titleLines()).toEqual(['Name the command greet? · Answered: --shout · Your draft is kept now'])
   await pane.unmount()
   const desktop = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 120 } })
   await selectRow(desktop, 'i2')
@@ -240,7 +232,6 @@ test('a new ask takes the cursor from a held row, which stays in place saying it
   expect(await pane.find({ key: 'answer-i3-0' })).toBeDefined()
   expect(await pane.find({ key: 'discard-i2' })).toBeUndefined()
   expect((await pane.find({ key: 'row-i2' }))?.text).toMatch(/Your\sdraft\sis\skept/)
-  expect(await pane.find({ text: /closed/ })).toBeUndefined()
 
   await selectRow(pane, 'i2')
   await clock.advance(PRESS_GUARD_MS)

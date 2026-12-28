@@ -119,7 +119,7 @@ export const THEME_TEXT = { dark: '#ececec', light: '#1b1b1b' }
 export const MUTED_TEXT = { dark: '#bdbdbd', light: '#595959' }
 
 /** The WCAG contrast ratio of two opaque `#rrggbb` colors, from 1 to 21. */
-function contrastRatio(a: string, b: string): number {
+export function contrastRatio(a: string, b: string): number {
   const luminance = (hex: string) => {
     const [r = 0, g = 0, bl = 0] = [0, 1, 2].map(i => {
       const c = Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255
@@ -132,23 +132,40 @@ function contrastRatio(a: string, b: string): number {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
+/**
+ * How far a selected row's fill stands off the page in every look, as the WCAG contrast of the fill on the page's
+ * background. The minimum is one step between the lightest grays of a terminal with 256 colors.
+ */
+export const SELECTED_FILL_CONTRAST = { min: 1.09, max: 1.3 }
+
+/** The text color's share in a selected row's fill, in the looks that mix it into the page: the Codex tab and the web and iOS app. */
+export const SELECTED_FILL_SHARE = { light: 0.06, dark: 0.08 }
+
 /** The contrast faint text reads at over its background: a step below muted text, at the 3:1 floor. */
 export const FAINT_TEXT_CONTRAST = 3
+
+/**
+ * `muted` faded toward `under` until it reads at `minContrast`, or `muted` itself where it already reads at that or
+ * less.
+ */
+export function faintAtContrast(muted: string, under: string, minContrast: number): string {
+  if (contrastRatio(muted, under) <= minContrast) return muted
+  let [weaker, stronger] = [0, 1]
+  for (let step = 0; step < 16; step++) {
+    const share = (weaker + stronger) / 2
+    if (contrastRatio(fadedOver(muted, under, share), under) >= minContrast) stronger = share
+    else weaker = share
+  }
+
+  return fadedOver(muted, under, stronger)
+}
 
 /**
  * The faint text level over `under`: `muted` faded toward `under` until it reads at `FAINT_TEXT_CONTRAST`, or `muted`
  * itself where it already reads at that or less.
  */
 export function faintOver(muted: string, under: string): string {
-  if (contrastRatio(muted, under) <= FAINT_TEXT_CONTRAST) return muted
-  let [weaker, stronger] = [0, 1]
-  for (let step = 0; step < 16; step++) {
-    const share = (weaker + stronger) / 2
-    if (contrastRatio(fadedOver(muted, under, share), under) >= FAINT_TEXT_CONTRAST) stronger = share
-    else weaker = share
-  }
-
-  return fadedOver(muted, under, stronger)
+  return faintAtContrast(muted, under, FAINT_TEXT_CONTRAST)
 }
 
 /** `hex` at `share` of its strength over `under`, as one opaque color, for a fade a terminal draws in steps. */
@@ -167,6 +184,12 @@ export const SUPPORTING_TEXT_SHARE = 0.45
 
 /** The supporting text level: `muted` moved `SUPPORTING_TEXT_SHARE` of the way toward `text`. */
 export const supportingOver = (muted: string, text: string): string => fadedOver(text, muted, SUPPORTING_TEXT_SHARE)
+
+/**
+ * How a button's label draws in every look that sets a button's own type: how heavy each label is, and the text level
+ * of a quiet button, which has no fill or border.
+ */
+export const BUTTON_LABEL = { weight: 500, quietLevel: 'supporting' } as const
 
 /**
  * How many hover steps a control moves from its rest look while the pointer holds it down. A held row or bordered button

@@ -84,32 +84,28 @@ A row is held when its reply field is open or its draft holds unsent words,
 and the reply began before the close. It shows why it closed, does not count
 toward Asks, and offers Reply and Discard. After its reply sends, it
 becomes a settled row. When that reply is not confirmed, it stays held and
-reads "Reply not confirmed" with the reply's words. After Discard, it folds at once.
+reads "Not confirmed: …" with the reply's words after an arrow. After Discard, it folds at once.
 
 **Settled row**:
 A row drawn in place with its result after the person pressed it or the agent
 closed it, such as "Done" or "Closed by Claude: fixed". It stays for
-`SETTLED_MS` after the close, then folds into the Closed fold or leaves the
-list. Where its press allows Undo, it offers Undo for that time. It folds
-sooner when the person switches tab, closes the inbox, or sends a message they
-typed once its Undo has ended. A message a press sent does not fold it. It
-stays past that time while its message is on its way to the agent, and while
-a press is under way on a row of its tab. It also waits while the person is
-using the list, until `FOLD_QUIET_MS` after their last press, key, scroll or
-pointer move. A refused or unconfirmed message does not hold it: its Closed
-line shows what happened. Its title and mark take a tint that shows how it closed, from
-the press on. The tint is in the done tone once the row was handled (answered,
-done, or closed by the agent), at every step of its message's way. There is
-none once the row was dismissed or lapsed, and it is in the error tone once a message
-failed to send (`closedTitleTone`). It holds then fades back to the title's own
-color on the clock of a new row's tint, from when a look first draws the row
-closed (`closedTitleClock`). Its mark and label carry the state from then on. A
-settled PR takes no tint.
+`SETTLED_MS` after the close, then leaves the list. For that time it offers
+Undo where its press allows it, or Cancel where its press sends. It leaves sooner
+when the person switches tab, closes the inbox, or sends a message they typed
+once that button is gone. A press's message does not take it off.
+While its message is on its way to the agent it stays, whichever tab shows. It
+stays past that time while a press is under way on a row of its tab. It waits while the person uses
+the list, until `FOLD_QUIET_MS` after their last press, key, scroll or
+pointer move. An unconfirmed message does not hold it. When its message is
+refused, the row opens again and says why. Its title keeps the color it had while
+open, and its result stays muted. Its ✓ takes the done tone once the row was
+handled (`closedMarkTone`), then fades to muted on the clock of a new row's tint,
+from when a look first draws the row closed (`closedMarkClock`).
 
 **Mark**:
-The glyph before a row or a group title that says where its work stands or what
-kind it is, such as ? for a question to you, □ for a step only you can do, or ◆, waits on your answer or approval
-for something that is not one of your questions. Each glyph means one thing wherever a look draws it. `core/view/help.ts:MARK_LEGEND` lists them all.
+The glyph before a row that says where its work stands or what kind it is, such
+as ? for a question to you, □ for a step only you can do, or ◆, waits on your
+answer or approval for something that is not one of your questions. Each glyph means one thing wherever a look draws it. `core/view/help.ts:MARK_LEGEND` lists them all.
 Help calls them Indicators.
 
 **Result mark**:
@@ -147,7 +143,7 @@ against the open and finished subjects, so it moves on when the work does,
 even across many small exchanges. When the work it names is done and nothing
 else is working, it stays. While a goal runs, it is the goal's Now line. While
 no goal is set, or once the goal is met, it is the heading of the list after the
-goal, in the place of "Other work", with its one line under it. While no goal is
+goal, with its one line under it. While no goal is
 set and the session has one open subject, a title named like that subject is left
 out, and the line under it stays. A Now line that names a working subject is left
 out too.
@@ -163,6 +159,8 @@ in the needs-you tone while an open question holds it up, else in the tasks tone
 The item then hangs under the subject's description on the tree connector, as a child does: the item's mark, ? for a
 question or □ for a task, its own words in that tone, and a View question or View task button, which opens Asks with
 that item selected (the oldest question while one is open, else the oldest task).
+An open PR that open work waits on or names hangs there too, with where the PR stands and View PR. So does a finding
+it names, with View finding. A draft PR the subject does not name hangs there only while the subject waits on someone else or an open item.
 _Avoid_: workstream, stream, item (an item is a question or task)
 
 **Goal**:
@@ -194,14 +192,20 @@ again, in the same words or in other words, and sets no other goal for the work 
 covered. It sets a goal again only once the work clearly changes, as when new work
 starts that the removed goal did not cover.
 
+**Goal bar**:
+The line under the goal, with a segment for each milestone not dropped,
+done or not.
+
 **Milestone**:
 An outcome a goal needs, such as "Sync fixed". Subjects link to it with SERVES,
 only when finishing the subject is part of the milestone's outcome. A subject
-the goal does not need sits under Other work, and so does one not linked to a
-milestone yet, while the goal shows milestones. Code closes a milestone
+the goal does not need, which the model's text calls Other work, sits behind the
+line that counts more open work, and so does one not linked to a milestone yet,
+while the goal has an open milestone. Code closes a milestone
 once all its linked subjects are closed and one is done, and the model opens it
 again when work is left. Code opens it again while an open ask holds it up,
-itself or through a subject that serves it. An ask linked only through finished work
+itself or through a subject that serves it, or while an open PR it is linked to
+itself does. An ask linked only through finished work
 shows under the first open milestone that work serves. Past 6 subjects, open or done, the model splits it by theme.
 A milestone with one subject, named like it, and no ask of its own draws that
 subject in its place when both are open or both are done.
@@ -211,7 +215,7 @@ _Avoid_: step, phase
 Work that runs apart from the session's turn: a subagent, a workflow run or a
 Herdr delegate. A background command or Monitor task is not one: it is how the
 agent watches work, and the work it watches has its own row. A child shows under
-its subject while it runs, and leaves when it ends. A delegate that finished stays, marked ✓, until seen; under no milestone it folds at once. Code follows it from the
+its subject while it runs, and leaves when it ends. A delegate that finished stays, marked ✓, until seen. Code follows it from the
 host's events and from Herdr. The inbox model only links it to a subject. While
 an open subject's only child has the same name, ignoring case, spaces, hyphens and
 underscores, the Status draws no row for the child, and the subject's row shows
@@ -232,20 +236,11 @@ _Avoid_: age
 The last time the person left the Status after it showed for at least five
 seconds. A shorter pass through the tab counts nothing. A row counts as seen
 when the last look that showed it came after its last change. A seen row leaves
-out its merged and Prev lines. A seen done row folds into its part's done fold,
-and so does any finished delegate no subject holds,
-a seen dropped row leaves the page, and a seen open row may fold into "○ N
-more". Under Other work, a seen open row the goal does not need folds into the
-count of its mark, or leaves the page when it is queued. The code keeps its
+out its merged and Prev lines. A seen done or dropped row leaves the page, and so does
+any seen finished delegate. A seen open row may fold into "○ N more". While a goal is open, open work outside it folds into one line, as "27 more open", and
+its finished work into "3 done". The code keeps its
 time in `lastLookAt`, and the rows it did not show in `missedInLastLook`.
 _Avoid_: Seen line, look line
-
-**Done fold**:
-The line on the Status that counts seen finished work it does not draw, as "3
-done", with the chevron after it and no mark. Pressing it lists those rows under it,
-one step in, as the Closed fold lists closed items, and pressing it again folds
-them. One row draws as itself, never behind a fold.
-_Avoid_: done row, done count
 
 **Parent fold**:
 A subject or milestone on the Status folded by a press on its name, which hides
@@ -271,8 +266,8 @@ row. The
 terminal draws no band while Claude Code's dialog is open, so this shows in
 the desktop app and omp. When the session
 stops, a second line says why, with [Resume] after an API error. With no
-counts, a sign-in stop takes the place of the no-count text instead. Codex has
-no band. omp has a band with the same counts and no button, which says
+counts, a sign-in stop takes the place of the no-count text instead. Codex and
+the Antigravity app have no band. omp has a band with the same counts and no button, which says
 `/inbox` opens the panel.
 
 **Sync state**:
@@ -296,7 +291,7 @@ _Avoid_: alert, error strip, status line
 **Help**:
 The page a look shows in place of the shown tab's body: the keys the look
 takes, then what each mark means, then which inbox build runs. Desktop lists
-only the marks. The ? tab at the right end of the tab row opens it, and so does `?` in Codex and omp. Switching tabs or
+only the marks. The ? tab at the right end of the tab row opens it, and so does `?` in Codex, the Antigravity app and omp. Switching tabs or
 closing the inbox closes it.
 
 **Person's line**:
@@ -308,8 +303,8 @@ call, which Codex shows in place of the line. `personLine` in
 
 **Pane**:
 The `/inbox` panel beside the conversation in Claude Code, with its Status,
-Asks, Finds and PRs tabs. Codex shows the same tabs in its Inbox tab. omp
-shows them in an overlay that `/inbox` opens.
+Asks, Finds and PRs tabs. Codex shows the same tabs in its Inbox tab, and the
+Antigravity app in its side pane. omp shows them in an overlay that `/inbox` opens.
 
 **Tab symbol**:
 The emoji a tab shows in place of its words when the words don't fit,
@@ -361,9 +356,11 @@ when it is set, or at the PR's first fetch after. The tab then reads "2 PRs
 changed since", with Rank again, which asks the agent to rank the PRs again.
 
 **Supervisor**:
-A root session with a live descendant other than a delegate. Herdr opens
-**Group** for its subtree. **This session** opens its own tabs. **All**
-includes unrelated sessions.
+A session with a live descendant other than a delegate.
+
+**Coordinator's page**:
+The Herdr page of a session that runs others. Its Status ends with them. The
+other tabs include theirs. **All sessions** is above it.
 
 ### Looks and hosts
 

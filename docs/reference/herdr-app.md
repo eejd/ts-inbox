@@ -31,7 +31,8 @@ Checked live on 2026-12-19 with Herdr app 0.1.21 on a second Mac, in a scratch a
 - `herdr-app status` prints `zoom`, `font_size`, `ui_font_size`, `space`, `tab`, `focused_pane`, `layout`, `agent`, `floats`, `overlays` and `errors`. `focused_pane` and `tab` are null with no space open.
 - `herdr-app ls` lists spaces, their tabs and each tab's terminals, with `terminal`, `pane`, `status`, `app`, `name` and `sub_agents`. It lists no mod pane.
 - `pane.resize` with `px: 0` on a pane of the tab on screen exits 0 and changes no pixel of the window or its focus. On a pane in a tab not on screen it fails with "that pane isn't on screen". On a pane id the app does not have it fails with `no pane "<id>"`. So it tells whether a pane exists without focusing it.
-- `pane.focus` on a pane id the app does not have fails with "no such pane".
+- `pane.focus` on a pane id the app does not have fails with "no such pane". So does `pane.focus` with a `terminal` that has no pane, such as a sub-agent's in the background (checked live on 2026-12-26).
+- `terminal.peek` with a `terminal` opens it over the tab, with keep and close controls, and adds no pane. Herdr's own agents list opens a sub-agent this way (checked live on 2026-12-26).
 - A new inbox panel whose focus moved back to the terminal within 4 s still showed "Reading the inbox…" 20 s later, beside an idle agent. One that kept focus showed the session within 5 s. A build that wrote a file from the mod's read showed the read done about 4 s after the split. Its draw, a 0 px `pane.resize` it ran through `run`, and the file write all took effect only at the next window event. A `herdr-app do pane.resize` with `px: 0`, a focus change, or the agent writing to its terminal was such an event. That Mac's screen was locked, and whether the Herdr window was the frontmost app was not checked. Whether an unlocked screen has the same wait is an open question (#1743). On an unlocked screen with a person at it, a typed `/inbox:open` showed the inbox at once. A panel split without focus has not been tried there.
 - A mod's `mod.json` can list `palette` entries, each an app command with fixed `args` (doc, added in Herdr 0.1.18). The args are fixed, so an entry cannot name the focused terminal. With no `pane`, `pane.split` splits the focused pane, and it fails while a layout's terminal block has focus (doc).
 
@@ -57,6 +58,13 @@ With no `Intl`, QuickJS formats dates and numbers its own way and ignores the op
 
 `herdr/tests/mod-load.spec.ts` loads the built `herdr/mods/inbox/main.js` with only these globals. After a Herdr app update, run the probe again and update `HERDR_GLOBALS` to match.
 
+## Modes of the files a mod writes
+
+Checked on 2026-12-26 with `herdr-app check` in a scratch app home.
+
+- `writeTextFile` makes a missing folder with mode 0755 and a new file with mode 0644.
+- It keeps the mode of a file it replaces, and of a folder that is there. So `herdr/src/io.ts` makes a private file with `sh` first, empty, then writes it.
+
 ## How often the app draws a mod
 
 Checked on 2026-11-30 with Herdr app 0.1.18 in a VM, with a probe in the inbox's mod that logged the time of each `cx.notify()` and each render of its view.
@@ -66,6 +74,18 @@ Checked on 2026-11-30 with Herdr app 0.1.18 in a VM, with a probe in the inbox's
 - Two writes to the session file 5 to 7 ms apart gave one load about 130 to 140 ms later, then one render. The folder watch merges writes that close together.
 
 `runHerdr` in `fuzz/look-herdr.ts` draws the same way: every read and press asks for a draw, and one draw runs per 16 ms frame on the grid `herdr/tests/frame-grid.ts` gives, the grid `framesOf` uses.
+
+## How long one call of a mod may run
+
+Checked on 2026-12-23 with Herdr app 0.1.21 in a VM with 4 cores, with scratch mods in place of the inbox pane, quiet and with 24 busy programs. The rule for the clock is from `crates/herdr-shell/src/engine/quickjs/sandbox.rs` in [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app).
+
+- A render may run 50 ms. An event, a timer and `init` may run 500 ms.
+- The engine looks at the clock once in every 10,000 steps of the script, and the time starts at a call's first look. So Herdr cannot stop a call of under 10,000 steps, however long a busy Mac makes it wait. `herdr/tests/row-steps.spec.ts` counts the steps of each row's draw.
+- A render that is stopped, throws, or returns nothing shows an error over the view's last picture. A stopped timer shows nothing. No `catch` or `finally` of a stopped call runs.
+- A view made with `cx.new` in `init`, an event or a timer can be kept and drawn as a child. Herdr gives each such view its own 50 ms, shows its error over that view alone, and draws it again only once it changed.
+- An element from an earlier render cannot be used again: "this element belongs to a previous render pass".
+- When a kept view goes, Herdr ends the tasks its events started, and drops the events of a text field that one of its events opened. Only a timer that a view sets in its own render belongs to that view.
+- The app has one thread for the scripts and the window. A key typed in a terminal waits until a running call ends.
 
 ## `herdr-app check` and missing exports
 

@@ -10,10 +10,11 @@ import { CLOSE_LIMITS, tooLongText } from '../domain/field-limits'
 import { orderDescription, orderPrs } from './order-prs-tool'
 import { type ToolAnswer, trimmed, unchanged } from './tool-answer'
 import { CLOSE_SCHEMA, ORDER_SCHEMA, RECORD_SCHEMA } from '../domain/tool-schemas'
-import { closeIdText, closedHow, recordById, recordItem, repeatedBelowRefusal } from './record-tool'
+import { recordById } from './record-by-id'
+import { closeIdText, closedHow, recordItem, repeatedBelowRefusal } from './record-tool'
 import { unsentAnswers } from '../domain/last-actions'
 import { NO_FOUND_PATHS } from '../domain/record-input'
-import type { Closed, Item, LastAction, Ledger, PrViews, ToolFields } from '../../types'
+import type { Closed, ClosedFinding, Item, LastAction, Ledger, PrViews, ToolFields } from '../../types'
 
 const NAME_BY_CONTENT = 'Name it by what it says, never by its id.'
 
@@ -21,7 +22,7 @@ function recordDescription(host: Host): string {
   return `Record something the user must see in ${host.surface}. Ask a question or task in your reply as well. Use it in the turn you raise it, once for each thing. When the "inbox:" text says this is a delegate session, record only findings, and send questions and tasks where it says.
 - question: a decision, approval or piece of information only the user has, which you need before you go on. Give the likely answers as options the user can pick in one press, and rec with why when you recommend one. This includes an act you hold until they say so, such as "say when you want this merged". A question you can offer no answers to, such as what they saw, goes in your reply only.
 - task: a step only the user can do, such as signing in or running a command with their password. Put the commands, files and links in steps. When it is a check whose outcome you need, such as whether a fix works on their screen, give the outcomes they can report as options, with no rec. A task you only need done, such as a sign-in, gets none: the user marks it done. A step your own tools can take is not a task: take it, or, when it needs their OK, ask for it as a question.
-- finding: something outside the current task that deserves their attention. It waits in ${host.findingsIn} until it is closed, and the user can ask you to address it or discuss it. Record what a careful senior engineer would flag to a teammate, once you have checked it. Unless it is a workaround or a part of your change you could not check, name it in your reply in one sentence of 20 words or fewer, such as "Also noted: log rotation never deletes old files.", and say nothing else about it in your reply. Put why it matters, its cause and what you would do in detail. Leave out style nits, a PR's checks, conflicts, review threads or readiness, which ${host.prsIn} shows, anything the user already decided, todos or ideas the user mentioned, problems in your own change, progress, and anything only the user can do or decide: handle those in your reply, or record them as a question or task.
+- finding: something outside the current task that deserves their attention. It waits in ${host.findingsIn} until it is closed, and the user can ask you to address it or discuss it. Record what a careful senior engineer would flag to a teammate, once you have checked it. Unless it is a workaround or a part of your change you could not check, name it in your reply in one sentence of 20 words or fewer, such as "Also noted: log rotation never deletes old files.", and say nothing else about it in your reply. In detail, say why it matters, then what you would do and where, in at most 25 words. The user reads it under the title. When they ask for the fix, you may have only the title, these words and path to go on. Leave out style nits, a PR's checks, conflicts, review threads or readiness, which ${host.prsIn} shows, anything the user already decided, todos or ideas the user mentioned, problems in your own change, progress, and anything only the user can do or decide: handle those in your reply, or record them as a question or task.
 Do not record rhetorical questions, offers to continue when continuing is the default, FYIs, or invitations to look at finished work that need no answer.`
 }
 
@@ -102,12 +103,20 @@ export function toolAnswer(
   }
 }
 
-/** Whether a `record` call asks a question or task: by its kind, or by an id that names an open one, whatever kind it gives. */
+/**
+ * Whether a `record` call asks a question or task: by its kind, by the id of an open one, whatever kind it gives, or by
+ * the id of one the user dismissed, which it opens again unless it notes a finding in its place. By the id of a finding,
+ * only a dismissed one can be asked as a question or task.
+ */
 function isAskRecord(input: Record<string, unknown>, ledger: Ledger): boolean {
   const id = trimmed(input.id).replace(/^\[|\]$/g, '')
-  if (id !== '') return ledger.items.some(i => i.id === id)
+  const isAskKind = input.kind === 'question' || input.kind === 'task'
+  if (id === '') return isAskKind
+  const isDismissed = (c: Closed | ClosedFinding) => c.id === id && c.how === 'dismissed'
+  const isReopenedAsk = input.kind !== 'finding' && ledger.closed.some(isDismissed)
+  const isAskById = ledger.items.some(i => i.id === id) || isReopenedAsk
 
-  return input.kind === 'question' || input.kind === 'task'
+  return isAskById || (isAskKind && ledger.closedFindings.some(isDismissed))
 }
 
 /**
@@ -245,14 +254,19 @@ export function recordClose(
     return unchanged(ledger, 'Not closed: your record updated this question, and it stays open for the user.')
   const item = ledger.items.find(i => i.id === id)
   const lateAsk = item || answer === '' ? null : agentClosedAsk(ledger, id)
-  const isAskedBack = (item ?? lateAsk) != null && answer !== '' && isQuestionBack(answer)
-  if (isAskedBack)
+  const askedBackItem = item ?? lateAsk
+  const isAskedBack = askedBackItem != null && answer !== '' && isQuestionBack(answer)
+  if (isAskedBack) {
+    const isTask = askedBackItem.kind === 'task'
+    const askedBack = isTask ? 'asked a question back about this task' : 'asked a question back'
+    const outcome = lateAsk ? 'it keeps your earlier reason' : 'it stays open'
+    const next = isTask ? 'close the task once they do it' : 'close it when they decide'
+
     return unchanged(
       ledger,
-      lateAsk
-        ? 'Not closed: the user asked a question back, so it keeps your earlier reason. Answer them in your reply, and close it when they decide.'
-        : 'Not closed: the user asked a question back, so it stays open. Answer them in your reply, and close it when they decide.',
+      `Not closed: the user ${askedBack}, so ${outcome}. Answer them in your reply, and ${next}.`,
     )
+  }
   const asked = [(item ?? lateAsk)?.ask ?? '', ...((item ?? lateAsk?.item)?.options ?? [])].join(' ')
   const isDecisionToKeepOpen = answer !== '' && ABOUT_OPEN_OR_CLOSE.test(asked)
   if (!isDecisionToKeepOpen && STAYS_OPEN.test(answer || reason))

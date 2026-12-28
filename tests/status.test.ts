@@ -3,7 +3,6 @@ import { test } from './test-with-timeout'
 
 import { asksText, isSubjectSeen, lookEnded, lookStarted, LOOK_MIN_MS, withChild } from '../core/domain/status-children'
 import { EMPTY_SESSION_STATUS } from '../core/domain/status-limits'
-import { seenSubjectIds } from '../core/view/status-page'
 import { mergedLine } from '../core/view/status-page-parts'
 import { nameBeforeStall, nameLineRuns } from '../core/view/status-name-line'
 import type { NameLine, NameLineMeasure } from '../core/view/status-name-line'
@@ -12,7 +11,7 @@ import {
   IDLE_MARK,
   CLOSED_MARKS,
   FINDING_GROUPS,
-  NEEDS_YOU_MARKS,
+  QUESTION_MARK,
   MARK_LEGEND,
   PR_MARKS,
   RUNNING_FRAMES,
@@ -262,7 +261,7 @@ test('a subject that open asks hold up offers View on the ask row it hangs under
   }
   const viewOf = (items: Item[]) =>
     page(o, 10 * MIN, {}, items).rows.map(r =>
-      statusKeyPlan(r).map(k => `${r.id} ${k.label} ${k.press.action === 'show-ask' ? k.press.askId : ''}`),
+      statusKeyPlan(r).map(k => `${r.id} ${k.label} ${k.press.action === 'show-row' ? k.press.id : ''}`),
     )
 
   expect(viewOf([asks.i1, asks.i2])).toEqual([[], ['s1-ask View question i1'], []])
@@ -286,7 +285,7 @@ test('a page with no rows shows its empty state while it has no head or a head w
   ).toBe(false)
 })
 
-test('work closed since the last look shows as two rows, the rest is named in a fold for each status, and finished work folds into a count once seen', () => {
+test('work closed since the last look shows as two rows, the rest is named in a fold for each status, and finished work seen before it stays off the page', () => {
   const now = 100 * MIN
   const opened = after(
     null,
@@ -314,7 +313,6 @@ test('work closed since the last look shows as two rows, the rest is named in a 
     '✓ Three: done c',
     '✓ Done: Five, Two',
     '✗ Dropped: Six',
-    '✓ One',
   ])
 })
 
@@ -336,25 +334,6 @@ test('when every row on the page closed since the last look, the named fold ends
   ])
 })
 
-test('a look that showed a named fold counts as seen the work it names and the work its +N more counts, so the page after folds that work into its done count', () => {
-  const opened = after(
-    null,
-    ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((name, n) => `NEW: working | ${name} | step ${n}`).join('\n'),
-    10 * MIN,
-  )
-  const closed = ['DONE: s1 | a', 'DONE: s2 | b', 'DONE: s3 | c', 'DONE: s4 | d', 'DONE: s5 | e'].reduce(
-    (o, line, n) => after(o, line, (20 + 5 * n) * MIN),
-    opened,
-  )
-  const before = { ...closed, lastLookAt: 15 * MIN }
-  const rows = page(before, 60 * MIN).rows
-  expect(shape(rows)).toEqual(['◐ Six: step 5', '✓ Five: e', '✓ Four: d', '✓ Done: Three, Two, +1 more'])
-
-  const shown = Object.fromEntries(rows.flatMap(seenSubjectIds).map(id => [id, 61 * MIN]))
-  const looked = lookEnded(lookStarted(before, 60 * MIN), 60 * MIN + LOOK_MIN_MS, shown)!
-  expect(shape(page(looked, 70 * MIN).rows)).toEqual(['◐ Six: step 5', '› 5 done'])
-})
-
 test('a named line shows two names, the newest first, and counts the rest as +N more', () => {
   const names = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven']
   const opened = after(null, names.map(n => `NEW: working | ${n} | x`).join('\n'), 10 * MIN)
@@ -367,7 +346,7 @@ test('a named line shows two names, the newest first, and counts the rest as +N 
   ])
 })
 
-test('the Help legend explains every mark a row or group title draws, once each', () => {
+test('the Help legend explains every mark a row draws, once each', () => {
   const drawn = new Set([
     ...Object.values(SUBJECT_MARKS).map(m => m.mark),
     IDLE_MARK.mark,
@@ -375,7 +354,7 @@ test('the Help legend explains every mark a row or group title draws, once each'
     TASK_MARK.mark,
     ...Object.values(CLOSED_MARKS),
     ...Object.values(FINDING_GROUPS).map(g => g.mark),
-    ...Object.values(NEEDS_YOU_MARKS).map(g => g.mark),
+    QUESTION_MARK.mark,
     ...Object.values(PR_MARKS).map(m => m.text),
   ])
   const explained = MARK_LEGEND.map(m => m.mark)

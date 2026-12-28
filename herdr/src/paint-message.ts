@@ -4,6 +4,7 @@ import { v_flex } from 'gpui-base'
 import type { Message } from './screen'
 import { messageDrawn, messageNextAt, stepMessage } from './message-swap'
 import type { MessageDrawn, MessageState } from './message-swap'
+import { withWholeCommand } from './paint-chrome'
 import { END_SPACE, INSIDE_GAP } from './paint-theme'
 import type { Paint } from './paint-theme'
 import { fadeEl } from './paint-parts'
@@ -37,7 +38,7 @@ function messageEl(d: MessageDrawn, p: Paint): Element {
           .whitespace_normal()
           .text_center()
           .text_color(t.muted)
-          .child(m.hint ?? ''),
+          .child(withWholeCommand(m.hint ?? '')),
       ),
     )
   const faded = fadeEl(
@@ -71,20 +72,16 @@ export class MessageLook {
   }
 
   /**
-   * The element for `m` in the draw `p` paints, and when the look next draws for its change, or null. A message has no
+   * What draws `m` as `p` paints it, and when the look next draws for its change, or null. A message has no
    * page that forms: its first draw is at once, and after that only a box whose height changed with the pane's width,
    * as `isResized` says, takes its height at once.
    */
-  draw(m: Message, p: Paint, isResized: (key: string) => boolean): { el: Element; nextAt: number | null } {
+  draw(m: Message, p: Paint, isResized: (key: string) => boolean): { draw: () => Element; nextAt: number | null } {
     const state = stepMessage(this.state, m, p.now, p.heights, () => `message ${this.made++}`)
     this.state = state
 
-    return {
-      el: messageEl(
-        messageDrawn(state, p.now, p.heights, isResized, h => p.boxes.aimedAt(BOX, h, p.now)),
-        p,
-      ),
-      nextAt: messageNextAt(state, p.now),
-    }
+    const drawn = messageDrawn(state, p.now, p.heights, isResized, h => p.boxes.aimedAt(BOX, h, p.now))
+
+    return { draw: () => messageEl(drawn, p), nextAt: messageNextAt(state, p.now) }
   }
 }

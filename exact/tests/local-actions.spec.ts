@@ -1,4 +1,4 @@
-import { startFixture } from './fixture-server'
+import { startFixture, type FixtureFetch } from './fixture-server'
 import { advanceMotion } from '../tools/motion-rules'
 import { advanceSelection } from '../tools/selection-rules'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
@@ -11,13 +11,14 @@ let root = '',
   origin = '',
   session = ''
 let view: Result<'loadInbox'>
+let read: FixtureFetch
 const post = (path: string, body: unknown) =>
-  fetch(origin + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  read(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 
 let stopFixture = async () => {}
 beforeAll(async () => {
   const fixture = await startFixture()
-  ;({ root, origin, session, view } = fixture)
+  ;({ root, origin, session, view, fetch: read } = fixture)
   stopFixture = fixture.stop
 })
 afterAll(() => stopFixture())
@@ -93,7 +94,7 @@ test('shared local feedback preserves partial failure and attempt identity', () 
 })
 
 test('the released client receives only its original view fields', async () => {
-  const legacy = await (await fetch(origin + '/api/view?session=' + session)).json()
+  const legacy = await (await read('/api/view?session=' + session)).json()
   expect(Object.keys(legacy).sort()).toEqual(
     [
       'connectionState',
@@ -143,7 +144,6 @@ test('row selection preserves an open reply and follows new work after explicit 
     reply: '',
     options: [],
     folds: [],
-    earlier: [],
     collapsed: [] as string[],
     collapses: [],
   }
@@ -174,42 +174,24 @@ test('row selection preserves an open reply and follows new work after explicit 
   expect(advanceSelection(['removed', removed, open, first]).asks).toBe(removed.asks[first.askIndex]!.id)
 })
 
-test('visual rows retain outgoing panels and closed history appears after departure', () => {
+test('visual rows retain outgoing panels until they leave', () => {
   const row = view.askGroups[0]!.rows.find(row => row.state === 'open')!
   const blank = { session: '', signature: '', asks: [], finds: [], prs: [], deadline: 0 }
   const opened = advanceMotion(['open', view, row.id, '', '', '', '', blank, 0, false, []])
   const closing = advanceMotion(['close', view, '', '', '', '', '', opened, 10, false, []])
-  expect(closing.asks[0]!.rows.find(r => r.id === row.id)!.phase).toBe('closing')
-  expect(closing.asks[0]!.rows.find(r => r.id === row.id)!.panel.title).toBe(row.title)
+  expect(closing.asks[0]?.rows.find(r => r.id === row.id)?.phase).toBe('closing')
+  expect(closing.asks[0]?.rows.find(r => r.id === row.id)?.panel.title).toBe(row.title)
   const reversed = advanceMotion(['reverse', view, row.id, '', '', '', '', closing, 30, false, []])
-  expect(reversed.asks[0]!.rows.find(r => r.id === row.id)!.phase).toBe('opening')
-  const closed = {
-    id: row.id,
-    version: row.version,
-    title: row.titleParts,
-    outcome: 'Done',
-    mark: '✓',
-    tone: 'done',
-    color: '',
-    age: '',
-    actions: [],
-  }
+  expect(reversed.asks[0]?.rows.find(r => r.id === row.id)?.phase).toBe('opening')
   const removed = {
     ...view,
     asks: view.asks.filter(r => r.id !== row.id),
-    askGroups: view.askGroups.map(g => ({
-      ...g,
-      rows: g.rows.filter(r => r.id !== row.id),
-      closed: g.rows.some(r => r.id === row.id) ? [...g.closed, closed] : g.closed,
-      closedAll: g.rows.some(r => r.id === row.id) ? [...g.closedAll, closed] : g.closedAll,
-    })),
+    askGroups: view.askGroups.map(g => ({ ...g, rows: g.rows.filter(r => r.id !== row.id) })),
   }
   const leaving = advanceMotion(['gone', removed, '', '', '', '', '', reversed, 40, false, []])
-  expect(leaving.asks[0]!.rows.some(r => r.id === row.id && r.phase === 'leaving')).toBe(true)
-  expect(leaving.asks[0]!.closedAll.some(r => r.id === row.id)).toBe(false)
+  expect(leaving.asks[0]?.rows.some(r => r.id === row.id && r.phase === 'leaving')).toBe(true)
   const finished = advanceMotion(['gone', removed, '', '', '', '', '', leaving, 10000, false, []])
-  expect(finished.asks[0]!.rows.some(r => r.id === row.id)).toBe(false)
-  expect(finished.asks[0]!.closedAll.some(r => r.id === row.id)).toBe(true)
+  expect(finished.asks[0]?.rows.some(r => r.id === row.id)).toBe(false)
   const reduced = advanceMotion(['reduced', removed, '', '', '', '', '', reversed, 40, true, []])
   expect(reduced.asks[0]!.rows.some(r => r.id === row.id)).toBe(false)
   expect(reduced.deadline).toBe(0)
@@ -231,17 +213,17 @@ test('file opening snapshots one authorized file and refuses active content and 
   expect(prepared.status).toBe(200)
   const work = (await prepared.json()) as Result<'prepareLocal'>
   const path = work.effects[0]!.value
-  const file = await fetch(origin + path)
+  const file = await read(path)
   expect(await file.text()).toBe('A private fixture note.')
   expect(file.headers.get('content-disposition')).toStartWith('inline;')
   expect(file.headers.get('content-type')).toBe('text/plain; charset=utf-8')
   expect(file.headers.get('cache-control')).toBe('no-store')
-  expect((await fetch(origin + path, { headers: { origin: 'https://other.example' } })).status).toBe(403)
+  expect((await read(path, { headers: { origin: 'https://other.example' } })).status).toBe(403)
   await writeFile(join(root, 'sample-note.txt'), 'Changed after the snapshot.')
-  expect(await (await fetch(origin + path)).text()).toBe('A private fixture note.')
+  expect(await (await read(path)).text()).toBe('A private fixture note.')
   await writeFile(join(root, 'sample-note.txt'), new Uint8Array([0, 255, 1]))
   const binary = (await (await post('/api/local', request('Open sample-note.txt'))).json()) as Result<'prepareLocal'>
-  const download = await fetch(origin + binary.effects[0]!.value)
+  const download = await read(binary.effects[0]!.value)
   expect(download.headers.get('content-type')).toBe('application/octet-stream')
   expect(download.headers.get('content-disposition')).toStartWith('attachment;')
   await rm(join(root, 'sample-note.txt'))
@@ -257,7 +239,7 @@ test('file opening snapshots one authorized file and refuses active content and 
   const comparison = (await (
     await post('/api/local', request('Open sample-comparison.html'))
   ).json()) as Result<'prepareLocal'>
-  const rendered = await fetch(origin + comparison.effects[0]!.value)
+  const rendered = await read(comparison.effects[0]!.value)
   const html = await rendered.text()
   expect(rendered.headers.get('content-type')).toBe('text/html; charset=utf-8')
   expect(rendered.headers.get('content-security-policy')).toContain("sandbox allow-scripts; default-src 'none'")
@@ -270,7 +252,7 @@ test('file opening snapshots one authorized file and refuses active content and 
       JSON.stringify({ pick: 'North', choices: Array.from({ length: 9 }, () => ({ name: 'North' })) }),
   )
   expect((await post('/api/local', request('Open sample-comparison.html'))).status).toBe(400)
-  expect((await fetch(origin + '/api/artifacts/' + '0'.repeat(64))).status).toBe(404)
+  expect((await read('/api/artifacts/' + '0'.repeat(64))).status).toBe(404)
 }, 15000)
 
 test('a PR button uses the durable command route and its duplicate retains one outcome', async () => {
@@ -284,7 +266,7 @@ test('a PR button uses the durable command route and its duplicate retains one o
   let outcome = receipt
   for (let attempt = 0; attempt < 100 && outcome.state !== 'confirmed'; attempt++) {
     await Bun.sleep(25)
-    outcome = (await (await fetch(origin + '/api/receipt?id=' + receipt.id)).json()) as Result<'press'>
+    outcome = (await (await read('/api/receipt?id=' + receipt.id)).json()) as Result<'press'>
   }
   expect(outcome.state).toBe('confirmed')
   const before = JSON.parse(await readFile(join(root, 'state.json'), 'utf8'))
@@ -319,10 +301,10 @@ test('browser open feedback reports the request without claiming success or fail
 })
 
 test('runtime-origin discovery returns the local origin on loopback and refuses foreign origins', async () => {
-  const ok = await fetch(origin + '/assets/runtime-origin.json')
+  const ok = await read('/assets/runtime-origin.json')
   expect(ok.status).toBe(200)
   expect(await ok.json()).toEqual({ origin })
-  const forbidden = await fetch(origin + '/assets/runtime-origin.json', {
+  const forbidden = await read('/assets/runtime-origin.json', {
     headers: { origin: 'https://other.example' },
   })
   expect(forbidden.status).toBe(403)
@@ -335,7 +317,7 @@ test('Open previews prepares and serves the question preview page with sandbox C
   expect(work.ok).toBe(true)
   expect(work.effects).toHaveLength(1)
   expect(work.effects[0]!.kind).toBe('open')
-  const served = await fetch(origin + work.effects[0]!.value)
+  const served = await read(work.effects[0]!.value)
   expect(served.status).toBe(200)
   expect(served.headers.get('content-type')).toBe('text/html; charset=utf-8')
   expect(served.headers.get('content-security-policy')).toContain("sandbox allow-scripts; default-src 'none'")

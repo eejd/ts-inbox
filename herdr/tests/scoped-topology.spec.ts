@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 
+import { DOT } from '../../core/view/rows'
 import { buildScopedView } from '../../core/view/scoped-view'
 import { buildSessionTree, sessionModeOf } from '../../core/domain/session-tree'
 import { HOME_LABEL, SESSION_LABEL } from '../../core/remote/herdr-labels'
-import { button } from '../src/blocks'
 import { drawScopedScreen } from '../src/draw-scoped'
 import { HerdrProvider } from '../src/herdr-provider'
-import { ScopeController } from '../src/scope-controller'
+import { RowClock } from '../src/row-clock'
 
 test('HerdrProvider honors fleet.parent and regroups domain delegates under a live restarted coordinator', () => {
   const now = 10_000
@@ -225,15 +225,15 @@ test('HerdrProvider handles meta-coordinator roles, no cross-machine fleet.domai
     view,
     tab: 'needsYou',
     selectedKey: null,
-    now,
+    clock: new RowClock(now),
     lookup: k => provider.entryOf(k),
   })
   const row = drawn.blocks.find(b => b.kind === 'row')
-  expect(row?.kind === 'row' ? row.source : null).toBe('Worker · m2')
-  expect(row?.kind === 'row' ? row.body.map(l => l.text) : []).not.toContain('m2')
+  expect(row?.kind === 'row' ? row.source : null).toBeUndefined()
+  expect(row?.kind === 'row' ? row.body.map(l => l.text) : []).toContain(`From Worker${DOT}m2`)
 })
 
-test('Herdr scoped Help button toggles help, open-ended asks offer Go to session, and Findings show ancestor lineage', () => {
+test('an open row of another session names it on its From line, with no Go there button', () => {
   const now = 25_000
   const placeOn = (machine: string | null) => ({
     machine,
@@ -248,20 +248,7 @@ test('Herdr scoped Help button toggles help, open-ended asks offer Go to session
     appHome: () => '/app',
     read: async () => ({ is: 'missing' as const }),
   })
-  const noopCx = {
-    notify() {},
-    sleep: async () => undefined,
-    spawn: () => undefined,
-    timer: { every: () => undefined, after: () => ({ cancel() {} }) },
-  }
-
-  const controller = new ScopeController(placeOn)
-  controller.init({ scope: 'all' }, true, () => true, noopCx)
-  expect(controller.isHelpShown).toBe(false)
-  controller.handleButton(button('help', 'Help', 'quiet', { is: 'view', change: { toggleHelp: true } }), noopCx)
-  expect(controller.isHelpShown).toBe(true)
-
-  const provider = controller.provider
+  const provider = new HerdrProvider(placeOn)
   provider.syncTerminals(
     [
       {
@@ -371,65 +358,45 @@ test('Herdr scoped Help button toggles help, open-ended asks offer Go to session
   }
 
   const view = buildScopedView({ summaries: [meta, dom, wrk], scope: { kind: 'fleet', rootKey: meta.sessionKey } })
-  const askKey = view.asks[0]!.key
-
   const asksDraw = drawScopedScreen({
     view,
     tab: 'needsYou',
     selectedKey: null,
-    now,
+    clock: new RowClock(now),
     lookup: k => provider.entryOf(k),
   })
   const askRow = asksDraw.blocks.find(b => b.kind === 'row')
-  expect(askRow?.kind === 'row' ? askRow.buttons.map(b => b.label) : []).toEqual(['Reply', 'Go to session', 'Dismiss'])
-  const askFocusBtn = askRow?.kind === 'row' ? askRow.buttons.find(b => b.label === 'Go to session') : undefined
-  expect(asksDraw.actions.get(askFocusBtn?.id ?? '')?.focusTerminal).toBe('t-wrk')
-
-  const closedStatusDraw = drawScopedScreen({
-    view,
-    tab: 'overview',
-    selectedKey: null,
-    now,
-    lookup: k => provider.entryOf(k),
-  })
-  const closedStatusAsk = closedStatusDraw.blocks.find(b => b.id === `scoped:${askKey}`)
-  expect(closedStatusAsk?.kind === 'row' ? [closedStatusAsk.isSelectable, closedStatusAsk.buttons.length] : []).toEqual(
-    [true, 0],
-  )
-  expect(closedStatusDraw.selectedKey).toBeNull()
-
-  const statusDraw = drawScopedScreen({
-    view,
-    tab: 'overview',
-    selectedKey: `scoped:${askKey}`,
-    now,
-    lookup: k => provider.entryOf(k),
-  })
-  const statusAsk = statusDraw.blocks.find(b => b.id === `scoped:${askKey}`)
-  expect(statusAsk?.kind === 'row' ? statusAsk.buttons.map(b => b.label) : []).toEqual([
-    'Reply',
-    'Go to session',
-    'Dismiss',
-  ])
+  expect(askRow?.kind === 'row' ? askRow.buttons.map(b => b.label) : []).toEqual(['Reply', 'Dismiss'])
+  const askFrom = askRow?.kind === 'row' ? askRow.body.find(l => l.from)?.from : undefined
+  expect([askFrom?.name, askFrom?.origin]).toEqual(['Worker', null])
 
   const findsDraw = drawScopedScreen({
     view,
     tab: 'findings',
     selectedKey: null,
-    now,
+    clock: new RowClock(now),
     lookup: k => provider.entryOf(k),
   })
   const findRow = findsDraw.blocks.find(b => b.kind === 'row')
-  expect(findRow?.kind === 'row' ? findRow.source : null).toBe('Worker')
-  expect(findRow?.kind === 'row' ? findRow.body.map(l => l.text) : []).toEqual(['Observed during tree audit.'])
+  expect(findRow?.kind === 'row' ? findRow.mark : null).toEqual({ text: '▲', tone: 'issue', isRunning: false })
+  expect(findRow?.kind === 'row' ? findRow.source : null).toBeUndefined()
+  expect(findRow?.kind === 'row' ? findRow.body.map(l => l.text) : []).toEqual([
+    'Observed during tree audit.',
+    'From Worker',
+  ])
   expect(findRow?.kind === 'row' ? findRow.buttons.map(b => [b.label, b.hotkey ?? null]) : []).toEqual([
     ['Fix', 'a'],
     ['Reply', 't'],
-    ['Go to session', null],
     ['Dismiss', 'x'],
   ])
 
-  const prsDraw = drawScopedScreen({ view, tab: 'prs', selectedKey: null, now, lookup: k => provider.entryOf(k) })
+  const prsDraw = drawScopedScreen({
+    view,
+    tab: 'prs',
+    selectedKey: null,
+    clock: new RowClock(now),
+    lookup: k => provider.entryOf(k),
+  })
   const prButtonsOf = (title: string) => {
     const block = prsDraw.blocks.find(b => b.kind === 'pr' && b.title === title)
     return block?.kind === 'pr' ? block.buttons.map(b => [b.label, b.hotkey ?? null]) : []

@@ -12,9 +12,16 @@ import type { LastAction, Session, Stop } from '../../types'
 import type { Block } from '../src/blocks'
 import { CommandCopies } from '../src/draw-press-reading'
 import { screenOf } from '../src/screen'
-import { AGENT, NOW, demoEnvelopeText, lookPresses, uiOn } from './fixtures'
+import { AGENT, NOW, lookPresses, uiOn } from './fixtures'
 
-const FOLLOWED = { is: 'session', terminal: 't1', sessionId: 's1', machine: null, appHome: null } as const
+const FOLLOWED = {
+  is: 'session',
+  terminal: 't1',
+  sessionId: 's1',
+  machine: null,
+  appHome: null,
+  agent: 'Claude',
+} as const
 const OVERLOADED: Stop = {
   kind: 'api-error',
   apiError: { cause: 'overloaded', text: null },
@@ -181,7 +188,7 @@ const pressesBannerOf = (blocks: Block[]) => {
   return first?.kind === 'banner' && first.id === 'presses' ? first : null
 }
 
-test('while the host is not reading presses, every tab opens with a banner that says how to fix it, with Copy command and Go to session', () => {
+test('while the host is not reading presses, every tab opens with a banner that says how to fix it, with Copy command and Go there', () => {
   for (const tab of ['overview', 'needsYou', 'findings', 'prs'] as const) {
     const banner = pressesBannerOf(screenFor({ isNotTakingPresses: true }, tab).blocks)
     expect(banner?.banner).toEqual({
@@ -192,13 +199,13 @@ test('while the host is not reading presses, every tab opens with a banner that 
     })
     expect(banner?.buttons.map(b => [b.label, b.does])).toEqual([
       ['Copy command', { is: 'copy', id: 's1', text: 'claude --resume s1', name: 'the command' }],
-      ['Go to session', { is: 'focusTerminal' }],
+      ['Go there', { is: 'focusTerminal' }],
     ])
   }
   const omp = pressesBannerOf(screenFor({ isNotTakingPresses: true, host: 'omp' }).blocks)
   expect([omp?.banner.body, omp?.buttons.map(b => b.label)]).toEqual([
     'Type /restart in the session to fix it.',
-    ['Go to session'],
+    ['Go there'],
   ])
   expect(pressesBannerOf(screenFor({}).blocks)).toBeNull()
 })
@@ -211,7 +218,7 @@ test('Copy command puts the command on the clipboard and its banner says so, or 
   const copied: string[] = []
   copies.copy(copy, { write_to_clipboard: text => void copied.push(text), notify: () => undefined })
   expect(copied).toEqual(['claude --resume s1'])
-  expect(notTaking()?.feedback).toEqual({ text: '✓ Copied the command', tone: 'done' })
+  expect(notTaking()?.feedback).toEqual({ text: '✓ Copied the command', tone: 'muted' })
 
   const refusing = {
     write_to_clipboard: () => {
@@ -230,12 +237,12 @@ test('Copy command puts the command on the clipboard and its banner says so, or 
 
 test('the look forgets its Copy command result when a read of the session says the host takes presses again', async () => {
   const { openPanel } = await import('./gpui-stand-in')
-  const { panel, cx } = await openPanel()
+  const { panel, publish } = await openPanel()
   const copy = { is: 'copy', id: 's1', text: 'claude --resume s1', name: 'the command' } as const
-  panel.queue.copies.copy(copy, { write_to_clipboard: () => undefined, notify: () => undefined })
-  const notTaking = readSession(demoEnvelopeText({ isNotTakingPresses: true }))
-  await panel.took({ read: notTaking, unreachable: null }, cx as never)
-  expect(panel.queue.copies.of('s1')?.state).toBe('done')
-  await panel.took({ read: readSession(demoEnvelopeText()), unreachable: null }, cx as never)
-  expect(panel.queue.copies.of('s1')).toBeNull()
+  const { queue } = panel.page
+  queue.copies.copy(copy, { write_to_clipboard: () => undefined, notify: () => undefined })
+  await publish(demoSession(NOW, AGENT), { isNotTakingPresses: true })
+  expect(queue.copies.of('s1')?.state).toBe('done')
+  await publish(demoSession(NOW, AGENT), { isNotTakingPresses: false })
+  expect(queue.copies.of('s1')).toBeNull()
 })

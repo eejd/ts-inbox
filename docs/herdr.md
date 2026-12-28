@@ -1,8 +1,27 @@
 # The inbox in the Herdr app
 
+In a Herdr app terminal, the inbox can open in a pane beside the terminal.
+
+## The first time
+
+1. Start Claude Code or omp in a Herdr app terminal, and type `/inbox`. The
+   first time, the inbox opens in the terminal and asks "Install the inbox's
+   Herdr mod?". Press Install. The ChatGPT app asks the same question on its
+   Inbox tab. For agy, the [Antigravity install](../antigravity/README.md#install)
+   adds the mod.
+2. Type `/inbox` again. The inbox opens in a pane to the right of the
+   terminal.
+3. The pane follows the last terminal you focused in its tab. **All** adds
+   other sessions. Use ← and → to switch tabs, `j` and `k` to move between
+   rows, and esc to return to the terminal.
+
+Don't install saves your answer. Run `/inbox herdr` in Claude Code or omp to be
+asked again.
+
 ## Opening the pane
 
-In Claude Code and omp, type `/inbox`. In agy, type `/inbox:open`. In the
+In Claude Code and omp, type `/inbox`. In agy, type `/inbox` and
+press Enter twice, since agy first completes it to `/inbox:inbox`. In the
 Codex CLI, send `$inbox:open` alone. Each opens the pane to the right of its
 terminal, or focuses the pane it opened before. agy and the Codex CLI make
 no model call for it. A Codex CLI must run with `codex --no-daemon`, since
@@ -15,6 +34,10 @@ session, or when another terminal in the tab has one, since a pane shows the
 tab's focused terminal. Only that first question or task can open it, so a
 pane you close stays closed until you start or resume a session. A session
 already running when the inbox updates counts as new.
+
+In Claude Code and omp, `/inbox here` opens the inbox in the agent's own
+terminal instead. Use it when Herdr cannot read a session, as when its file
+is too large. The notice for that session says to type it.
 
 Herdr's command palette has **Open inbox**, which opens the pane to the
 right of the focused pane. Press Cmd-Shift-P and type `inbox`. It needs
@@ -37,14 +60,22 @@ machine. Run a Codex CLI session with `codex --no-daemon`.
   own, while the coordinator runs. When none runs, they show in its own.
 - A coordinator keeps its own questions and tasks, even when another session
   started it. Its Status lists its running delegates.
-- A supervisor is a session with no parent that has a coordinator running
-  under it. Its pane opens on **Group**, with the asks of every session
-  under it. **This session** shows its own tabs, and **All** adds sessions
-  outside the group.
+- A coordinator's page opens on **Status**, which ends with the sessions it
+  runs. Press one to open its page. **Asks**, **Finds** and **PRs** include
+  what every session under it has, and each such row names its session.
 
-Group, This session and All show only in the Herdr app pane. Claude Code,
-the ChatGPT app and omp list a coordinator's Herdr delegates in its Status,
-but not its child coordinators.
+The pane shows one page at a time: **All sessions**, then a session, then a
+session it runs. All sessions lists what holds a session up first, then the
+questions and tasks under the name of the coordinator or session they belong
+to, then the active sessions. Answer a question where it stands. Press a
+session's name to open its inbox in the pane. Press ‹ at the top, or backspace, to go back. Your terminal stays where it is. On a
+page from another terminal, press the session's name, which has a ↗ after it, to
+go to that terminal. A session a coordinator started in the background has no pane, so
+its terminal opens over the tab you are in.
+
+These pages show only in the Herdr app pane. Claude Code, the ChatGPT app and
+omp list a coordinator's Herdr delegates in its Status, but not its child
+coordinators.
 
 The inbox reads each session's place from its Herdr terminal's labels:
 

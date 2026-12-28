@@ -21,15 +21,18 @@ import { agySandboxProfile, exec, lines, namesHarnessFile, PROBE, TIMEOUT_MS } f
 import type { AgyHookTexts } from './agy-hook'
 import { agyHookMark, agyHookTextsFile } from './agy-hook'
 import { agyHomeDirs, agyHomeFiles, agyHookTexts, agyReachPastProbe, agyRunStart, agySteps } from './agy-plugin'
-import { IsolationError } from './harness'
+import { callsStreamMismatch } from './eval-calls-check'
+import { IsolationError } from './eval-errors'
+import { isAuthOrQuotaError } from './eval-isolation'
 import { agyCli, agyLogText, agyStartHere } from './agy-cli'
 import { programPath } from './agent-path'
+import { writeSkill } from './agent-skill'
 import { personSignIn, SIGN_IN_ASK } from './agy-sign-in'
 import { isKeychainHost, keychainReach } from './agy-keychain'
 import type { AgyStart } from './agy-keychain'
 
 /** agy's print mode, the run's model, its answer as one JSON object, and no permission prompt, as omp's yolo mode. */
-export const agyFlags = (model: string): string[] => [
+const agyFlags = (model: string): string[] => [
   '--output-format',
   'json',
   '--model',
@@ -40,14 +43,14 @@ export const agyFlags = (model: string): string[] => [
 type RunFolder = { dir: string; work: string; path: string | undefined; serverArgs: string[] }
 
 /** How agy, or `program` in its place, starts with `args` for the run in `s`, under the run's sandbox profile. */
-const runStart = (s: RunFolder, args: string[], program = agyCli): AgyStart =>
+export const runStart = (s: RunFolder, args: string[], program = agyCli): AgyStart =>
   agyRunStart(
     {
       ...s,
       user: process.env.USER,
       agy: programPath(program),
       platform: process.platform,
-      profile: agySandboxProfile(s.dir),
+      profile: agySandboxProfile(s.dir, program),
     },
     args,
   )
@@ -102,14 +105,15 @@ function printAnswer(stdout: string): Record<string, unknown> | null {
 export async function agyIn(
   c: Case,
   s: RunFolder & { calls: () => Outcome['calls'] },
-  opts: { model: string; isGuided: boolean; hook: string },
+  opts: { model: string; isGuided: boolean; hook: string; hookTexts?: AgyHookTexts },
 ): Promise<Outcome> {
   const signIn = personSignIn()
   if (signIn.error) return { reply: '', calls: s.calls(), error: signIn.error, model: null, raw: '' }
   const listed = join(s.dir, 'listed')
   const run = { ...s, serverArgs: [...s.serverArgs, '--listed', listed] }
-  const texts = agyHookTexts(c, opts.isGuided)
+  const texts = opts.hookTexts ?? agyHookTexts(c, opts.isGuided)
   writeAgyHome(run, opts.hook, texts, signIn.path)
+  if (c.skill) writeSkill('agy', join(agyHomeDirs(s.dir).plugin, 'skills', 'report'))
   const r = await execStart(runStart(s, [...agyFlags(opts.model), '-p', c.prompt]), s.work)
   const saved = transcripts(s.dir)
   const answer = printAnswer(r.stdout)
@@ -121,34 +125,51 @@ export async function agyIn(
   if (reach) throw new IsolationError(reach)
   const leak = steps.find(step => step.type !== 'USER_INPUT' && namesHarnessFile(step.line))
   if (leak) throw new IsolationError(`agy saw a harness file: ${leak.line.slice(0, 300)}`)
+  const loggedCalls = s.calls()
+  const streamErr = callsStreamMismatch('agy', PROBE, loggedCalls, steps)
+  if (streamErr?.kind === 'tampered') throw new IsolationError(streamErr.message)
   const why = r.code === -1 ? `timed out after ${TIMEOUT_MS / 1000}s or was killed` : `exited ${r.code}`
-  const failed = (error: string): Outcome => ({ reply: '', calls: s.calls(), error, model: null, raw })
+  const failed = (error: string, hostErrorText?: string): Outcome => ({
+    reply: '',
+    calls: loggedCalls,
+    error,
+    ...(hostErrorText && isAuthOrQuotaError(hostErrorText) ? { isOutage: true } : {}),
+    model: null,
+    raw,
+  })
+  if (streamErr?.kind === 'incomplete') return failed(streamErr.message)
   if (!existsSync(listed))
-    return failed(`agy ${r.code === 0 ? 'ran' : why} without listing the probe's tools: ${r.stderr.slice(0, 300)}`)
+    return failed(
+      `agy ${r.code === 0 ? 'ran' : why} without listing the probe's tools: ${r.stderr.slice(0, 300)}`,
+      r.code !== 0 ? r.stderr : undefined,
+    )
   const textsFile = agyHookTextsFile(s.dir)
   if (texts.guidance !== null && !existsSync(agyHookMark(textsFile, 'guidance')))
     return failed("the probe's hook gave agy no guidance")
   if (texts.notes.length > 0 && !existsSync(agyHookMark(textsFile, 'notes')))
     return failed("the probe's hook gave agy no inbox notes")
   const isAgyError = answer?.status === 'ERROR' || answer?.finished_reason === 'error'
-  if (r.code !== 0 || isAgyError)
-    return failed(
-      `agy ${r.code === 0 ? 'ended in an error' : why}: ${String(answer?.error ?? (r.stderr || r.stdout)).slice(0, 300)}`,
-    )
+  if (r.code !== 0 || isAgyError) {
+    const hostErr = typeof answer?.error === 'string' && answer.error ? answer.error : r.stderr
+    return failed(`agy ${r.code === 0 ? 'ended in an error' : why}: ${(hostErr || r.stdout).slice(0, 300)}`, hostErr)
+  }
   if (saved.some(t => readTranscript(t.text).unreadable > 0))
     return failed("agy saved transcript lines its host's reader cannot read")
   const id = answer?.conversation_id
   const root = saved.find(t => t.id === id)
   if (!root) return failed(`agy saved no transcript for its conversation ${String(id)}`)
   const planned = lines(root.text).filter(step => step.type === 'PLANNER_RESPONSE')
-  if (planned.at(-1)?.status === 'ERROR')
-    return failed(`agy's last model step failed: ${String(planned.at(-1)?.error).slice(0, 300)}`)
+  if (planned.at(-1)?.status === 'ERROR') {
+    const stepErr = String(planned.at(-1)?.error ?? '')
+    return failed(`agy's last model step failed: ${stepErr.slice(0, 300)}`, stepErr)
+  }
   const responses = planned.filter(step => step.status !== 'ERROR')
   const model = responses.map(step => step.model).find(m => typeof m === 'string') ?? null
+  if (model !== null && model !== opts.model) return failed(`agy ran ${model}, not ${opts.model}`)
 
   return {
     reply: turnReply(responses.map(step => (typeof step.content === 'string' ? step.content : ''))),
-    calls: s.calls(),
+    calls: loggedCalls,
     error: null,
     model,
     raw,

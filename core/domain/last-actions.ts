@@ -43,9 +43,9 @@ export function isHandedOff(
 }
 
 /**
- * The ids of the closes the person answered in the inbox whose message is still held for Undo or queued. Nothing the
+ * The ids of the closes the person answered in the inbox whose message is still held for Cancel or queued. Nothing the
  * agent reads names their answers until that message arrives, so the agent reads each answer first as the person's own
- * words, which Claude Code's auto mode accepts as their approval and a plugin's note is not. Undo can still take a held
+ * words, which Claude Code's auto mode accepts as their approval and a plugin's note is not. Cancel can still take a held
  * answer back.
  */
 export function unsentAnswers(
@@ -61,6 +61,13 @@ export function unsentAnswers(
   return new Set(closed.filter(isUnsent).map(c => c.id))
 }
 
+/** Whether `last`'s message reads unconfirmed only because its send is still running, on a host that sends at once. */
+export function isUnconfirmedSendRunning(last: LastAction, sent: Session['sent']): boolean {
+  const { delivery } = last
+
+  return delivery?.state === 'unconfirmed' && sent.some(x => x.deliveryId === delivery.id && x.phase === 'attempting')
+}
+
 /**
  * The ids of `unsentAnswers`, and of the answers whose send is still running, which the shared question history and a
  * fork leave out. A host that sends at once marks an answer unconfirmed while its send runs. A stop marks an answer
@@ -73,12 +80,7 @@ export function answersInFlight(
   const unsent = unsentAnswers(closed, sends.lastActions)
   const isSending = (c: Closed) => {
     const last = sends.lastActions[c.id]
-    const delivery = last?.at === c.at ? last.delivery : undefined
-    return (
-      c.how === 'answered' &&
-      delivery?.state === 'unconfirmed' &&
-      sends.sent.some(x => x.deliveryId === delivery.id && x.phase === 'attempting')
-    )
+    return c.how === 'answered' && last?.at === c.at && isUnconfirmedSendRunning(last, sends.sent)
   }
 
   return new Set([...unsent, ...closed.filter(isSending).map(c => c.id)])
@@ -88,8 +90,14 @@ export function isFoldingPress(id: string, last: Pick<LastAction, 'kind' | 'acti
   return !id.startsWith('pr:') && last?.kind === 'handoff' && last.action !== 'address'
 }
 
-export function isFixSent(last: LastAction | undefined): last is LastAction {
-  return last?.action === 'address' && !last.isKept && last.delivery?.state !== 'failed'
+/**
+ * Whether the row's Fix took its finding off the list. A Fix that failed, or whose message may never have reached the
+ * agent, keeps the finding listed, so the person can press it again.
+ */
+export function isFixSent(last: LastAction | undefined, sent: Session['sent']): last is LastAction {
+  if (last?.action !== 'address' || last.isKept || last.delivery?.state === 'failed') return false
+
+  return last.delivery?.state !== 'unconfirmed' || isUnconfirmedSendRunning(last, sent)
 }
 
 /** Old stored actions that hand work off, for a last action saved before it said so. */

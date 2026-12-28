@@ -1,6 +1,8 @@
-import type { HooksTrust } from '../../core/view/hooks-trust'
+import { isTabOpen as isMcpTabOpen, lookOnView as mcpLookOnView } from '../../core/runtime/mcp-tab'
+import type { HeardState, McpTabView } from '../../core/view/mcp-tab'
+import { KEPT_PERSON_TURNS, withPersonTurn } from '../../core/domain/ledger-expiry'
 import { endTurn as endSessionTurn, notePrompt as notePromptIn } from '../../core/runtime/session-turns'
-import { lookEndedOn, withLook } from '../../core/runtime/session-status'
+import { withShownDialogRow } from '../../core/view/dialog-row'
 import { sessionView } from '../../core/view/session-view'
 import type { SentBy } from '../../core/runtime/session-turns'
 import type { SessionView } from '../../core/view/session-view'
@@ -9,19 +11,15 @@ import { NO_SYNC_INPUTS } from '../../core/view/sync-state'
 import { withPressesShown } from '../../core/view/shown-press'
 import type { ShownPress } from '../../core/view/shown-press'
 import { answerMessage } from './dialog-reply'
-import type { SyncInputs } from '../../core/view/sync-state'
 import { screenTabOf } from '../../core/view/tabs'
 import type { Holds } from '../../core/view/timing'
 import { SETTLE_WINDOW_MS } from './settle'
 import type { Heard, SessionState } from './state'
 import { CODEX } from './texts'
-import type { OpenHerdrAsk } from '../../core/remote/herdr-ask'
 import type { DelegateRead } from '../../core/remote/hc-terminals'
 
-const TAB_OPEN_MS = 15_000
-
 export function isTabOpen(s: SessionState, now: number): boolean {
-  return now - s.tabSeenAt < TAB_OPEN_MS
+  return isMcpTabOpen(s.tabSeenAt, now)
 }
 
 /**
@@ -36,23 +34,46 @@ export function lookOnView(
   now: number,
   rows: Record<string, number>,
 ): SessionState {
-  const wasClosed = s.tabSeenAt > 0 && !isTabOpen(s, now)
-  const closed = wasClosed ? { ...lookEndedOn(s, s.tabSeenAt, s.lookRows), lookRows: {} } : s
-  const lookRows = { ...closed.lookRows }
-  for (const [id, at] of Object.entries(rows)) lookRows[id] = Math.max(lookRows[id] ?? at, at)
-  const isStatusShown = shownTab === 'overview'
-
-  return { ...withLook(closed, isStatusShown, now, lookRows), lookRows: isStatusShown ? lookRows : {} }
+  return mcpLookOnView(s, shownTab, now, rows)
 }
 
-/** `delegate` names the session that started this one, or is null when this is not a delegate session. */
+/**
+ * `delegate` names the session that started this one, or is null when this is not a delegate session. A prompt's hook
+ * does not say who sent it, so only a press's message counts as the person's here. `withTypedPrompts` counts the rest.
+ */
 export function notePrompt(
   s: SessionState,
   text: string,
   now: number,
   delegate: DelegateRead = null,
 ): { state: SessionState; notes: string[]; sentBy: SentBy | null } {
-  return notePromptIn(CODEX, s, text, isTabOpen(s, now), delegate)
+  return notePromptIn(CODEX, s, text, isTabOpen(s, now), delegate, false)
+}
+
+/** The `turn_trigger` values of a turn the person started: in the composer, by editing a message, or from a phone. */
+const PERSON_TRIGGERS = new Set(['composer', 'edit_user_message', 'remote_ios'])
+
+/** `s` with its current ledger turn noted as a prompt of the turn `turnId` that no press and no other agent sent. */
+export function withUntaggedPrompt(s: SessionState, turnId: string): SessionState {
+  const untaggedPrompts = [...s.untaggedPrompts, { turnId, ledgerTurn: s.ledger.turn }].slice(-KEPT_PERSON_TURNS)
+
+  return { ...s, untaggedPrompts }
+}
+
+/**
+ * The session at a Stop, with each prompt `withUntaggedPrompt` noted since the last one counted as the person's when its
+ * own turn's trigger in `triggers` says the person started that turn. A scheduled wake and a queued message name other
+ * triggers. A prompt whose turn `triggers` lacks stays noted for the next Stop.
+ */
+export function withTypedPrompts(s: SessionState, triggers: ReadonlyMap<string, string | null>): SessionState {
+  const untaggedPrompts = s.untaggedPrompts.filter(({ turnId }) => !triggers.has(turnId))
+  const typed = s.untaggedPrompts.filter(({ turnId }) => PERSON_TRIGGERS.has(triggers.get(turnId) ?? ''))
+
+  return {
+    ...s,
+    untaggedPrompts,
+    ledger: typed.reduce((ledger, { ledgerTurn }) => withPersonTurn(ledger, ledgerTurn), s.ledger),
+  }
 }
 
 export function patchFiles(patch: string): string[] {
@@ -117,8 +138,6 @@ export function noteToolCall(s: SessionState, turnId: string | null, now: number
  * missed a turn since it last ran, or when it recorded two turns and Stop none,
  * so no reply reaches the inbox model.
  */
-type HeardState = 'heard' | 'none' | 'partial'
-
 export function heardState(h: Heard): HeardState {
   if (h.startAt === null && h.promptAt === null && h.stopAt === null) return 'none'
   const isMissed = h.promptMissedAt !== null && (h.promptAt === null || h.promptMissedAt >= h.promptAt)
@@ -144,23 +163,7 @@ export type View = SessionView & {
  * `source` is what the server built the view from, so the tab can draw a press applied before the server answers it.
  * An older server sends none.
  */
-export type TabView = View & {
-  source?: ViewSource
-  hooksTrust?: HooksTrust
-  /** The question before the tab installs the inbox's Herdr mod, while no host has answered it. */
-  herdrAsk?: OpenHerdrAsk
-  thread: string
-  devPage: string
-  serverBuild?: string
-  serverLoadError?: string
-  isPluginFolderGone?: boolean
-  isNextBuild?: boolean
-  isFetchingPrs: boolean
-  isGhMissing: boolean
-}
-
-/** The session, holds and sync inputs a view was built from with `viewOf`. */
-type ViewSource = { session: SessionState; holds: Holds; inputs: SyncInputs }
+export type TabView = McpTabView<SessionState>
 
 export function viewOf(s: SessionState, now: number, holds: Holds = NO_HOLDS, inputs = NO_SYNC_INPUTS): View {
   return { ...sessionView(s, now, SETTLE_WINDOW_MS, holds, {}, false, inputs), heard: heardState(s.heard), at: now }
@@ -179,8 +182,14 @@ export function viewWithPresses(v: TabView, shown: readonly ShownPress[], now: n
   const source = v.source
   if (shown.length === 0 || source === undefined) return v
   const session = withPressesShown(source.session, shown, PRESS_HOST)
+  const view = sessionView(session, now, SETTLE_WINDOW_MS, holds ?? source.holds, {}, false, source.inputs)
 
-  return { ...v, ...viewOf(session, now, holds ?? source.holds, source.inputs) }
+  return {
+    ...v,
+    ...withShownDialogRow(view, v),
+    heard: v.heard,
+    at: now,
+  }
 }
 
 /** Whether `p` would still change the session `v` was built from, as when the server has not applied it. */

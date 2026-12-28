@@ -14,23 +14,42 @@ import {
   underLaterPt,
 } from '../../core/view/status-gaps'
 import { isSpacedAbove, LATER_TEXT, workJoints } from '../../core/view/status-path'
-import { GOAL_HEADING, goalNotes, NO_GOAL_TEXT, shownMilestones } from '../../core/view/status-goal-page'
-import { milestoneRows, unfoldedRows, hasTreeDown } from '../../core/view/status-folds'
-import type { EarlierPresses } from '../../core/view/status-folds'
-
-/** Exact lists every row of an open done fold, since its contracts have no Show earlier control. */
-const ALL_EARLIER: EarlierPresses = () => Infinity
+import type { GoalBar } from '../../core/view/goal-bar'
+import { GOAL_HEADING, goalNotes, NO_GOAL_TEXT } from '../../core/view/status-goal-page'
+import { hasTreeDown, milestoneRows, shownMilestones, unfoldedRows } from '../../core/view/status-folds'
 import { goalKeyPlan, goalSubmitLabel, statusKeyRows, GOAL_FIELD } from '../../core/view/status-keys'
 import type { StatusKey } from '../../core/view/status-keys'
+import type { EmptyTab } from '../../core/view/empty-tab'
 import type { StatusPage, StatusRow } from '../../core/view/status-page'
-import { mergedLine, textLevelOf } from '../../core/view/status-page-parts'
-import { seenSubjectIds, WAS_PREFIX } from '../../core/view/status-page'
+import { mergedLine, nameLevelOf, textLevelOf } from '../../core/view/status-page-parts'
+import { seenMilestoneIds, seenWorkIds, WAS_PREFIX } from '../../core/view/status-page'
+import type { Tab } from '../../types'
 import type { Result } from '../app.contract'
 
 type Inbox = Result<'loadInbox'>
 type Line = Inbox['statusRows'][number]
 export type StatusOptions = { folds: string[]; collapsed: string[] }
 const noStatusOptions: StatusOptions = { folds: [], collapsed: [] }
+
+/** The client's name for each row tab, as its address and `Place.tab` hold it. */
+const CLIENT_TABS: Record<Tab, string> = { needsYou: 'asks', findings: 'findings', prs: 'prs' }
+
+/** The goal's progress bar, with every slot the bar has, so a segment that comes or goes fades in its place. */
+function segmentsOf(bar: GoalBar | null) {
+  const slots = bar === null ? [] : Array.from({ length: bar.slots }, (_, n) => bar.segments[n])
+
+  return {
+    statusSegments: slots.map((s, n) => ({
+      id: String(n),
+      state: s?.state ?? 'spare',
+      color: s?.tone ? toneColor(s.tone) : '',
+    })),
+    statusBarLabel: bar?.label ?? '',
+  }
+}
+
+const targetOf = (press: StatusKey['press']): string =>
+  'foldId' in press ? press.foldId : 'id' in press ? press.id : ''
 
 const action = (
   { press, label, emphasis }: StatusKey,
@@ -39,11 +58,12 @@ const action = (
   collapse: press.action === 'toggle-collapse' ? offer(press.id) : '',
   key: '',
   action: press.action,
-  target: 'askId' in press ? press.askId : 'foldId' in press ? press.foldId : 'id' in press ? press.id : '',
+  tab: press.action === 'show-row' ? CLIENT_TABS[press.tab] : '',
+  target: targetOf(press),
   text: 'text' in press ? press.text : '',
   label,
   emphasis,
-  disabled: !['show-ask', 'toggle-fold', 'toggle-collapse'].includes(press.action),
+  disabled: !['show-row', 'toggle-fold', 'toggle-collapse'].includes(press.action),
 })
 
 export function projectStatus(
@@ -56,11 +76,12 @@ export function projectStatus(
     actions: readonly string[]
   },
   offer: (id: string) => string = () => '',
+  empty: EmptyTab | null = null,
 ) {
   const unfolded = (id: string) => options.folds.includes(id)
   const collapsed = (id: string) => options.collapsed.includes(id)
   const plans = new Map(
-    statusKeyRows(page, unfolded, collapsed, ALL_EARLIER).map(p => [p.id, p.keys.map(key => action(key, offer))]),
+    statusKeyRows(page, unfolded, collapsed).map(p => [p.id, p.keys.map(key => action(key, offer))]),
   )
   const line = (id: string, title: string, values: Partial<Line> = {}): Line => ({
     seen: [],
@@ -92,6 +113,8 @@ export function projectStatus(
     jointBeside: '',
     foldOpen: false,
     foldCount: 0,
+    // Installed clients on this `VIEW_SCHEMA` still require the field.
+    countMarks: [],
     actions: plans.get(id) ?? [],
     ask: '',
     ...values,
@@ -100,11 +123,12 @@ export function projectStatus(
     if (r.kind === 'subject')
       return line(r.id, r.name, {
         kind: r.kind,
-        seen: seenSubjectIds(r),
+        seen: seenWorkIds(r),
         depth: r.depth,
         mark: r.mark,
         color: toneColor(r.tone),
-        bold: true,
+        bold: false,
+        isMutedName: nameLevelOf(r, 'plain') === 'muted',
         detail: r.text ?? '',
         stall: r.stall?.text ?? '',
         level: textLevelOf(r),
@@ -116,10 +140,12 @@ export function projectStatus(
         foldOpen: r.foldCount > 0 && !collapsed(r.id),
         ...extras,
       })
-    if (r.kind === 'ask')
+    if (r.kind === 'ask' || r.kind === 'link')
       return line(r.id, r.text, {
         kind: r.kind,
         depth: r.depth,
+        isMutedName: r.kind === 'link',
+        stall: r.kind === 'link' ? (r.state?.text ?? '') : '',
         mark: r.mark,
         color: toneColor(r.tone),
         branch: r.branch ?? '',
@@ -128,55 +154,52 @@ export function projectStatus(
     if (r.kind === 'child')
       return line(r.id, r.name, {
         kind: r.kind,
-        seen: seenSubjectIds(r),
+        seen: seenWorkIds(r),
         depth: r.depth,
         mark: r.mark,
         color: toneColor(r.tone),
+        isMutedName: nameLevelOf(r, 'muted') === 'muted',
         detail: r.text ?? '',
         level: textLevelOf(r),
         running: r.isRunning,
         branch: r.branch ?? '',
         ...extras,
       })
-    if (r.kind === 'counts')
-      return line(r.id, r.counts.map(c => `${c.mark} ${c.text}`).join(' · '), {
-        kind: r.kind,
-        depth: r.depth,
-        foldOpen: unfolded(r.id),
-        ...extras,
-      })
-    if (r.kind === 'done-fold')
+    if (r.kind === 'work-fold')
       return line(r.id, r.text, {
-        kind: r.kind,
-        seen: seenSubjectIds(r),
+        // Installed clients on this `VIEW_SCHEMA` open and shut a line only under this kind.
+        kind: 'counts',
         depth: r.depth,
+        isMutedName: true,
         foldOpen: unfolded(r.id),
         ...extras,
       })
     if (r.kind === 'more')
-      return line(r.id, r.text, { kind: r.kind, depth: r.depth, branch: r.branch ?? '', ...extras })
+      return line(r.id, r.text, { kind: r.kind, depth: r.depth, isMutedName: true, branch: r.branch ?? '', ...extras })
     return line(r.id, r.text ?? '', {
       kind: r.kind,
-      seen: seenSubjectIds(r),
+      seen: seenWorkIds(r),
       depth: r.depth,
       mark: 'mark' in r ? r.mark : '',
       color: toneColor('tone' in r ? r.tone : undefined),
-      bold: r.kind === 'part' && r.isTitle,
-      isPartTitle: r.kind === 'part' && r.isTitle,
+      bold: r.kind === 'part',
+      isMutedName: 'mark' in r ? nameLevelOf(r, 'muted') === 'muted' : true,
+      level: 'mark' in r ? textLevelOf(r) : 'muted',
+      isPartTitle: r.kind === 'part',
       detail: r.kind === 'part' ? (r.description ?? '') : '',
       ...extras,
     })
   }
   const goal = page.goal
-  const fold = goal?.milestonesFold
-  const rows: Line[] = fold ? [line(fold.id, fold.text, { kind: 'done-fold', foldOpen: unfolded(fold.id) })] : []
-  const shown = shownMilestones(goal, unfolded)
+  const milestonesLine = goal?.milestonesLine ?? null
+  const rows: Line[] = milestonesLine === null ? [] : [line('goal milestones', milestonesLine, { isMutedName: true })]
+  const shown = shownMilestones(goal)
   /** A met goal's milestones and their work start at its text column, a mark in. */
   const inset = goal?.mark ? MARK_PT : 0
   let prevBelow = 0
   let prevLine = ''
   for (const [mIndex, m] of shown.entries()) {
-    const mRows = milestoneRows(m, unfolded, collapsed, ALL_EARLIER)
+    const mRows = milestoneRows(m, collapsed)
     const mPads = milestoneRowPads(m, mRows)
     const joints = workJoints(mRows, m.line)
     const mPad = milestonePadPt(m)
@@ -191,18 +214,16 @@ export function projectStatus(
       )
     }
     const spaceAbove =
-      mIndex > 0 && !m.startsLater && isSpacedAbove(shown, mIndex, unfolded, collapsed)
-        ? milestoneSpacePt(prevBelow, m)
-        : 0
+      mIndex > 0 && !m.startsLater && isSpacedAbove(shown, mIndex, collapsed) ? milestoneSpacePt(prevBelow, m) : 0
     const x = m.subject
     rows.push(
       line(m.id, m.name, {
         kind: 'milestone',
-        seen: x ? seenSubjectIds(x) : [],
+        seen: seenMilestoneIds(m),
         mark: m.mark,
         color: toneColor(m.tone),
         bold: m.isBold,
-        isMutedName: m.isMuted,
+        isMutedName: nameLevelOf(m, m.isMuted ? 'muted' : 'plain') === 'muted',
         level: textLevelOf(m),
         detail: m.text ?? '',
         stall: x?.stall?.text ?? '',
@@ -216,8 +237,8 @@ export function projectStatus(
         pathLine: m.line ?? '',
         pathAbove: m.startsLater ? '' : prevLine,
         hasChildren: mRows.length > 0 && m.line === null,
-        foldCount: m.foldId !== null ? 0 : m.foldCount,
-        foldOpen: m.foldId !== null ? unfolded(m.foldId) : m.foldCount > 0 && !collapsed(m.id),
+        foldCount: m.foldCount,
+        foldOpen: m.foldCount > 0 && !collapsed(m.id),
       }),
     )
     for (const [rIndex, r] of mRows.entries()) {
@@ -234,13 +255,14 @@ export function projectStatus(
     prevBelow = milestoneGroupPadBelow(m, mRows)
     prevLine = m.line ?? ''
   }
-  const list = unfoldedRows(page.rows, unfolded, collapsed, ALL_EARLIER)
+  const list = unfoldedRows(page.rows, unfolded, collapsed)
   const listPads = statusRowPads(list)
+  const isListUnderGoalLines = shown.length > 0 || milestonesLine !== null
   for (const [index, r] of list.entries()) {
     if (r.kind === 'part') {
       const aboveBelow = index === 0 ? prevBelow : listPads[index - 1]!.below
       const nextAbove = listPads[index + 1]?.above ?? LIST_GAP_PT / 2
-      const needsSectionGap = index > 0 || shown.length > 0 || !!fold
+      const needsSectionGap = index > 0 || isListUnderGoalLines
       rows.push(
         row(r, {
           padTop: 0,
@@ -249,7 +271,10 @@ export function projectStatus(
         }),
       )
     } else {
-      rows.push(row(r, { padTop: listPads[index]!.above, padBottom: listPads[index]!.below }))
+      const { above, below } = listPads[index]!
+      const isAfterGoal = index === 0 && isListUnderGoalLines
+      const spaceAbove = isAfterGoal ? Math.max(0, SECTION_GAP_PT - prevBelow - above) : 0
+      rows.push(row(r, { padTop: above, padBottom: below, spaceAbove }))
     }
   }
   const mapGoalKey = (key: StatusKey) => {
@@ -268,25 +293,26 @@ export function projectStatus(
     command.allowed.set(token, { press, disabled: !supported })
     return { ...result, key: token, disabled: !supported }
   }
-  const statusHeadingActions = goalKeyPlan(page).map(mapGoalKey)
+  const goalKeys = empty?.under?.is === 'set-goal' ? empty.under.keys : goalKeyPlan(page)
+  const statusHeadingActions = goalKeys.map(mapGoalKey)
   const projection = {
     statusGoalHint: GOAL_FIELD.placeholder,
     statusGoalKey: statusHeadingActions.find(a => a.action === 'type-goal' && !a.disabled)?.key ?? '',
     statusSubmitLabel: goalSubmitLabel(page),
-    statusLabel: goal?.label ?? GOAL_HEADING,
-    statusMark: goal?.mark?.mark ?? '',
-    statusMarkColor: goal?.mark ? toneColor(goal.mark.tone) : toneColor(),
-    statusHasGoal: goal !== null,
-    statusIsMet: goal?.isMet ?? false,
-    statusTitle: goal?.text ?? NO_GOAL_TEXT,
-    statusDetail: '',
-    statusNotes: goalNotes(goal).map(n => ({ kind: n.kind, text: n.kind === 'was' ? WAS_PREFIX + n.text : n.text })),
-    /** Exact's schema 2 decoder needs every field it was built with, so the retired goal offer's fields stay, empty. */
-    statusOffer: '',
+    statusLabel: empty ? '' : (goal?.label ?? GOAL_HEADING),
+    statusMark: empty ? '' : (goal?.mark?.mark ?? ''),
+    statusMarkColor: !empty && goal?.mark ? toneColor(goal.mark.tone) : toneColor(),
+    statusHasGoal: !empty && goal !== null,
+    statusIsMet: !empty && (goal?.isMet ?? false),
+    statusTitle: empty ? empty.title : (goal?.text ?? NO_GOAL_TEXT),
+    statusDetail: empty ? (empty.hint ?? '') : '',
+    ...segmentsOf(empty ? null : (goal?.bar ?? null)),
+    statusNotes: empty
+      ? []
+      : goalNotes(goal).map(n => ({ kind: n.kind, text: n.kind === 'was' ? WAS_PREFIX + n.text : n.text })),
     statusHeadingActions,
-    statusOfferActions: [],
     statusActions: statusHeadingActions,
-    statusRows: rows,
+    statusRows: empty ? [] : rows,
   }
   return { ...projection, statusVersion: renderVersion(projection) }
 }

@@ -1,24 +1,27 @@
 import { desktopBinding, desktopDirectory, desktopEntry } from './desktop'
 import { findCoordinatorRoots } from './coordinator-roots'
-import { compareDirectoryEntries, federatedScopedView, herdrTerminalName } from './federation'
+import { compareDirectoryEntries, federatedScopedView } from './federation'
 import { bridgeLocalProvider, entryAttention, localCatalogId } from './local-sessions'
 import { isScopeId } from '../view-limits'
 import { buildScopeEntries, projectScopedSnapshot, registerScopedActions } from './scoped-view'
 import { parentClaims, type ParentClaims } from '../../core/remote/session-parent'
 import { agentNameOfApp } from '../../core/domain/client-features'
-import { renderVersion } from './render-version'
-import { forgetRemoteClock } from './remote-clock'
+import { sessionDisplayName } from '../../core/domain/session-tree'
+import { agentClock, forgetRemoteClock } from './remote-clock'
 import { createHash } from 'node:crypto'
 import { basename, resolve } from 'node:path'
 import { hostname } from 'node:os'
 import { readFile, writeFile, rename } from 'node:fs/promises'
 import { runtimeRoot } from '../tools/paths'
-import { readPublished, publishedTerminal, remoteHost } from './remote'
+import { publishedTerminal, remoteHost } from './remote'
+import { classifySessionReadFailure, UnreadableInbox } from './read-inbox'
+import { keepOnlyListed, readListedSession } from './listed-session'
+import { finalizeSessionSnapshot } from './inbox-projection'
 import { isSessionFile } from '../../core/view/session-files'
-import { summaryAskCount } from '../../core/remote/summary'
-import { readSession } from '../../core/remote/herdr-read'
-import { agentsPerTab } from '../../core/remote/herdr-labels'
-import { activeBinding, knownAgent, listsAsAgent, supportedAgent, verifiedAgent } from './binding'
+import type { Unreadable } from '../../core/remote/unreadable'
+import type { ScopedUnavailableCause } from '../../core/view/degraded'
+import { terminalNamer } from './terminal-name'
+import { activeBinding, boundTerminal, knownAgent, listsAsAgent, supportedAgent, verifiedAgent } from './binding'
 import type { HostBinding, SessionBinding } from './binding'
 import { coreRequest, listTerminals, type Terminal } from './core'
 import { currentView, emptySnapshot } from './view'
@@ -29,7 +32,18 @@ import type { Result } from '../app.contract'
 
 type Directory = Result<'loadSessions'>
 type Entry = Omit<Directory['entries'][number], 'duplicate'>
-const entries = new Map<string, { binding: SessionBinding; entry: Entry }>()
+type CatalogRecord = {
+  binding: SessionBinding
+  entry: Entry
+  unreadable?: Unreadable
+  unavailable?: ScopedUnavailableCause
+  missing?: boolean
+  hadReadable?: boolean
+  createdMs?: number
+  homeMismatch?: boolean
+  hasInbox?: boolean
+}
+const entries = new Map<string, CatalogRecord>()
 const metaById = new Map<string, ParentClaims>()
 let latestTerminals: Terminal[] = []
 const keyOf = (b: SessionBinding) =>
@@ -88,7 +102,7 @@ async function restoreCatalog(selected: SessionBinding) {
       entry: {
         id,
         session: b.session,
-        name: e.name,
+        name: sessionDisplayName(e.name, 'Agent session'),
         project: e.project,
         location: typeof e.location === 'string' ? e.location : '',
         host: e.host,
@@ -143,20 +157,18 @@ async function discover() {
   }
   try {
     const [terminals, machineResult] = await Promise.all([
-      listTerminals(selected),
+      listTerminals(selected, true),
       coreRequest('machine.list', {}, selected),
     ])
     latestTerminals = terminals
     const isListed = (terminal: Terminal) => listsAsAgent(terminal, selected.source)
-    const tabAgents = agentsPerTab(
-      terminals.filter(t => t.state === 'live'),
-      isListed,
-    )
+    const nameOf = terminalNamer(terminals, selected.source)
     const present = new Set<string>()
     await Promise.all(
       terminals.map(async terminal => {
         const publishedId = terminal.labels?.['inbox.session'] ?? ''
-        const validId = publishedId !== '' && isSessionFile(`${publishedId}.json`)
+        const hasInbox = publishedId !== ''
+        const validId = hasInbox && isSessionFile(`${publishedId}.json`)
         const session = validId ? publishedId : ''
         if (!isListed(terminal)) return
         const remote = remoteHost(terminal.address)
@@ -174,11 +186,17 @@ async function discover() {
         const isLocal = /^t[0-9a-z]+$/.test(terminal.address)
         const isSupportedAgent = supportedAgent(terminal, selected.source)
         present.add(id)
-        const old = entries.get(id)?.entry
+        const oldRecord = entries.get(id)
+        const old = oldRecord?.entry
+        const labelledHome = terminal.labels?.['inbox.home']
+        const homeMismatch = Boolean(labelledHome && labelledHome !== binding.appHome)
+        const createdMs = terminal.created_ms ?? oldRecord?.createdMs
+        let hadReadable = oldRecord?.hadReadable ?? false
+        const connectedRemote = Boolean(remote && machine?.state === 'connected')
         const entry: Entry = {
           id,
           session,
-          name: herdrTerminalName(terminal, (tabAgents.get(terminal.labels?.['herdr.tab'] ?? '') ?? 0) > 1),
+          name: nameOf(terminal),
           project: old?.project ?? '',
           location: [
             terminal.labels['where'],
@@ -189,64 +207,79 @@ async function discover() {
           host: isLocal ? hostname() : (terminal.address.split('/')[0] ?? terminal.address),
           agent: agentNameOfApp(terminal.status?.app) ?? terminal.status?.app ?? 'Unknown agent',
           state: 'unsupported',
-          reason: isLocal ? 'This agent is not supported yet.' : 'This remote host needs its own Inbox connection.',
+          reason:
+            isLocal || connectedRemote
+              ? 'This agent is not supported yet.'
+              : 'This remote host needs its own Inbox connection.',
           asks: 0,
           attention: '',
           fresh: false,
           readOnly: id !== defaultId,
         }
-        if (isLocal && knownAgent(terminal) && (!isSupportedAgent || !validId)) {
-          entry.state = 'unavailable'
-          entry.reason = !validId
-            ? 'This session has not published a valid Inbox identity.'
-            : 'Cannot verify that this agent is running.'
-        }
-        const supportedRemote = remote && verifiedAgent(terminal)
-        if (remote && (!machine || machine.state !== 'connected')) {
+        let unreadable: Unreadable | undefined
+        let unavailable: ScopedUnavailableCause | undefined =
+          isLocal || connectedRemote ? 'unsupported-agent' : 'unsupported-host'
+        let missing = false
+        if (remote && !connectedRemote) {
           forgetRemoteClock(binding)
           entry.state = 'disconnected'
           entry.reason = 'The agent host is disconnected.'
-        }
-        if (((isLocal && isSupportedAgent) || (supportedRemote && machine?.state === 'connected')) && validId) {
-          try {
-            const published = readSession(await readPublished(binding))
-            if (
-              published.is !== 'read' ||
-              published.envelope.sessionId !== session ||
-              published.envelope.terminal !== publishedTerminal(binding) ||
-              published.envelope.host !== terminal.status?.app
-            )
-              throw new Error('The published Inbox does not match this session.')
-            const current = await currentView(0, binding)
-            if (!current) throw new Error('The Inbox is unavailable.')
-            entry.project = basename(published.projectFolder ?? '')
-            entry.agent = published.envelope.agent
-            entry.state =
-              terminal.status?.state === 'blocked'
-                ? 'waiting'
-                : current.snapshot.running || terminal.status?.state === 'working'
-                  ? 'working'
-                  : 'active'
-            entry.asks = summaryAskCount(current.session, current.view, current.openDialog ?? null, entry.agent)
-            entry.attention = entryAttention({
-              asks: entry.asks,
-              findings: current.view.findings.count,
-              prs: current.view.prs.count,
-            })
-            entry.fresh = current.snapshot.fresh
-            entry.reason = ''
-            entry.readOnly =
-              process.env.INBOX_EXPERIMENTAL_PROTOCOL === '2'
-                ? !current.canPublish || published.envelope.remoteProtocol !== 2
-                : id !== defaultId
-          } catch (error) {
+          unavailable = undefined
+        } else if ((isLocal || connectedRemote) && knownAgent(terminal)) {
+          const verified = isLocal ? isSupportedAgent : verifiedAgent(terminal)
+          if (!validId) {
             entry.state = 'unavailable'
-            entry.reason = error instanceof Error ? error.message : 'The Inbox could not be read.'
+            entry.reason = 'This session has not published a valid Inbox identity.'
+            unavailable = 'no-identity'
+          } else if (!verified) {
+            entry.state = 'unavailable'
+            entry.reason = 'Cannot verify that this agent is running.'
+            unavailable = 'unverified-agent'
+          } else {
+            unavailable = undefined
+            try {
+              const { envelope, projectFolder, ...listed } = await readListedSession(id, binding)
+              const running = isLocal ? terminal : await boundTerminal(binding)
+              if (
+                envelope.sessionId !== session ||
+                envelope.terminal !== publishedTerminal(binding) ||
+                envelope.host !== running.status?.app
+              )
+                throw new UnreadableInbox({ cause: 'damaged', why: 'published session does not match terminal' })
+              const clock = await agentClock(binding)
+              hadReadable = true
+              entry.project = basename(projectFolder ?? '')
+              entry.agent = envelope.agent
+              entry.state =
+                terminal.status?.state === 'blocked'
+                  ? 'waiting'
+                  : listed.isTurnRunning || terminal.status?.state === 'working'
+                    ? 'working'
+                    : 'active'
+              entry.asks = listed.counts.asks
+              entry.attention = entryAttention(listed.counts)
+              entry.fresh = clock.reliable && listed.isLedgerCurrent
+              entry.reason = ''
+              entry.readOnly =
+                process.env.INBOX_EXPERIMENTAL_PROTOCOL === '2'
+                  ? !(clock.reliable && clock.privateFiles) || envelope.remoteProtocol !== 2
+                  : id !== defaultId
+            } catch (error) {
+              const failed = classifySessionReadFailure(error, entry.agent)
+              unreadable = failed.unreadable
+              missing = failed.missing ?? false
+              entry.state = failed.state
+              entry.reason = failed.reason
+            }
           }
         }
-        entries.set(id, { binding, entry })
+        entries.set(id, {
+          ...{ binding, entry, unreadable, unavailable, missing },
+          ...{ hadReadable, createdMs, homeMismatch, hasInbox },
+        })
       }),
     )
+    keepOnlyListed(present)
     for (const [id, saved] of entries)
       if (!present.has(id)) {
         const offline =
@@ -254,6 +287,9 @@ async function discover() {
           !machineResult.machines.some(
             m => m.name === saved.binding.machine && m.id === saved.binding.machineId && m.state === 'connected',
           )
+        saved.unreadable = undefined
+        saved.unavailable = undefined
+        saved.missing = false
         saved.entry = {
           ...saved.entry,
           state: offline ? 'disconnected' : 'ended',
@@ -305,7 +341,13 @@ export function sessionDirectory() {
           metaById,
           id => {
             const saved = entries.get(id)
-            return saved && { binding: saved.binding, discoveryOrder: discoveryOrder.get(id) ?? 0 }
+            return (
+              saved && {
+                binding: saved.binding,
+                discoveryOrder: discoveryOrder.get(id) ?? 0,
+                hasInbox: saved.hasInbox,
+              }
+            )
           },
           id => bridgeLocalProvider.summaryByCatalogId(id),
           latestTerminals,
@@ -374,14 +416,7 @@ export async function selectedView(
     try {
       const current = await currentView(since, desktop, false, viewer, preferences)
       if (!current) throw new Error('The desktop Inbox is unavailable.')
-      const readOnly = !current.canPublish
-      return {
-        ...current.snapshot,
-        key: targetId,
-        readOnly,
-        connectionState: 'active',
-        rowVersion: renderVersion([current.snapshot.askGroups, current.snapshot.findingGroups, readOnly]),
-      }
+      return finalizeSessionSnapshot(current.snapshot, targetId, 'active', !current.canPublish)
     } catch (error) {
       return {
         ...emptySnapshot(error instanceof Error ? error.message : 'The desktop host is disconnected.'),
@@ -420,69 +455,21 @@ export async function selectedView(
   try {
     const current = await currentView(since, binding, false, viewer, preferences)
     if (!current) throw new Error('The Inbox is unavailable.')
-    const snapshot = current.snapshot
     const readOnly =
       process.env.INBOX_EXPERIMENTAL_PROTOCOL === '2'
         ? !current.canPublish || current.envelope.remoteProtocol !== 2
         : entry.readOnly
-    const buttons = (values: (typeof snapshot.asks)[number]['actions']) =>
-      values.map(action => ({
-        ...action,
-        disabled: action.disabled || (readOnly && action.command !== 'options' && action.command !== 'local'),
-      }))
-    const rows = (values: typeof snapshot.asks) =>
-      values.map(row => ({
-        ...row,
-        actions: buttons(row.actions),
-        shownActions: buttons(row.shownActions),
-        allActions: buttons(row.allActions),
-        options: row.options.map(option => ({ ...option, button: buttons([option.button])[0]! })),
-        allOptions: row.allOptions.map(option => ({ ...option, button: buttons([option.button])[0]! })),
-      }))
-    const groups = (values: typeof snapshot.askGroups) =>
-      values.map(group => ({
-        ...group,
-        rows: rows(group.rows),
-        closed: group.closed.map(row => ({ ...row, actions: buttons(row.actions) })),
-        closedAll: group.closedAll.map(row => ({ ...row, actions: buttons(row.actions) })),
-        actions: buttons(group.actions),
-      }))
-    const projection = {
-      ...snapshot,
-      banners: snapshot.banners.map(banner => ({ ...banner, disabled: banner.disabled || readOnly })),
-      prLines: snapshot.prLines.map(line => ({
-        ...line,
-        controls: line.controls.map(control => ({
-          ...control,
-          disabled: control.disabled || (readOnly && control.href === ''),
-        })),
-      })),
-      statusGoalKey: readOnly ? '' : snapshot.statusGoalKey,
-      statusActions: snapshot.statusActions.map(a => ({ ...a, disabled: a.disabled || readOnly })),
-      asks: rows(snapshot.asks),
-      findings: rows(snapshot.findings),
-      askGroups: groups(snapshot.askGroups),
-      findingGroups: groups(snapshot.findingGroups),
-      key: entry.id,
-      connectionState: entry.state,
-      readOnly,
-    }
-    const rowVersion = renderVersion([
-      projection.askGroups,
-      projection.findingGroups,
-      projection.readOnly,
-      projection.connected,
-    ])
-    return { ...projection, rowVersion }
+    return finalizeSessionSnapshot(current.snapshot, entry.id, entry.state, readOnly)
   } catch (error) {
+    const failed = classifySessionReadFailure(error, entry.agent)
     return {
       rowVersion: 'empty',
-      ...emptySnapshot(error instanceof Error ? error.message : 'The Inbox is unavailable.'),
+      ...emptySnapshot(failed.reason),
       session: entry.session,
       name: entry.name,
       key: entry.id,
-      connectionState: entry.state,
-      readOnly: entry.readOnly,
+      connectionState: failed.state,
+      readOnly: true,
     }
   }
 }

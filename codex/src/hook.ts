@@ -14,6 +14,7 @@ import type { Run } from '../../core/domain/gh'
 import { delegatesInHerdr, herdrTarget } from '../../core/remote/herdr'
 import { DELEGATE_UNREAD, type DelegateRead } from '../../core/remote/hc-terminals'
 import { toolActivity } from '../../core/domain/catch-up-text'
+import { isAgentMessage } from '../../core/domain/conversation'
 import { childEnded } from '../../core/domain/status-children'
 import { turnReply } from '../../core/domain/text'
 import {
@@ -29,7 +30,7 @@ import {
 } from '../../core/runtime/session-turns'
 import { claimedStatusRefresh, needsUpdate, statusChanged } from '../../core/runtime/session-status'
 import { ancestorCli, namedCli } from './cli'
-import { endTurn, heardState, noteHook, notePrompt, patchFiles } from './core'
+import { endTurn, heardState, noteHook, notePrompt, patchFiles, withTypedPrompts, withUntaggedPrompt } from './core'
 import { dialogLines, noteTurnDialogs } from './dialogs'
 import { withEarlierHistory, withMissedTurns } from './history'
 import { sessionStore } from './state'
@@ -44,7 +45,7 @@ import type { HerdrOpened } from '../../core/remote/herdr-open'
 import { commandAnswer, isInboxCommand, OUTSIDE_HERDR } from './inbox-command'
 import { delegateCallNoted, unranDelegatesTakenBack } from './delegate-calls'
 import { rolloutMeta, subagentTaskName } from './rollout-rows'
-import { turnOf } from './rollout-turns'
+import { turnOf, turnTriggers } from './rollout-turns'
 import { rolloutReads, rolloutTail } from './transcript'
 
 export type HookInput = {
@@ -198,6 +199,9 @@ export async function handleHook(input: HookInput, deps: HookDeps): Promise<Reco
                   ...unreported(isNewRun ? reopenable(input.source === 'clear' ? cleared(s) : s) : s),
                   root,
                   endedAt: null,
+                  ...(input.source === 'clear'
+                    ? { untaggedPrompts: [], draftGeneration: (s.draftGeneration ?? 0) + 1 }
+                    : {}),
                 }),
               ),
             ),
@@ -253,7 +257,11 @@ export async function handleHook(input: HookInput, deps: HookDeps): Promise<Reco
         // Codex names no source for a prompt, so a prompt no press sent is one the person typed.
         const isTyped = r.sentBy === null
 
-        return isTyped ? messageTyped(started, now()) : started
+        if (!isTyped) return started
+        const isUntagged = !isAgentMessage(input.prompt ?? '')
+        const noted = isUntagged && input.turn_id !== undefined ? withUntaggedPrompt(started, input.turn_id) : started
+
+        return messageTyped(noted, now())
       })
       await markArrived(
         lockedCommandStore(dir, id, now, async () => deps.onWrite?.(await read())),
@@ -364,7 +372,13 @@ export async function handleHook(input: HookInput, deps: HookDeps): Promise<Reco
         const withDelegates = inHerdr ? statusChanged(waited, o => delegatesSettled(o, inHerdr, now())) : waited
         const withPlace = folder && git ? placed(withDelegates, folder, git) : withDelegates
 
-        const ended = withCoveredTurn(noteHook(turnEnded(endTurn(withPlace, reply, now()), now()), 'stop', now()))
+        const ended = withCoveredTurn(
+          noteHook(
+            turnEnded(endTurn(withTypedPrompts(withPlace, turnTriggers(tail)), reply, now()), now()),
+            'stop',
+            now(),
+          ),
+        )
 
         return plan === null ? ended : { ...ended, hostTasks: plan }
       })

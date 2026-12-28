@@ -1,22 +1,21 @@
 import type { ComponentChildren, ComponentProps } from 'preact'
 import { TitleTint } from './tab-title-tint'
 import { ActionButton, Icon, inputOf } from './row-actions'
-import { NEEDS_YOU_MARKS, RUNNING_MARK, TASK_MARK } from '../../core/view/help'
+import { RUNNING_MARK, TASK_MARK } from '../../core/view/help'
 import { markShape, mutedMarkShape } from '../../core/view/marks'
-import { DOT, rowMark } from '../../core/view/rows'
+import { ROW_COPY, rowMark } from '../../core/view/rows'
 import { markedFeedbackText, rowFeedbackText } from '../../core/view/feedback'
 import { SETTLED_MS } from '../../core/view/timing'
 import type { BannerView } from '../../core/view/banners'
 import type { EmptyTab } from '../../core/view/empty-tab'
 import type { ToneName } from '../../core/view/tones'
-import type { ResultMark, RowView } from '../../core/view/rows'
+import type { ResultMark, RowView, UndoLabel } from '../../core/view/rows'
 import { parseInline } from '../../core/view/inline'
 import { noteText } from '../../core/view/press-reducer'
 import type { InputKind } from '../../core/view/ui-controller-types'
-import { isUndoLeft } from './settle'
 import { tabState } from './tab-state'
 import { errorOf } from './tab-ui'
-import type { Tone, Key, Row } from './tab-state'
+import type { Key, Row } from './tab-state'
 
 /** A tab's empty state from `emptyTab`, centred in the page, with its drawn `under` as children. */
 export function EmptyState({ empty, children }: { empty: EmptyTab; children?: ComponentChildren }) {
@@ -44,7 +43,7 @@ function TitleMark({ isRunning }: { isRunning: boolean }) {
   )
 }
 
-/** An Asks or Finds row's mark in the mark column: its result's, or on an open row its `openMark`: ? on a question, ◆ on a dialog, □ on a task. */
+/** An Asks or Finds row's mark in the mark column, from `rowMark`. */
 export function resultHandle(r: RowView): Pick<Row, 'handle' | 'handleTone' | 'isHandleRunning'> {
   const mark = rowMark(r)
 
@@ -54,7 +53,7 @@ export function resultHandle(r: RowView): Pick<Row, 'handle' | 'handleTone' | 'i
 }
 
 export function KeyButton({ k }: { k: Key }) {
-  return <ActionButton action={k} isBlocked={() => false} />
+  return <ActionButton action={k} />
 }
 
 export function feedbackLabel(row: Row): string | null {
@@ -99,14 +98,10 @@ export function markClassOf(tone: ToneName | null, isRunning: boolean): string {
 /** The tab's ○ glyph, as measured in the Codex app: centred 6 px into the mark, and 0.75 px above an 8 px box's middle. */
 const CIRCLE_MID = { x: 6, y: 3.25 }
 
-/**
- * A mark's text, or its shape where the system font draws it badly: from `mutedMarkShape`, or an open task's □ as the
- * Tasks heading's box, at the heading's size.
- */
+/** A mark's text, or its shape where the system font draws it badly: from `mutedMarkShape`, or an open task's □. */
 export function MarkGlyph({ text }: { text: string }) {
   const isTaskBox = text === TASK_MARK.mark
-  const shape =
-    text === NEEDS_YOU_MARKS.task.mark || isTaskBox ? markShape(text, 4) : mutedMarkShape(text, 4, CIRCLE_MID)
+  const shape = isTaskBox ? markShape(text, 4) : mutedMarkShape(text, 4, CIRCLE_MID)
 
   return shape === null ? (
     <>{text}</>
@@ -141,50 +136,21 @@ export function ResultMarkView({
   )
 }
 
-/** A group mark's text, or the checked box's shape, which the system font draws too small. */
-function GroupMark({ text }: { text: string }) {
-  const shape = text === NEEDS_YOU_MARKS.task.mark ? markShape(text, 4) : null
-
-  return shape === null ? (
-    <>{text}</>
-  ) : (
-    <svg
-      class="group-shape"
-      viewBox="0 0 8 8"
-      role="img"
-      aria-label={text}
-      dangerouslySetInnerHTML={{ __html: shape }}
-    />
-  )
-}
-
-/** A group's title hangs its kind's mark in the mark column, since its rows draw none. A title with no mark starts at the mark column, where its rows' marks do. */
+/** A group's title, which starts at the mark column, where its rows' marks do. */
 export function GroupTitle({
   title,
   count,
-  mark,
   aside,
 }: {
   title: string
   count: number
-  mark?: { mark: string; tone: Tone }
   /** Muted monospace text at the title's right end. */
   aside?: string
 }) {
   return (
-    <div class={mark ? 'group-title' : 'group-title unmarked'}>
-      {mark ? (
-        <span class={`group-mark ${MARK_TONE_CLASS[mark.tone]}`}>
-          <GroupMark text={mark.mark} />
-        </span>
-      ) : null}
+    <div class="group-title">
       <b>{title}</b>
-      {count > 0 ? (
-        <span class="count">
-          {DOT}
-          {count}
-        </span>
-      ) : null}
+      {count > 0 ? <span class="count">{count}</span> : null}
       {aside ? <span class="group-aside">{aside}</span> : null}
     </div>
   )
@@ -208,50 +174,54 @@ export function inlineHtml(text: string) {
   })
 }
 
+/** How a settled row's Undo or Cancel looks: `live` while it works, `undoing` while its press is out, else `spent`. */
+export type UndoLook = 'live' | 'undoing' | 'spent'
+
 /**
- * Undo on a settled row or PR, for `SETTLED_MS` from `start` while `canUndo`, or while its Undo is out. Once Undo
- * ends, a row that offered it keeps Undo's width, unseen, so its title keeps its wrap.
+ * The button that takes a press back on a settled row or PR, Undo or Cancel as `undoLabel` says. Its time runs from
+ * `start`. Once it is spent, it fades out and a row that offered it keeps its width empty, so the result beside it
+ * keeps its cut. One in a form that `isGoing` takes no press while it fades out with that form.
  */
 export function UndoPlace({
+  undoLabel,
   start,
-  isUndoing,
-  canUndo,
+  look,
+  isGoing,
   offersUndo,
   onUndo,
 }: {
+  undoLabel: UndoLabel
   start: number
-  isUndoing: boolean
-  canUndo: boolean
+  look: UndoLook
+  isGoing: boolean
   offersUndo: boolean
   onUndo: (by: InputKind) => void
 }) {
-  const isShown = isUndoing || (canUndo && isUndoLeft(start, Date.now()))
-  if (!isShown)
-    return offersUndo ? (
-      <button type="button" class="key undo spent" disabled tabIndex={-1} aria-hidden="true">
-        <Icon name="undo" />
-        Undo
-      </button>
-    ) : null
+  const isUndoing = look === 'undoing'
+  const isShown = look !== 'spent'
+  if (!isShown && !offersUndo) return null
 
   return (
     <button
       type="button"
-      class={isUndoing ? 'key undo undoing' : 'key undo'}
+      class={isUndoing ? 'key undo undoing' : isShown ? 'key undo' : 'key undo spent'}
       disabled={isUndoing}
+      inert={!isShown || isGoing}
       onClick={e => onUndo(inputOf(e))}
     >
       {/* The delay is set once, when it is drawn: the animation keeps its own time after that. */}
-      <span
-        key={start}
-        class={isUndoing ? 'time-left paused' : 'time-left'}
-        style={{ animationDuration: `${SETTLED_MS}ms` }}
-        ref={el => {
-          if (el && !el.style.animationDelay) el.style.animationDelay = `-${Math.max(0, Date.now() - start)}ms`
-        }}
-      />
-      <Icon name="undo" />
-      Undo
+      {isShown ? (
+        <span
+          key={start}
+          class={isUndoing ? 'time-left paused' : 'time-left'}
+          style={{ animationDuration: `${SETTLED_MS}ms` }}
+          ref={el => {
+            if (el && !el.style.animationDelay) el.style.animationDelay = `-${Math.max(0, Date.now() - start)}ms`
+          }}
+        />
+      ) : null}
+      {undoLabel === ROW_COPY.undo ? <Icon name="undo" /> : null}
+      {undoLabel}
     </button>
   )
 }

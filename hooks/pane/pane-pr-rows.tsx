@@ -2,6 +2,7 @@ import type { UiPressArgument } from 'claude-code'
 import type { PrCheck, PressKind, PrThread, PrView } from '../../types'
 import type { PaneBase, PaneHandlers, Row } from './pane-context'
 import { ACTION_GLYPHS, type KeyAction, PR_KEYS } from './pane-keys'
+import { commentEffect } from '../../core/view/pr-press'
 import type { PrAction, PrPress } from '../../core/view/pr-press'
 import {
   checkRowText,
@@ -14,7 +15,7 @@ import {
 import { checkActions, threadActions } from '../../core/view/pr-tab'
 import { checkKey, commentLine, commentParts, readableComment, threadWhere } from '../../core/domain/prs'
 import { DOT } from '../../core/view/rows'
-import { lineCount, statusAfterTitle, terminalTextLines } from './terminal-text'
+import { LEAD_END, lineCount, statusAfterTitle, terminalTextLines } from './terminal-text'
 import { cellWidth, clipLabel } from '../../core/domain/text'
 import { runningMark } from '../../core/view/timing'
 
@@ -53,7 +54,8 @@ export function panePrRows(
     }
   }
   const checkRow = (pr: PrView, c: PrCheck): Row => {
-    const { mark, lead, title, meta, fold } = checkRowText(pr, c)
+    const { actions } = checkActions(pr, c, presses)
+    const { mark, lead, title, meta, fold } = checkRowText(pr, c, actions)
     return {
       id: prCheckId(pr, c),
       ...(fold ? { fold } : {}),
@@ -62,10 +64,10 @@ export function panePrRows(
       isMarkDone: mark.isDone,
       title,
       ...(c.finishedAt !== undefined ? { at: c.finishedAt } : {}),
-      line: { ...(lead ? { before: `${lead} / ` } : {}), text: title, after: meta },
+      line: { ...(lead ? { before: `${lead}${LEAD_END}` } : {}), text: title, after: meta },
       subtitle: <Text color={pal.muted}>{lead ? `${lead}${DOT}${meta}` : meta}</Text>,
       body: null,
-      keys: () => checkActions(pr, c, presses).actions.map(a => prKeyAction(a, `${pr.ref}-${checkKey(c)}`)),
+      keys: () => actions.map(a => prKeyAction(a, `${pr.ref}-${checkKey(c)}`)),
     }
   }
   const threadRow = (pr: PrView, t: PrThread): Row => {
@@ -77,7 +79,7 @@ export function panePrRows(
       // it draws in. The row's Open comment opens the comment in every terminal.
       const fileAndLine =
         look === 'desktop' ? (
-          <Link href={t.reply?.url || t.url}>
+          <Link href={commentEffect(pr, t).target}>
             <Text underline>{threadWhere(t)}</Text>
           </Link>
         ) : (
@@ -132,7 +134,7 @@ export function panePrRows(
         </Box>
       )
     }
-    const text = threadRowText(pr, t, lastActions)
+    const text = threadRowText(pr, t, lastActions, now)
     const actions = splitFollowUps(threadActions(pr, t, presses).actions)
 
     return {

@@ -4,6 +4,7 @@ import { paneState } from '../mod/mod-state'
 import { paneAskTree } from './pane-ask-tree'
 import { paneDesktopCard } from './pane-desktop-card'
 import { paneDesktopTree } from './pane-desktop-tree'
+import { openRowStep } from './pane-open-step'
 import { partSpace } from './pane-part-space'
 import { newTitleTint } from './pane-title-tint'
 import type { PaneHandlers, PaneRowsCtx, Row } from './pane-context'
@@ -22,12 +23,15 @@ import {
   FRAME_INSET_PT,
   SELECTED_GAP_PT,
   TERMINAL_SIDE_CELLS,
+  terminalFieldColumns,
   terminalFieldRows,
   TREE_LINE_AT,
 } from './pane-sizes'
+import { isSteppedIn } from '../../core/view/row-parts'
 import type { RowPart } from '../../core/view/row-parts'
 import { DOT, ROW_COPY } from '../../core/view/rows'
-import { lineCount, partedLines, SELECTION_BAR, statusAfterTitle, type TreePos } from './terminal-text'
+import { responseLeadCells } from '../../core/view/response'
+import { lineCount, partedLines, SELECTION_BAR, statusAfterTitle, type TreePos, wrappedResult } from './terminal-text'
 import { cellWidth } from '../../core/domain/text'
 import { roundedFill } from './client-copy'
 
@@ -49,6 +53,7 @@ export function paneRows(
     typing,
     drafts,
     look,
+    release,
     now,
     ui,
     isAgeInSide,
@@ -59,16 +64,16 @@ export function paneRows(
     Button,
     settledLayout,
     shownTab,
-    columnsFor,
+    markColumns,
     gutterMark,
     toned,
     rowClientProps,
     feedbackLabel,
     pressedAge,
-    withDoneText,
+    resultText,
     feedbackColor,
     sideAge,
-    withSideAge,
+    openTitle,
     unselectedLine,
     branch,
     desktopHairline,
@@ -83,13 +88,10 @@ export function paneRows(
     desktopFrame,
   } = ctx
   const newTitleColor = newTitleTint({ look, pal, now, ui, shownTab })
-  const handleTint = (row: Row) => newTitleColor(row.id, row.handleTone ? pal.mark[row.handleTone] : pal.muted)
-  const { askTree, rowEntries, hasTree, restColor, treeTextIndent } = paneAskTree(
-    { look, Box, Text, pal, space },
-    { branch },
-    keyedButton,
-    answersFit,
-  )
+  const handleTint = (row: Row) =>
+    newTitleColor(row.id, row.handleTone ? pal.mark[row.handleTone] : pal.muted) ??
+    (row.isMarkDone ? feedbackLabel(row.id, row)?.done?.color : undefined)
+  const { askTree, rowEntries, entryText } = paneAskTree({ Box, Text, pal, space }, { branch }, keyedButton, answersFit)
   const { desktopTreeLine } = paneDesktopTree({ Box, desktopHairline, pal })
   const spaceBetween = partSpace(look, isInline)
   const desktopCard = paneDesktopCard({
@@ -98,7 +100,7 @@ export function paneRows(
     pal,
     space,
     partSpace: spaceBetween,
-    restColor,
+    entryText,
     desktopFrame,
     desktopTreeLine,
     gutterMark,
@@ -108,7 +110,6 @@ export function paneRows(
   /** Whether the row draws open: the cursor rests on it and it is not collapsed. */
   const isRowOpen = (id: string) => (indexOf.get(id) ?? -1) === at && !collapsed.has(id)
   const listRow = (row: Row, tree: TreePos) => {
-    const columns = columnsFor(row)
     const index = indexOf.get(row.id) ?? -1
     const isCursor = index === at
     const isSelected = isRowOpen(row.id)
@@ -151,15 +152,17 @@ export function paneRows(
         row.handle || ' '
       )
     const isTyping = Input !== null && !!row.typeHint && typing === row.id
-    const textWidth = listColumns - 1 - columns.textAt
+    const textWidth = listColumns - 1 - markColumns.textAt
+    const { step, room } = openRowStep(look, look === 'desktop' ? desktopRowTextPt : textWidth)
     const submitLabel = look === 'desktop' ? ROW_COPY.send : 'send'
-    const isDesktopFieldLine = isTyping && look === 'desktop'
-    /** The field's line runs under the row's side column, which holds only the age beside the title. */
-    const fieldPt = desktopFieldPt(desktopRowTextPt + DESKTOP_SIDE_CELLS * DESKTOP_CELL_PT)
+    /** On desktop the buttons and the field run under the row's side column, which holds only the age beside the title. */
+    const keysRoom = look === 'desktop' ? room + DESKTOP_SIDE_CELLS * DESKTOP_CELL_PT : room
+    const fieldPt = desktopFieldPt(keysRoom)
+    const fieldColumns = terminalFieldColumns(release, room, e.props.bodyColumns)
     const fieldRowCount = (text: string) =>
       look === 'desktop'
         ? desktopFieldRows(text, fieldPt, (line, pt) => desktopLines(line, pt).length)
-        : terminalFieldRows(text, submitLabel, { textColumns: textWidth, boxColumns: e.props.bodyColumns }, lineCount)
+        : terminalFieldRows(text, submitLabel, { textColumns: room, boxColumns: fieldColumns }, lineCount)
     const fieldRowsNow = !isTyping ? 1 : fieldRowCount(drafts[row.id]?.text ?? openFields.get(row.id)?.seed ?? '')
     const field =
       Input && isTyping ? (
@@ -177,20 +180,25 @@ export function paneRows(
     const f = feedbackLabel(row.id, row)
     const isStatusUnder = f !== null && isStatusUnderActions(f.feedback, isSelected)
     const titleAfter = (isStatusUnder ? null : pressedAge(row)) ?? (isAgeInSide ? undefined : row.titleAfter)
-    const { treeEntries, isDesktopTree, descriptionEntries } = rowEntries(row.view, {
-      options,
-      answerRow,
-      textWidth,
-      isSelected,
-    })
-    const fitsStatusLine = (text: string) =>
-      look === 'desktop' ? desktopTextPt(text) <= desktopRowTextPt : cellWidth(text) <= textWidth
+    const entries = row.view && isSelected ? rowEntries(row.view, options, answerRow, room) : []
+    const answerEntries = entries.filter(en => isSteppedIn(en.part))
+    const isDesktopTree = look === 'desktop' && answerEntries.length > 0
+    const fitsStatusLine = (text: string) => (look === 'desktop' ? desktopTextPt(text) : cellWidth(text)) <= room
     const noteLines = row.fold?.note ? partedLines(row.fold.note.split(DOT), fitsStatusLine) : []
     const status = [
       ...noteLines.map(text => ({ text, color: pal.muted })),
-      ...(f && !f.isAfterTitle && !isStatusUnder ? [{ text: f.text, color: feedbackColor(f.tone) }] : []),
       ...(isTyping && paneState.fieldWithoutKeys === row.id ? [{ text: ROW_COPY.clickField, color: pal.muted }] : []),
     ]
+
+    const titleStatus = f && !f.isAfterTitle && !isStatusUnder ? { text: f.text, color: feedbackColor(f) } : null
+    const titleEnd: RowPart = titleStatus ? 'titleStatus' : 'title'
+    const titleStatusBlock = titleStatus ? (
+      <Box key="title-status" marginTop={spaceBetween('title', 'titleStatus')}>
+        <Text color={titleStatus.color} wrap="wrap">
+          {titleStatus.text}
+        </Text>
+      </Box>
+    ) : null
 
     const titleWidth = textWidth - TERMINAL_SIDE_CELLS
     const fitsTitleLine = (text: string) =>
@@ -199,16 +207,18 @@ export function paneRows(
     // Claude Code's terminal starts a new line at a line feed inside wrapped text.
     const shownAfter = after ? `${after.isUnder ? '\n' : ''}${after.text}` : ''
     const titleLines = after?.isUnder
-      ? lineCount(row.title, titleWidth) + after.text.split('\n').reduce((n, l) => n + lineCount(l, titleWidth), 0)
+      ? lineCount(row.title, titleWidth) +
+        after.text.split('\n').reduce((n, l) => n + wrappedResult(l, titleWidth).length, 0)
       : lineCount(`${row.title}${shownAfter}`, titleWidth)
     const bodyLines =
       isSelected && isInline && look === 'terminal' && row.clippedBody
         ? e.props.scroll.bodyRows -
           2 * space.rowPad -
           titleLines -
+          (titleStatus ? lineCount(titleStatus.text, textWidth) : 0) -
           status.length -
-          keyLines(keys, more, textWidth) -
-          (isStatusUnder ? lineCount(f.text, textWidth) : 0)
+          keyLines(keys, more, room) -
+          (isStatusUnder ? wrappedResult(f.text, room).length : 0)
         : null
     const body =
       bodyLines !== null && row.clippedBody && row.body
@@ -216,45 +226,47 @@ export function paneRows(
         : row.bodyAt
           ? row.bodyAt(look === 'desktop' ? fitsTitleLine : s => cellWidth(s) <= textWidth)
           : (row.body ?? null)
-    const isTrunkBridged = look === 'terminal' && isSelected && row.view !== undefined && hasTree(row.view, options)
-    const descriptionsBlock = row.view ? askTree(row.view.id, descriptionEntries, textWidth, spaceBetween) : null
-    const bodyEnd: RowPart = body ? (row.bodyEnd ?? 'detail') : 'title'
-    const treeEnd = (isDesktopTree ? treeEntries : descriptionEntries).at(-1)?.part ?? bodyEnd
+    const bodyEnd: RowPart = body ? (row.bodyEnd ?? 'prText') : titleEnd
+    const treeEnd = entries.at(-1)?.part ?? bodyEnd
+    const descriptionsBlock = row.view
+      ? askTree(
+          row.view.id,
+          isDesktopTree ? entries.filter(en => !isSteppedIn(en.part)) : entries,
+          { top: bodyEnd, step, width: room },
+          spaceBetween,
+        )
+      : null
     const actionsPart = isTyping ? 'field' : 'buttons'
-    const bodyBlock = body ? <Box marginTop={spaceBetween('title', 'detail')}>{body}</Box> : null
-    const trunked = (above: JSX.Element) =>
-      isTrunkBridged ? (
-        <Box
-          flexDirection="column"
-          position="relative"
-          overflow="hidden"
-          marginLeft={-treeTextIndent}
-          paddingLeft={treeTextIndent}
-        >
-          {branch('pass', 0, 0, pal.selectionLine ?? pal.line, 1, `trunk-${row.id}`)}
-          {above}
+    const bodyBlock = body ? (
+      <Box marginTop={spaceBetween(titleEnd, row.bodyEnd ? 'detail' : 'prText')}>{body}</Box>
+    ) : null
+    const statusBlock =
+      status.length > 0 ? (
+        <Box key="status" flexDirection="column" marginLeft={step} marginTop={spaceBetween(treeEnd, 'status')}>
+          {status.map(st => (
+            <Text color={st.color} wrap="wrap">
+              {st.text}
+            </Text>
+          ))}
         </Box>
-      ) : (
-        above
-      )
+      ) : null
     const keysBlock = (
       <Box
         key="actions"
         flexDirection="column"
+        marginLeft={step}
         marginTop={spaceBetween(status.length > 0 ? 'status' : treeEnd, actionsPart)}
       >
         {isTyping && field
           ? fieldOverButtons({ look, Box }, `field-${row.id}`, field, fieldKeyRow(row.id, fieldActions(row)), {
               desktopPt: fieldPt,
-              textColumns: textWidth,
-              fieldColumns: e.props.bodyColumns,
+              textColumns: room,
+              fieldColumns,
             })
-          : actionRows(row.id, keys, more, textWidth)}
+          : actionRows(row.id, keys, more, keysRoom)}
         {isStatusUnder ? (
           <Box key="result" marginTop={spaceBetween(actionsPart, 'result')}>
-            <Text color={f.tone === 'error' ? pal.tone.error : pal.muted} wrap="wrap">
-              {withDoneText(f.text, f.doneText)}
-            </Text>
+            {resultText(f.text, feedbackColor(f))}
           </Box>
         ) : null}
       </Box>
@@ -269,13 +281,13 @@ export function paneRows(
         titleColor: newTitleColor(row.id) ?? null,
         after: desktopAfter?.text ?? '',
         isAfterUnder: desktopAfter?.isUnder ?? false,
+        afterLead: responseLeadCells(f?.text ?? ''),
         pad: DESKTOP_PILL_PAD_CELLS,
         fill: roundedFill(DESKTOP_PILL_PAD_CELLS),
         colors: {
-          muted: pal.muted,
-          hover: pal.raised,
-          hoverText: pal.raisedText ?? null,
+          after: f?.done?.color ?? pal.muted,
           pressed: pal.pressed ?? pal.raised,
+          pressedText: pal.raisedText ?? null,
         },
       })
     ) : (
@@ -284,10 +296,12 @@ export function paneRows(
           <Text bold color={newTitleColor(row.id)}>
             {row.title}
           </Text>
-          {desktopAfter && !desktopAfter.isUnder ? <Text color={pal.muted}>{desktopAfter.text}</Text> : null}
+          {desktopAfter && !desktopAfter.isUnder ? (
+            <Text color={f?.done?.color ?? pal.muted}>{desktopAfter.text}</Text>
+          ) : null}
         </Text>
         {desktopAfter?.isUnder ? (
-          <Text wrap="wrap" color={pal.muted}>
+          <Text wrap="wrap" color={f?.done?.color ?? pal.muted}>
             {desktopAfter.text}
           </Text>
         ) : null}
@@ -297,12 +311,12 @@ export function paneRows(
     if (isDesktopTree)
       return desktopCard({
         row,
-        entries: treeEntries,
-        title: desktopTitle,
-        body: body ? { node: body, end: bodyEnd } : null,
-        status,
+        answers: answerEntries,
+        text: [desktopTitle, titleStatusBlock, row.subtitle ?? null, bodyBlock, descriptionsBlock],
+        textEnd: entries.findLast(en => !isSteppedIn(en.part))?.part ?? bodyEnd,
+        textRoom: desktopRowTextPt,
+        status: statusBlock,
         keys: keysBlock,
-        isKeysBelow: isDesktopFieldLine,
         gapY: selectedGapY,
       })
     if (look === 'desktop' && isSelected)
@@ -325,21 +339,13 @@ export function paneRows(
             children: [
               <Box key={`view-${row.id}`} position="absolute" top={0} bottom={0} left={0} width={1} />,
               desktopTitle,
+              titleStatusBlock,
               row.subtitle ?? null,
               bodyBlock,
               descriptionsBlock,
-              status.length > 0 ? (
-                <Box key="status" flexDirection="column" marginTop={spaceBetween(treeEnd, 'status')}>
-                  {status.map(st => (
-                    <Text color={st.color} wrap="wrap">
-                      {st.text}
-                    </Text>
-                  ))}
-                </Box>
-              ) : null,
-              isDesktopFieldLine ? null : keysBlock,
+              statusBlock,
             ],
-            below: isDesktopFieldLine ? keysBlock : null,
+            below: keysBlock,
           })}
         </Box>
       )
@@ -352,76 +358,46 @@ export function paneRows(
         overflow="hidden"
         backgroundColor={isSelected || isCursorMarked ? pal.selection : undefined}
       >
-        <Box width={columns.lead} flexShrink={0} />
-        {row.view && look === 'terminal' && !row.handle ? null : (
-          <Box
-            width={columns.textAt - columns.lead}
-            flexShrink={0}
-            paddingLeft={columns.handleAt - columns.lead}
-            paddingY={isSelected ? space.rowPad : 0}
-          >
-            {row.handleTone ? (
-              <Text color={handleTint(row) ?? pal.mark[row.handleTone]}>{row.handle}</Text>
-            ) : look === 'desktop' ? (
-              (gutterMark(row) ?? <Text>{row.handle}</Text>)
-            ) : isSelected ? (
-              <Text>{handleText}</Text>
-            ) : (
-              <Button plain key={`select-${row.id}`} onPress={() => void pressTitle(row.id)}>
-                {handleText}
-              </Button>
-            )}
-          </Box>
-        )}
+        <Box width={markColumns.lead} flexShrink={0} />
+        <Box
+          width={markColumns.textAt - markColumns.lead}
+          flexShrink={0}
+          paddingLeft={markColumns.handleAt - markColumns.lead}
+          paddingY={isSelected ? space.rowPad : 0}
+        >
+          {row.handleTone ? (
+            <Text color={handleTint(row) ?? pal.mark[row.handleTone]}>{row.handle}</Text>
+          ) : look === 'desktop' ? (
+            (gutterMark(row) ?? <Text>{row.handle}</Text>)
+          ) : isSelected ? (
+            <Text>{handleText}</Text>
+          ) : (
+            <Button plain key={`select-${row.id}`} onPress={() => void pressTitle(row.id)}>
+              {handleText}
+            </Button>
+          )}
+        </Box>
         {isSelected ? (
           <Box flexDirection="column" flexShrink={1} flexGrow={1} paddingRight={1} paddingY={space.rowPad}>
-            {trunked(
-              <Box flexDirection="column">
-                {withSideAge(
-                  row,
-                  <Button plain key={`collapse-${row.id}`} onPress={() => void pressTitle(row.id)}>
-                    <Text wrap="wrap">
-                      <Text bold color={newTitleColor(row.id)}>
-                        {row.title}
-                      </Text>
-                      {titleAfter ? (
-                        <Text color={pal.muted}>{withDoneText(shownAfter, isStatusUnder ? null : f?.doneText)}</Text>
-                      ) : null}
-                    </Text>
-                  </Button>,
-                )}
-                {row.subtitle}
-                {bodyBlock}
-              </Box>,
-            )}
+            {openTitle(row, () => void pressTitle(row.id), textWidth - (isAgeInSide ? TERMINAL_SIDE_CELLS : 0), after, {
+              titleColor: newTitleColor(row.id),
+              done: isStatusUnder ? null : f?.done,
+            })}
+            {titleStatusBlock}
+            {row.subtitle}
+            {bodyBlock}
             {descriptionsBlock}
-            {status.length > 0 ? (
-              <Box key="status" flexDirection="column" marginTop={spaceBetween(treeEnd, 'status')}>
-                {status.map(s => (
-                  <Text color={s.color} wrap="wrap">
-                    {s.text}
-                  </Text>
-                ))}
-              </Box>
-            ) : null}
+            {statusBlock}
             {keysBlock}
           </Box>
         ) : (
           <Box flexShrink={1} flexGrow={1} paddingRight={1}>
-            {unselectedLine(row, () => void pressTitle(row.id), columns.textAt, newTitleColor(row.id))}
+            {unselectedLine(row, () => void pressTitle(row.id), markColumns.textAt, {
+              titleColor: newTitleColor(row.id),
+              isCursorMarked,
+            })}
           </Box>
         )}
-        {isAgeInSide && !isSelected ? (
-          <Box
-            width={TERMINAL_SIDE_CELLS}
-            flexShrink={0}
-            justifyContent="flex-end"
-            paddingRight={1}
-            paddingTop={isSelected ? space.rowPad : 0}
-          >
-            <Text color={isCursorMarked ? (pal.selectionFaint ?? pal.faint) : pal.faint}>{sideAge(row)}</Text>
-          </Box>
-        ) : null}
         {isSelected ? branch(tree, blankLine, TREE_LINE_AT, pal.selectionLine ?? pal.line) : branch(tree, 0)}
         {isCursorMarked ? (
           <Box

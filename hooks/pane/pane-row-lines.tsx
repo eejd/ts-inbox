@@ -1,6 +1,7 @@
 import type { UiPressArgument } from 'claude-code'
 import { DESKTOP_CHARS_PER_CELL, DESKTOP_CLIP_CHARS_PER_CELL, desktopTextPt } from './desktop-metrics'
-import { MUTED_MARK, mutedMarkSvg, RUNNING_SVG_CELLS, runningSvg, toneSvg, WORKING_MARK } from './desktop-svg'
+import { mutedMarkSvg, RUNNING_SVG_CELLS, runningSvg, svgColorsOf, toneSvg } from './desktop-svg'
+import { paneResultText } from './pane-result-text'
 import { textMark } from '../../core/view/marks'
 import { toneColors, type ToneName } from '../../core/view/tones'
 import { WORKING } from './palettes'
@@ -9,7 +10,6 @@ import {
   feedbackText,
   feedbackTone,
   type Feedback,
-  type FeedbackTone,
   hasAge,
   rowAgeAt,
   isAfterTitle,
@@ -17,6 +17,7 @@ import {
   rowFeedbackText,
 } from '../../core/view/feedback'
 import type { PaneBase, PaneClient, Row } from './pane-context'
+import { doneResultTint } from './pane-title-tint'
 import {
   DESKTOP_CELL_PT,
   DESKTOP_HAIR_CELLS,
@@ -29,12 +30,27 @@ import {
   TERMINAL_SIDE_CELLS,
   TREE_LINE_AT,
 } from './pane-sizes'
+import { responseLeadCells } from '../../core/view/response'
 import type { RowProps } from './row-client'
 import { COLLAPSED_TITLE_LINES } from '../../core/view/row-parts'
 import { DOT, type ResultMark, rowMark, rowResultMark, type RowView, shortAgo } from '../../core/view/rows'
-import { desktopSpanLines, LEADING_DOT, partedLines, statusAfterTitle, type TreePos, treeText } from './terminal-text'
-import { ago, cellWidth, clipLabel, cutLine } from '../../core/domain/text'
+import {
+  clipToCells,
+  collapsedRowLead,
+  collapsedRowText,
+  desktopSpanLines,
+  LEADING_DOT,
+  statusAfterTitle,
+  type TreePos,
+  treeText,
+  wrapped,
+  wrappedResult,
+} from './terminal-text'
+import { ago, cellWidth, clipLabel } from '../../core/domain/text'
 import { resultGlyph, runningMark } from '../../core/view/timing'
+
+/** A press result inside a longer line, and the color its tint gives it now. */
+type TintedText = { text: string; color: string }
 
 const holdsUpLineOf = (r: RowView | undefined) => r?.holdsUpLine ?? null
 
@@ -47,6 +63,7 @@ export function paneRowLines({
   rowError,
   turns,
   now,
+  ui,
   look,
   isAgeDropped,
   pal,
@@ -65,6 +82,7 @@ export function paneRowLines({
     | 'rowError'
     | 'turns'
     | 'now'
+    | 'ui'
     | 'look'
     | 'isAgeDropped'
     | 'pal'
@@ -76,11 +94,12 @@ export function paneRowLines({
     | 'listColumns'
     | 'Button'
   >) {
+  const doneTint = doneResultTint({ look, pal, now, ui })
   const feedbackLabel = (id: string, row?: Row) => {
     const error = rowError(id)
     if (error !== null) {
       const refused: Feedback = { is: 'notSent', reason: error, retry: null }
-      return { text: error, age: '', isAfterTitle: false, tone: 'error' as const, doneText: null, feedback: refused }
+      return { text: error, age: '', isAfterTitle: false, tone: 'error' as const, done: null, feedback: refused }
     }
     const f = row?.view ? row.view.feedback : feedbackOf(id, lastActions[id], notes[id], turns, now)
     if (!f) return null
@@ -93,27 +112,22 @@ export function paneRowLines({
         : feedbackText(f, look)
     const text = `${lead}${label}`
     const tone = feedbackTone(f)
-    const doneText = tone === 'done' ? text : null
+    const doneColor = doneTint(id, f)
+    const done: TintedText | null = doneColor ? { text, color: doneColor } : null
 
     return hasAge(f)
-      ? { text, age: ago(now - f.at), isAfterTitle: true, tone, doneText, feedback: f }
-      : { text, age: '', isAfterTitle: isAfterTitle(f), tone, doneText, feedback: f }
+      ? { text, age: ago(now - f.at), isAfterTitle: true, tone, done, feedback: f }
+      : { text, age: '', isAfterTitle: isAfterTitle(f), tone, done, feedback: f }
   }
   /** A press's result line on the PRs tab: its text in its result color, then its age, faint. */
   const pressLine = (id: string) => {
     const f = feedbackLabel(id)
-    if (!f) return null
 
-    return (
-      <Text color={f.tone === 'error' ? pal.tone.error : pal.muted} wrap="wrap">
-        {withDoneText(f.text, f.doneText)}
-        {f.age ? <Text color={pal.faint}>{`${DOT}${f.age}`}</Text> : null}
-      </Text>
-    )
+    return f && resultText(f.text, feedbackColor(f), f.age ? <Text color={pal.faint}>{`${DOT}${f.age}`}</Text> : null)
   }
-  /** A press result's color: the error color, the done color of the ✓ it carries, or muted. */
-  const feedbackColor = (tone: FeedbackTone) =>
-    tone === 'error' ? pal.tone.error : tone === 'done' ? pal.mark.done : pal.muted
+  /** A press result's color: the error color, its tint while that lasts, or muted. */
+  const feedbackColor = (f: NonNullable<ReturnType<typeof feedbackLabel>>) =>
+    f.tone === 'error' ? pal.tone.error : (f.done?.color ?? pal.muted)
   const pressedAge = (row: Row) => {
     const f = feedbackLabel(row.id, row)
 
@@ -142,10 +156,6 @@ export function paneRowLines({
       {...box}
     />
   )
-  const columnsFor = (row: Pick<Row, 'view' | 'handle'>) => {
-    const base = look === 'desktop' ? ROW_COLUMNS.desktop : ROW_COLUMNS.tree
-    return row.view && look === 'terminal' && !row.handle ? { ...base, textAt: base.handleAt } : base
-  }
   const markColumns = look === 'desktop' ? ROW_COLUMNS.desktop : ROW_COLUMNS.tree
   const markWidth = markColumns.textAt - markColumns.handleAt
   const treeRow = (
@@ -199,68 +209,133 @@ export function paneRowLines({
         ...plain,
         after: `${DOT}${[f.text, isAgeDropped ? '' : f.age].filter(Boolean).join(' ')}`,
         afterTone: f.tone === 'error' ? ('error' as const) : undefined,
-        afterDoneText: f.doneText,
+        afterDone: f.done,
       }
 
     return {
       ...plain,
       after: [plain.after, isAgeDropped ? '' : plain.age].filter(Boolean).join('') || undefined,
-      afterDoneText: null,
+      afterDone: null,
     }
   }
   /**
-   * A line with its done press result in the done mark's color, which every palette defines. The line may glue its
-   * words with no-break spaces, so the result is found with plain spaces.
+   * A line with its done press result in its tint. The line may glue its words with no-break spaces, so the result is
+   * found with plain spaces.
    */
-  const withDoneText = (text: string, doneText: string | null | undefined) => {
-    const at = doneText ? text.replaceAll('\u00a0', ' ').indexOf(doneText) : -1
-    if (!doneText || at < 0) return text
+  const withDoneTint = (text: string, done: TintedText | null | undefined) => {
+    const at = done ? text.replaceAll('\u00a0', ' ').indexOf(done.text) : -1
+    if (!done || at < 0) return text
 
     return [
       text.slice(0, at),
-      <Text key="done" color={pal.mark.done}>
-        {text.slice(at, at + doneText.length)}
+      <Text key="done" color={done.color}>
+        {text.slice(at, at + done.text.length)}
       </Text>,
-      text.slice(at + doneText.length),
+      text.slice(at + done.text.length),
     ]
   }
-  const unselectedLine = (row: Row, onPress: (press: UiPressArgument) => void, inset: number, titleColor?: string) => {
-    const line = closedLine(row)
-    const before = line.before?.length ?? 0
+  /**
+   * A terminal row's title lines, the status and ask under them, and its age, as one Button that takes clicks over the
+   * whole block: a terminal Button takes them only on cells it draws, so each line is filled with spaces to `width`.
+   */
+  const rowButton = (
+    row: Row,
+    b: {
+      key: string
+      width: number
+      isOnSelection: boolean
+      onPress: (press: UiPressArgument) => void
+      title: string[]
+      titleProps: { bold?: true; color?: string }
+      before?: string | undefined
+      /** The status beside a one-line title. */
+      after: { text: string; cells: number } | null
+      afterColor: string
+      done: TintedText | null | undefined
+      /** The status on lines of its own. */
+      under: string[]
+      holdsUp: string | null
+    },
+  ) => {
+    const hover = { scope: `title-${row.id}`.slice(0, 64), inverse: true }
+    const before = b.before ?? ''
+    const beforeCells = cellWidth(before)
     const side = isAgeInSide ? TERMINAL_SIDE_CELLS : 0
-    const width = listColumns - 1 - inset - side - before
-    const perCell = look === 'desktop' ? DESKTOP_CHARS_PER_CELL : 1
-    const budget = Math.floor((listColumns - 1 - inset - side - buttonFrame) * perCell) - before
-    const isAfterCutting = line.after !== undefined && line.text.trim().length > budget - line.after.length
-    const meta =
-      look === 'terminal' && line.after && (!LEADING_DOT.test(line.after) || isAfterCutting)
-        ? line.after.replace(LEADING_DOT, '')
-        : null
-    const room = Math.max(12, budget - (meta ? 0 : (line.after?.length ?? 0)))
-    const text = line.text.trim()
-    const space = text.lastIndexOf(' ', room)
-    const isWrapped = look === 'terminal' && text.length > room && space > 0
-    const first = isWrapped ? text.slice(0, space) : clipLabel(text, room)
-    const secondRoom = Math.max(12, width)
-    const second = isWrapped ? cutLine(text.slice(space + 1), t => t.length <= secondRoom) : null
-    const afterRoom = budget - first.length
-    const after = meta
-      ? undefined
-      : look === 'desktop' && line.after && line.after.length > afterRoom
-        ? afterRoom >= 2
-          ? clipLabel(line.after, afterRoom)
-          : undefined
-        : line.after
-    const hover = second ? { hover: { scope: `title-${row.id}`.slice(0, 64), inverse: true } } : {}
+    /** The spaces from `cells` to the row's right edge, with `end` at that edge when it fits. */
+    const toEdge = (cells: number, end = '') => {
+      const room = Math.max(0, b.width + side - cells)
+      return (cellWidth(end) < room ? end : '').padStart(room)
+    }
+    const filled = (line: string, color: string | undefined) =>
+      (cellWidth(line) <= b.width ? [line] : wrappedResult(line, b.width)).flatMap(l => [
+        '\n',
+        <Text color={color}>{l}</Text>,
+        toEdge(cellWidth(l)),
+      ])
+    const age = side > 0 ? sideAge(row) : ''
+
+    return (
+      <Button plain key={b.key} label={b.title.join(' ')} hover={{ ...hover, inverse: false }} onPress={b.onPress}>
+        {before ? <Text color={pal.muted}>{before}</Text> : null}
+        {b.title.flatMap((line, n) => [
+          n > 0 ? `\n${' '.repeat(beforeCells)}` : '',
+          <Text key={`line-${n}`} {...b.titleProps} hover={hover}>
+            {line}
+          </Text>,
+          n === 0 && b.after ? (
+            <Text key="after" color={b.afterColor}>
+              {withDoneTint(b.after.text, b.done)}
+            </Text>
+          ) : null,
+          <Text key={`end-${n}`} color={b.isOnSelection ? (pal.selectionFaint ?? pal.faint) : pal.faint}>
+            {toEdge(beforeCells + cellWidth(line) + (n === 0 ? (b.after?.cells ?? 0) : 0), n === 0 ? age : '')}
+          </Text>,
+        ])}
+        {b.under.flatMap(line => filled(line, b.done?.color ?? b.afterColor))}
+        {b.holdsUp ? filled(b.holdsUp, pal.muted) : null}
+      </Button>
+    )
+  }
+  const unselectedLine = (
+    row: Row,
+    onPress: (press: UiPressArgument) => void,
+    inset: number,
+    { titleColor, isCursorMarked }: { titleColor: string | undefined; isCursorMarked: boolean },
+  ) => {
+    const line = closedLine(row)
     const holdsUpLine = holdsUpLineOf(row.view)
-    const titleButton = (key: string, label: string) =>
-      titleColor ? (
-        <Button plain key={key} {...hover} onPress={onPress}>
-          <Text color={titleColor}>{label}</Text>
-        </Button>
-      ) : (
-        <Button plain key={key} label={label} {...hover} onPress={onPress} />
-      )
+    const afterColor = (line.afterTone && pal.tone[line.afterTone]) ?? pal.muted
+    const side = isAgeInSide ? TERMINAL_SIDE_CELLS : 0
+    if (look === 'terminal') {
+      const lineCells = listColumns - 1 - inset - side
+      const lead = collapsedRowLead(line.before ?? '', line.text, lineCells)
+      const before = cellWidth(lead)
+      const width = Math.max(1, lineCells - before)
+      const { title, beside, under } = collapsedRowText(line.text, line.after, width)
+
+      return rowButton(row, {
+        key: `title-${row.id}`,
+        width: before + width,
+        isOnSelection: isCursorMarked,
+        onPress,
+        title,
+        titleProps: titleColor ? { color: titleColor } : {},
+        before: lead,
+        after: beside ? { text: beside, cells: cellWidth(beside) } : null,
+        afterColor,
+        done: line.afterDone,
+        under,
+        holdsUp: holdsUpLine ? `${' '.repeat(before)}${clipToCells(holdsUpLine, width)}` : null,
+      })
+    }
+
+    const before = line.before?.length ?? 0
+    const columns = listColumns - 1 - inset - side
+    const budget = Math.floor((columns - buttonFrame) * DESKTOP_CHARS_PER_CELL) - before
+    const first = clipLabel(line.text.trim(), Math.max(12, budget - (line.after?.length ?? 0)))
+    const afterRoom = budget - first.length
+    const isAfterCut = line.after !== undefined && line.after.length > afterRoom
+    const after = !isAfterCut ? line.after : afterRoom >= 2 ? clipLabel(line.after ?? '', afterRoom) : undefined
 
     return (
       <Box flexDirection="column">
@@ -270,22 +345,20 @@ export function paneRowLines({
               <Text color={pal.muted}>{line.before}</Text>
             </Box>
           ) : null}
-          <Box flexShrink={0}>{titleButton(`title-${row.id}`, first)}</Box>
+          <Box flexShrink={0}>
+            <Button plain key={`title-${row.id}`} label={first} onPress={onPress}>
+              {titleColor ? <Text color={titleColor}>{first}</Text> : undefined}
+            </Button>
+          </Box>
           {after ? (
-            <Text wrap="truncate-end" color={line.afterTone ? pal.tone[line.afterTone] : pal.muted}>
-              {withDoneText(after, line.afterDoneText)}
+            <Text wrap="truncate-end" color={afterColor}>
+              {withDoneTint(after, line.afterDone)}
             </Text>
           ) : null}
         </Box>
-        {second ? <Box paddingLeft={line.before?.length ?? 0}>{titleButton(`title-${row.id}-2`, second)}</Box> : null}
-        {meta ? (
-          <Text wrap="wrap" color={line.afterTone ? pal.tone[line.afterTone] : pal.muted}>
-            {withDoneText(partedLines(meta.split(DOT), s => cellWidth(s) <= width).join('\n'), line.afterDoneText)}
-          </Text>
-        ) : null}
         {holdsUpLine ? (
-          <Box paddingLeft={line.before?.length ?? 0}>
-            <Text color={pal.muted}>{clipLabel(holdsUpLine, Math.max(12, width))}</Text>
+          <Box paddingLeft={before}>
+            <Text color={pal.muted}>{clipLabel(holdsUpLine, Math.max(12, columns - before))}</Text>
           </Box>
         ) : null}
       </Box>
@@ -305,10 +378,10 @@ export function paneRowLines({
   const gutterMark = (row: Row) => {
     const mark = look === 'desktop' && row.view ? rowMark(row.view) : null
     if (mark?.tone && ToneSvg) return toneCell(toneSvg(mark.tone, mark.text), mark.text)
-    return mark ? markGlyph(mark, `gutter-${row.id}`, mark.tone ? pal.mark[mark.tone] : pal.muted) : null
+    const rest = mark?.tone ? pal.mark[mark.tone] : (feedbackLabel(row.id, row)?.done?.color ?? pal.muted)
+    return mark ? markGlyph(mark, `gutter-${row.id}`, rest) : null
   }
-  const svgColorsOf = (color: string) =>
-    color.startsWith('#') ? { light: color, dark: color } : color === WORKING ? WORKING_MARK : MUTED_MARK
+  const { responseArrow, resultText } = paneResultText({ Box, Text }, svgCell)
   const runningDot = (id: string, glyph: string, color: string) =>
     svgCell(runningSvg(now, svgColorsOf(color)), glyph, `${id}-mark`, RUNNING_SVG_CELLS) ?? (
       <Text color={color}>{look === 'terminal' ? runningMark(now) : glyph}</Text>
@@ -345,6 +418,7 @@ export function paneRowLines({
       titleColor: titleColor ?? null,
       after: after?.text ?? '',
       isAfterUnder: after?.isUnder ?? false,
+      afterLead: responseLeadCells(status),
       note: holdsUpLineOf(row.view) ?? '',
       side: sideAge(row),
       padY: DESKTOP_ROW_PAD,
@@ -352,8 +426,8 @@ export function paneRowLines({
       fallbackColumns: e.props.bodyColumns - 2,
       colors: {
         muted: pal.muted,
-        after: f ? feedbackColor(f.tone) : pal.muted,
-        afterHover: f ? feedbackColor(f.tone) : pal.muted,
+        after: f ? feedbackColor(f) : pal.muted,
+        afterHover: f ? feedbackColor(f) : pal.muted,
         side: pal.faint,
         hover: pal.raised,
         hoverText: pal.raisedText ?? null,
@@ -361,20 +435,27 @@ export function paneRowLines({
       },
     }
   }
-  /** A selected row's title with its age beside it, on the selection. */
-  const withSideAge = (row: Row, line: JSX.Element) =>
-    isAgeInSide ? (
-      <Box flexDirection="row">
-        <Box flexGrow={1} flexShrink={1}>
-          {line}
-        </Box>
-        <Box width={TERMINAL_SIDE_CELLS} flexShrink={0} justifyContent="flex-end">
-          <Text color={pal.selectionFaint ?? pal.faint}>{sideAge(row)}</Text>
-        </Box>
-      </Box>
-    ) : (
-      line
-    )
+  /** An open terminal row's title, which folds the row. `after` follows it as `statusAfterTitle` places it. */
+  const openTitle = (
+    row: Row,
+    onPress: () => void,
+    width: number,
+    after: { text: string; isUnder: boolean } | null,
+    { titleColor, done }: { titleColor: string | undefined; done: TintedText | null | undefined },
+  ) =>
+    rowButton(row, {
+      key: `collapse-${row.id}`,
+      width: Math.max(1, width),
+      isOnSelection: true,
+      onPress,
+      title: wrapped(row.title, Math.max(1, width)),
+      titleProps: { bold: true, ...(titleColor ? { color: titleColor } : {}) },
+      after: after && !after.isUnder ? { text: after.text, cells: cellWidth(after.text) } : null,
+      afterColor: pal.muted,
+      done,
+      under: after?.isUnder ? after.text.split('\n') : [],
+      holdsUp: null,
+    })
   const markGlyph = (mark: ResultMark, key: string, color: string, tone?: ToneName) => {
     if (mark.isRunning) return runningDot(key, mark.text, color)
     // An Svg cannot read a theme key, so one takes its tone's colors, else the muted mark's, or the working mark's for the text key.
@@ -388,14 +469,16 @@ export function paneRowLines({
   return {
     feedbackLabel,
     pressLine,
+    resultText,
+    responseArrow,
     pressedAge,
     branch,
     desktopHairline,
-    columnsFor,
+    markColumns,
     markWidth,
     treeRow,
     divided,
-    withDoneText,
+    withDoneTint,
     feedbackColor,
     unselectedLine,
     ToneSvg,
@@ -405,7 +488,7 @@ export function paneRowLines({
     toned,
     sideAge,
     rowClientProps,
-    withSideAge,
+    openTitle,
     markGlyph,
   }
 }

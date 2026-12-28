@@ -1,31 +1,22 @@
-import type { PrView } from '../../types'
-import { rowVersion, type Precondition } from '../domain/preconditions'
+import type { PrView, Session } from '../../types'
+import { refusal, rowVersion, rowVersions, type Precondition } from '../domain/preconditions'
 import type { RowPress } from '../domain/presses'
 import { isPrPress, type PrPress } from './pr-press'
+import { isHeldSend } from './pressed'
 
 /** What a press from a view is checked against: each drawn row's version by row id, and each drawn PR's head commit by ref. */
 export type DrawnVersions = { rows: Record<string, string>; prHeads: Record<string, string> }
 
 /** The versions of rows `rowIds` in session `s`, and the head commits of `prs` that have one. */
 export function drawnVersions(
-  s: Parameters<typeof rowVersion>[0],
+  s: Parameters<typeof rowVersions>[0],
   rowIds: readonly string[],
   prs: readonly PrView[],
 ): DrawnVersions {
   return {
-    rows: Object.fromEntries(rowIds.map(id => [id, rowVersion(s, id)])),
+    rows: rowVersions(s, rowIds),
     prHeads: Object.fromEntries(prs.flatMap(pr => (pr.headSha === undefined ? [] : [[pr.ref, pr.headSha]]))),
   }
-}
-
-/** `view` with each drawn row's version read from session `s`, the one the host checks a press against. */
-export function withRowVersionsOf<V extends { drawnVersions: DrawnVersions }>(
-  view: V,
-  s: Parameters<typeof rowVersion>[0],
-): V {
-  const rows = Object.fromEntries(Object.keys(view.drawnVersions.rows).map(id => [id, rowVersion(s, id)]))
-
-  return { ...view, drawnVersions: { ...view.drawnVersions, rows } }
 }
 
 /**
@@ -41,4 +32,63 @@ export function drawnPreconditions(view: { drawnVersions: DrawnVersions }, p: Ro
   const version = view.drawnVersions.rows[p.id]
 
   return version === undefined ? [] : [{ kind: 'row-version', row: p.id, version }]
+}
+
+/**
+ * Why a press must not run, as its row reads it, or null when `when` has the check its action needs:
+ * an answer or a reply needs its row's version, and Merge needs its PR's head commit.
+ */
+export function missingCheck(p: RowPress | PrPress, when: readonly Precondition[]): string | null {
+  switch (p.action) {
+    case 'answer':
+    case 'type':
+      return when.some(c => c.kind === 'row-version' && c.row === p.id)
+        ? null
+        : 'This press does not name the version of its row. Nothing was sent. Update the inbox you pressed in, then press again.'
+    case 'pr-merge':
+      return when.some(c => c.kind === 'pr-head-sha' && c.ref === p.ref)
+        ? null
+        : 'This press does not name the commit to merge. Nothing was sent. Refresh the PRs tab, then press Merge again.'
+    default:
+      return null
+  }
+}
+
+/** Whether `p` takes back a message still held, which it can however its row changed since it was drawn. */
+export function isCancelOfHeld(s: Pick<Session, 'lastActions'>, p: RowPress | PrPress): boolean {
+  return !isPrPress(p) && p.action === 'undo' && isHeldSend(s.lastActions[p.id])
+}
+
+/** The check that a row press's row is still as in `s`, the session the press was let through on. A Cancel needs none. */
+export function rowUnchanged(s: Session, p: RowPress | PrPress): Precondition[] {
+  if (isPrPress(p) || isCancelOfHeld(s, p)) return []
+
+  return [{ kind: 'row-version', row: p.id, version: rowVersion(s, p.id) }]
+}
+
+/**
+ * Why an Undo or Cancel came too late to stop its row's message, or null when no message of that row has left. A Talk
+ * press never had a Cancel, so its message does not count.
+ */
+export function lateCancel(s: Pick<Session, 'lastActions'>, p: RowPress | PrPress): string | null {
+  if (isPrPress(p) || p.action !== 'undo') return null
+  const last = s.lastActions[p.id]
+  const hadCancel = last?.kind !== 'talk' && last?.action !== 'done'
+  const state = hadCancel ? last?.delivery?.state : undefined
+  const hasLeft = state === 'queued' || state === 'unconfirmed' || state === 'arrived'
+
+  return hasLeft ? 'Too late to cancel. The message was already sent.' : null
+}
+
+/** Why press `p` must not run on `s` at `now`, or null when each of `when` that applies to it holds. */
+export function pressRefusal(
+  s: Session,
+  p: RowPress | PrPress,
+  when: readonly Precondition[],
+  now: number,
+): string | null {
+  const applying = isCancelOfHeld(s, p) ? when.filter(c => c.kind !== 'row-version') : when
+  const reason = refusal(s, applying, now)
+
+  return reason === null ? null : (lateCancel(s, p) ?? reason)
 }

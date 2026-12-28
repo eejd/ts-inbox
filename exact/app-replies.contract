@@ -1,6 +1,133 @@
-use isUndoAction, terminalReceipt, Draft, Place, draftFor, rowVersionOf from "./model.contract"
+use isUndoAction, terminalReceipt, hasOpenRow, settledRows, settledFeedback, QueuedReply, ReplyInput, ReplyPlan, Draft, Place, draftFor, rowVersionOf from "./model.contract"
+use showsGoalBar from "./motion.contract"
 
 members App
+  state savesGoal = false
+  state goalSettles = false
+  state barHidIn = ""
+  derive isSaveUnconfirmed = receiptId != "" and receipt.id == receiptId and receipt.state == "unconfirmed"
+  derive isGoalSending = submittedRow == "goal" and isSendOut and not isSaveUnconfirmed
+  derive savingGoal = submittedSession == selectedSession and submittedRow == "goal" and ((savesGoal and isGoalSending) or goalSettles)
+  derive isGoalBarShown = showsGoalBar(replyVisible and replyIsGoal, savingGoal)
+  derive isStatusDrawn = nav.tab == "status" and not helpShown and not inSessions
+  derive isGoalBarArriving = barHidIn != "" and barHidIn == selectedSession
+  task goalBarHid when not isGoalBarShown and isStatusDrawn and not isGoalBarArriving
+    after(1, noteBarHid)
+  action noteBarHid
+    if not isGoalBarShown and isStatusDrawn
+      barHidIn = selectedSession
+  task statusLeft when barHidIn != "" and (not isStatusDrawn or barHidIn != selectedSession)
+    after(1, forgetBarHid)
+  action forgetBarHid
+    barHidIn = ""
+  task goalSettled when goalSettles and not pending(inbox)
+    after(1, settleGoal)
+  action settleGoal
+    if not pending(inbox)
+      goalSettles = false
+  derive queuedOnRow = recovery.session == selectedSession ? recovery.queued.filter(q => q.id != receiptId and q.draft == replyId) : []
+  derive submittedReply = submittedDraft != "" and (receiptId != "" or pending(sent) or failed(sent)) ? [QueuedReply(id=receiptId, draft=submittedDraft, text=submittedText, revision=submittedRevision)] : []
+  derive isDeliveryStuck = disconnected or mutationError != "" or (submittedSession == selectedSession and receiptId != "" and receiptError != "")
+  resource replyPlan = planReplies(ReplyInput(drafts=drafts, sent=savedReplies.sent.concat(submittedReply), session=selectedSession, openDraft=(replyVisible ? replyId : ""), isDeliveryStuck=isDeliveryStuck, settled=(matchingInbox ? settledFeedback(inbox) : []))) as shape ReplyPlan else empty() transient
+  state apartReply = ""
+  state focusedField = ""
+  state isReplyJustOpened = false
+  derive replyRowSettles = matchingInbox and settledRows(inbox).includes(activeDraft.row)
+  derive replyIsDetached = not replyIsGoal and (replyRowSettles ? apartReply == replyId : not matchingInbox or not hasOpenRow(inbox, activeDraft.row))
+  derive replyTabMatches = (nav.tab == "asks" and inbox.asks.map(r => r.id).includes(activeDraft.row)) or (nav.tab == "findings" and inbox.findings.map(r => r.id).includes(activeDraft.row))
+  derive isReplyRowOpen = not replyRowSettles and ((nav.tab == "status" and statusOpenAsk == activeDraft.row) or (replyTabMatches and selected == activeDraft.row))
+  derive replyVisible = replyOpen and (replyIsDetached or (replyIsGoal and nav.tab == "status") or isReplyRowOpen)
+  derive replyIsClosed = matchingInbox and not replyIsGoal and (replyRowSettles or not hasOpenRow(inbox, activeDraft.row))
+  derive replyNotice = draftError != "" ? draftError : replyWaiting ? (activeDraft.row == "goal" ? "Saving goal…" : "Waiting for the agent…") : connectionLabel == "Reconnecting…" ? "Reconnecting… Your reply is kept." : disconnected ? "Reconnect to send. Your reply is kept." : replyIsClosed ? "This has closed. Copy your words to use them elsewhere, or discard them." : not replyAvailable ? "This item changed. Your draft is kept." : heldReply != "" and heldReply == replyId ? heldReplyWhy : ""
+  derive isWritingToSettledRow = replyOpen and replyRowSettles and not replyIsDetached and draft.trim() != ""
+  task replyRowSettled when isWritingToSettledRow
+    after(1, keepReplyOpen)
+  action keepReplyOpen
+    if isWritingToSettledRow
+      apartReply = replyId
+  action noteFocus(field: string)
+    focusedField = field
+  derive replyField = `reply-${replyIsDetached or replyIsGoal ? "apart" : "row"}-${nav.tab}`
+  derive isFocusLeftBehind = replyVisible and not replyIsGoal and focusedField.startsWith("reply-") and focusedField != replyField
+  task replyFieldMoved when isFocusLeftBehind
+    after(1, followReplyField)
+  action followReplyField
+    if isFocusLeftBehind
+      focus(replyField)
+      setSelectionRange(replyField, draft.length, draft.length)
+  task replyFieldOpened when isReplyJustOpened and replyVisible and focusedField == replyField
+    after(1, placeCaretAtEnd)
+  // Safari reports a shorter keyboard, or none, while the page is zoomed in, which makes the page both narrower and
+  // shorter. So the space kept for the keyboard only grows while the reply has focus.
+  state keyboardSpace = 0
+  state replyPageWidth = 0
+  state replyPageHeight = 0
+  derive isReplyFocused = replyVisible and focusedField == replyField
+  derive isPageZoomedIn = viewport.width < replyPageWidth and viewport.height < replyPageHeight
+  derive isPageTurned = replyPageWidth > 0 and viewport.width != replyPageWidth and not isPageZoomedIn
+  derive isReplyPageUnknown = isReplyFocused and replyPageWidth == 0
+  derive isKeyboardTaller = isReplyFocused and webKeyboard > keyboardSpace
+  derive isKeyboardTurned = isReplyFocused and webKeyboard > 0 and isPageTurned
+  derive isKeyboardUp = webKeyboard >= 120
+  derive isKeyboardGone = replyPageWidth > 0 and not isKeyboardUp and not isReplyFocused
+  task replyPageShown when isReplyPageUnknown
+    after(1, keepReplyPage)
+  action keepReplyPage
+    replyPageWidth = viewport.width
+    replyPageHeight = viewport.height
+  task keyboardShown when isKeyboardTaller
+    after(1, growKeyboardSpace)
+  action growKeyboardSpace
+    if isKeyboardTaller
+      keyboardSpace = webKeyboard
+  // Safari may slide the whole page up to the field before it reports a keyboard. It then reports a shorter page and no
+  // keyboard, and Send can still be covered.
+  state isReplyRaised = false
+  derive isPageSlidUp = keyboardSpace == 0 and viewport.width == replyPageWidth and viewport.height < replyPageHeight
+  derive isReplyLeftLow = isReplyFocused and isPageSlidUp and not isReplyRaised
+  task pageSlidUp when isReplyLeftLow
+    after(1, raiseReply)
+  action raiseReply
+    if isReplyLeftLow
+      isReplyRaised = true
+      showReplyButtons()
+  // Safari reports a wrong height for up to 0.7 seconds after the device turns, often one that is too tall.
+  task keyboardTurned when isKeyboardTurned key=webKeyboard
+    after(1000, fitKeyboardSpace)
+  action fitKeyboardSpace
+    if isKeyboardTurned
+      keyboardSpace = webKeyboard
+      keepReplyPage()
+  task keyboardHidden when isKeyboardGone
+    after(1, removeKeyboardSpace)
+  action removeKeyboardSpace
+    if isKeyboardGone
+      keyboardSpace = 0
+      replyPageWidth = 0
+      replyPageHeight = 0
+      isReplyRaised = false
+  task replyCovered when keyboardSpace > 0 and isReplyFocused key=`${replyField}:${keyboardSpace}:${replyPageWidth}`
+    after(1, showReplyButtons)
+  action showReplyButtons
+    scrollIntoView(replyField.replaceAll("reply-", "reply-pane-"), block="nearest")
+  action placeCaretAtEnd
+    isReplyJustOpened = false
+    setSelectionRange(replyField, draft.length, draft.length)
+  state hasRepliesFailed = false
+  state isReplyAsked = false
+  derive replyBlocked = isReplyAsked and not draftsLoaded ? "You can reply once your saved replies are read." : ""
+  task repliesUnread when failed(savedReplies) and not draftsLoaded and not hasRepliesFailed
+    after(1, noteRepliesUnread)
+  action noteRepliesUnread
+    hasRepliesFailed = true
+  action askForReplies
+    isReplyAsked = true
+    if not pending(savedReplies)
+      refresh savedReplies
+  derive activeReplyWaiting = receiptWaiting and submittedDraft == replyId
+  derive replyWaiting = activeReplyWaiting or queuedOnRow.length > 0
+  derive isReplyArriving = submittedDraft == replyId and (receiptWaiting or hasConfirmedReceipt)
+  derive isSubmittedText = (isReplyArriving and submittedRevision == activeDraft.revision and submittedText == activeDraft.text) or queuedOnRow.filter(q => q.revision == activeDraft.revision and q.text == activeDraft.text).length > 0
   action choose(key: string, input: bool, row: string, title: string)
     foldError = ""
     heldReply = ""
@@ -8,13 +135,17 @@ members App
     if key.startsWith("options:")
       places = places.filter(p => p.id != selectedSession).concat([Place(activePlace, options=activePlace.options.filter(x => x != row).concat([row]))])
       navigationRevision = navigationRevision + 1
+    else if input and not draftsLoaded
+      askForReplies()
     else if input
       let id = `${inbox.key}:${row}`
       let kept = draftFor(drafts, id)
-      let nextDrafts = drafts.filter(d => d.id != id).concat([Draft(id=id, row=row, session=inbox.key, title=title, key=key, version=kept.text != "" ? kept.version : rowVersionOf(inbox.asks.concat(inbox.findings), row), text=kept.text)])
+      let nextDrafts = drafts.filter(d => d.id != id).concat([Draft(revision=kept.revision, id=id, row=row, session=inbox.key, title=title, key=key, version=kept.text != "" ? kept.version : rowVersionOf(inbox.asks.concat(inbox.findings), row), start="", text=kept.text)])
       drafts = nextDrafts
       send stored = saveDrafts(nextDrafts)
       replyId = id
+      isReplyJustOpened = true
+      apartReply = ""
       places = places.filter(p => p.id != selectedSession).concat([Place(activePlace, reply=id, collapsed=activePlace.collapsed.filter(x => x != row), asksExpanded=nav.tab == "asks" ? row : activePlace.asksExpanded, findsExpanded=nav.tab == "findings" ? row : activePlace.findsExpanded)])
       navigationRevision = navigationRevision + 1
     else if not disconnected and not inbox.readOnly
@@ -24,13 +155,14 @@ members App
       submittedSession = selectedSession
       submittedKey = key
       submittedRow = row
-      sendingReply = false
+      savesGoal = false
+      submittedRevision = 0
       pressError = ""
-      send sent = press(selectedSession, key, "", row, "", "", isUndoAction(inbox, key))
+      send sent = press(selectedSession, key, "", row, "", "", isUndoAction(inbox, key), 0)
   action edit(v: string)
     interaction = interaction + 1
     heldReply = ""
-    let nextDrafts = drafts.map(d => d.id == replyId ? Draft(d, text=v) : d)
+    let nextDrafts = drafts.map(d => d.id == replyId ? Draft(d, text=v, revision=d.revision + 1) : d)
     drafts = nextDrafts
     send stored = saveDrafts(nextDrafts)
   action sendReply
@@ -49,11 +181,16 @@ members App
       submittedSession = selectedSession
       submittedKey = liveReplyKey
       submittedRow = activeDraft.row
+      savesGoal = replyIsGoal
       submittedDraft = replyId
       submittedText = draft
-      sendingReply = true
+      submittedRevision = activeDraft.revision
       pressError = ""
-      send sent = press(selectedSession, liveReplyKey, draft, activeDraft.row, replyId, previous, false)
+      if replyIsGoal
+        let nextDrafts = drafts.map(d => d.id == replyId ? Draft(d, start="") : d)
+        drafts = nextDrafts
+        send stored = saveDrafts(nextDrafts)
+      send sent = press(selectedSession, liveReplyKey, draft, activeDraft.row, replyId, previous, false, activeDraft.revision)
   action cancelReply
     heldReply = ""
     replyId = ""
@@ -61,9 +198,19 @@ members App
     navigationRevision = navigationRevision + 1
   action discard
     heldReply = ""
-    let nextDrafts = drafts.filter(d => d.id != replyId)
-    drafts = nextDrafts
-    send stored = discardDraft(replyId, nextDrafts)
+    let pendingElsewhere = queuedOnRow.filter(q => q.text != draft).length > 0
+    let pendingHere = submittedDraft == replyId and submittedText != "" and submittedText != draft
+    if pendingHere or pendingElsewhere
+      let nextDrafts = drafts.map(d => d.id == replyId ? Draft(d, text="", revision=d.revision + 1) : d)
+      drafts = nextDrafts
+      send stored = saveDrafts(nextDrafts)
+    else
+      let nextDrafts = drafts.filter(d => d.id != replyId)
+      drafts = nextDrafts
+      send stored = discardDraft(replyId, nextDrafts)
+      if submittedDraft == replyId
+        submittedDraft = ""
+        submittedText = ""
     replyId = ""
     places = places.filter(p => p.id != selectedSession).concat([Place(activePlace, reply="")])
     navigationRevision = navigationRevision + 1
@@ -77,14 +224,23 @@ members App
     if receiptId != "" and receipt.id == receiptId
       pressError = receipt.error
       recoveredId = receiptId
+      let submitted = draftFor(drafts, submittedDraft)
+      if submitted.id != "" and submitted.text.trim() == "" and submittedText != ""
+        let nextDrafts = drafts.map(d => d.id == submittedDraft ? Draft(d, text=submittedText) : d)
+        drafts = nextDrafts
+        send stored = saveDrafts(nextDrafts)
       send forgotten = forgetPending(receiptId, false)
+      savesGoal = false
+      submittedDraft = ""
+      submittedText = ""
       receiptId = ""
       submittedKey = ""
   action finishPress
     if hasConfirmedReceipt
       pressError = ""
       recoveredId = receiptId
-      let isUnedited = draftFor(drafts, submittedDraft).text == submittedText
+      let submitted = draftFor(drafts, submittedDraft)
+      let isUnedited = submittedDraft != "" and submitted.revision == submittedRevision and submitted.text == submittedText
       if isUnedited
         let nextDrafts = drafts.filter(d => d.id != submittedDraft)
         drafts = nextDrafts
@@ -94,6 +250,8 @@ members App
         if replyId == submittedDraft
           replyId = ""
       send forgotten = forgetPending(receiptId, true)
+      goalSettles = savesGoal
+      savesGoal = false
       receiptId = ""
       submittedDraft = ""
       submittedText = ""

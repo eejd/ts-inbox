@@ -7,11 +7,12 @@ import type { Block, RowBlock } from '../src/blocks'
 import { tabBlocks, tabCells } from '../src/draw'
 import { HOLD_MS, NEXT_FRAME_MS } from '../src/block-glide'
 import { swapPartFade } from '../src/block-swap'
-import { moveRows } from '../src/motion'
+import { moveRows } from './move-rows'
 import { NO_TRACKS } from '../src/tracks'
 import { heldTabs } from '../src/held-form'
 import { HEIGHT_SETTLE_MS } from '../../core/view/springs'
-import { NOW, demoScreen, dismissedPr, dismissedSession, uiOn } from './fixtures'
+import { demoSession } from '../../core/view/demo'
+import { AGENT, NOW, demoScreen, dismissedPr, dismissedSession, uiOn } from './fixtures'
 import { allOf, openPanel } from './gpui-stand-in'
 
 const rowsOf = (blocks: Block[]) => blocks.filter((b): b is RowBlock => b.kind === 'row')
@@ -97,9 +98,9 @@ test('a first draw forgets the last draw’s rows and draws its own at rest', ()
   expect(shown.nextAt).toBeNull()
 })
 
-test('a leaving group keeps its place among the blocks that remain, its heading and fold leaving with its rows', () => {
+test('a leaving group keeps its place among the blocks that remain, its heading leaving with its rows', () => {
   const blocks = tabBlocks(demoScreen(), uiOn('findings'))
-  const goneGroup = new Set(['group issue', 'd23', 'd22', 'fold issue'])
+  const goneGroup = new Set(['group issue', 'd23', 'd22'])
   const first = moveRows(blocks, NO_TRACKS, NOW, true)
   const leaving = moveRows(
     blocks.filter(b => !goneGroup.has(b.id)),
@@ -108,7 +109,7 @@ test('a leaving group keeps its place among the blocks that remain, its heading 
     false,
   )
   expect(leaving.blocks.map(b => b.id)).toEqual([...goneGroup, 'rule opportunity', 'group opportunity', 'd21', 'd20'])
-  expect([...goneGroup].map(id => leaving.motion.get(id)?.state)).toEqual(['leaving', 'leaving', 'leaving', 'leaving'])
+  expect([...goneGroup].map(id => leaving.motion.get(id)?.state)).toEqual([...goneGroup].map(() => 'leaving'))
 })
 
 test('a PR dismissed and then undone by a press shows its new form faint at once, in place, never drawn twice', () => {
@@ -135,27 +136,15 @@ const openRow = (blocks: Block[]) => rowsOf(blocks).find(r => r.isSelected)?.id
 
 const boxesOf = (moved: ReturnType<typeof moveRows>, ids: string[]) => ids.map(id => moved.motion.get(id)?.box ?? null)
 
-test('a fold’s lines enter shut and open at the next draw, and a shut fold fades them out, then shuts them', () => {
-  const shut = tabBlocks(demoScreen(), uiOn('needsYou'))
-  const open = tabBlocks(demoScreen(), uiOn('needsYou', { unfolded: ['question'] }))
-  const lines = open.filter(b => 'depth' in b && b.depth === 1).map(b => b.id)
-  expect(lines.length).toBeGreaterThan(0)
-  const rest = moveRows(shut, NO_TRACKS, NOW, true)
-  const start = moveRows(open, rest.tracks, NOW + 1, false)
-  const next = moveRows(open, start.tracks, NOW + 17, false)
-  const back = moveRows(shut, next.tracks, NOW + 50, false)
-  const gone = moveRows(shut, back.tracks, NOW + 50 + LEAVE_FADE_MS, false)
-  expect(boxesOf(start, lines).every(b => b === 'shut')).toBe(true)
-  expect(boxesOf(next, lines).every(b => b === 'open')).toBe(true)
-  expect(lines.map(id => back.motion.get(id)?.isShown)).toEqual(lines.map(() => false))
-  expect(boxesOf(gone, lines).every(b => b === 'shut')).toBe(true)
-  expect(gone.blocks.filter(b => lines.includes(b.id)).length).toBe(lines.length)
-})
-
-test('a line that leaves starts open, fades, then shuts, and a Status done fold’s rows move as a Closed fold’s do', () => {
-  const shut = tabBlocks(demoScreen(), uiOn('overview'))
-  const open = tabBlocks(demoScreen(), uiOn('overview', { statusUnfolded: ['other-done'] }))
-  const done = open.slice(open.findIndex(b => b.id === 'other-done') + 1).map(b => b.id)
+test('a line that leaves starts open, fades, then shuts, and finished Status work the person has seen leaves the same way', () => {
+  const s = demoSession(NOW, AGENT)
+  const overview = s.ledger.overview
+  if (!overview) throw new Error('the demo has no Status')
+  const seen = { ...s, ledger: { ...s.ledger, overview: { ...overview, lastLookAt: NOW } } }
+  const ui = uiOn('overview', { statusUnfolded: ['finished-work'] })
+  const open = tabBlocks(demoScreen(), ui)
+  const shut = tabBlocks(demoScreen(seen), ui)
+  const done = open.filter(b => !shut.some(x => x.id === b.id)).map(b => b.id)
   expect(done.length).toBeGreaterThan(0)
   const rest = moveRows(open, NO_TRACKS, NOW, true)
   const start = moveRows(shut, rest.tracks, NOW + 1, false)
@@ -164,14 +153,14 @@ test('a line that leaves starts open, fades, then shuts, and a Status done fold�
   expect(boxesOf(start, done).every(b => b === 'open')).toBe(true)
   expect(done.map(id => next.motion.get(id)?.isShown)).toEqual(done.map(() => false))
   expect(boxesOf(after, done).every(b => b === 'shut')).toBe(true)
-  expect(boxesOf(moveRows(open, NO_TRACKS, NOW, true), ['s2', 's5'])).toEqual([null, null])
+  expect(boxesOf(moveRows(open, NO_TRACKS, NOW, true), ['s2', 's3'])).toEqual([null, null])
 })
 
 test('in the panel, opening each row of a tab and pressing z leaves no row open after each press, and the last one collapsed stays selected', async () => {
   const { panel, paint, click, press, settle } = await openPanel()
   const openRows = () => {
     paint()
-    return [...panel.tracks.rows.values()].flatMap(({ block: b }) =>
+    return [...panel.drawn.tracks.rows.values()].flatMap(({ block: b }) =>
       b.kind === 'row' && b.isSelected && !b.isCollapsed ? [b.id] : [],
     )
   }
@@ -242,8 +231,8 @@ test('the Asks tab takes its new count in the draw that sets the rows moving, wi
   const needsYou = { ...screen.view.needsYou, questions, count: screen.view.needsYou.count - 1 }
   const fewer = { ...screen, view: { ...screen.view, needsYou } }
   const badge = (tabs: { id: string; badge: string | null }[]) => tabs.find(t => t.id === 'needsYou')?.badge
-  const before = tabCells(screen, 'needsYou')
-  const after = tabCells(fewer, 'needsYou')
+  const before = tabCells(screen.view, null, 'needsYou')
+  const after = tabCells(fewer.view, null, 'needsYou')
   const blocks = tabBlocks(fewer, uiOn('needsYou'))
   const starts = moveRows(
     blocks,
@@ -291,7 +280,7 @@ test('a tab that gains its first count shows none in the draw that sets the rows
   const blocks = tabBlocks(screen, uiOn('needsYou'))
   const fewer = blocks.filter(b => b.id !== 'd15')
   const starts = moveRows(fewer, moveRows(blocks, NO_TRACKS, NOW, true).tracks, NOW, false)
-  const after = tabCells(screen, 'needsYou')
+  const after = tabCells(screen.view, null, 'needsYou')
   const before = after.map(t => ({ ...t, badge: null }))
   expect(after.find(t => t.id === 'needsYou')?.badge).not.toBeNull()
   expect(heldTabs(after, before, starts.motion).find(t => t.id === 'needsYou')?.badge).toBeNull()
@@ -303,9 +292,9 @@ test('a click on a collapsed row’s title fades its panel in once its space is 
   const panel = await openPanel()
   try {
     panel.measure(() => ({ width: 300, height: 40 }))
-    const rowId = openRow([...panel.panel.tracks.rows.values()].map(r => r.block))
+    const rowId = openRow([...panel.panel.drawn.tracks.rows.values()].map(r => r.block))
     for (const move of ['collapse', 'expand']) {
-      const title = allOf(panel.paint()).find(n => n.id === `title press ${rowId}`)!
+      const title = allOf(panel.paint()).find(n => n.id === `title text ${rowId}`)!
       tick()
       panel.click(title)
       if (move !== 'collapse') continue
@@ -333,13 +322,13 @@ async function nextPanelWait(isPressed: boolean) {
   const panel = await openPanel()
   try {
     panel.measure(() => ({ width: 300, height: 40 }))
-    const blocks = () => [...panel.panel.tracks.rows.values()].map(r => r.block)
+    const blocks = () => [...panel.panel.drawn.tracks.rows.values()].map(r => r.block)
     const rowId = openRow(blocks())!
     const row = allOf(panel.paint()).find(n => n.id === `row ${rowId}`)
     tick()
     if (isPressed) panel.click(allOf(row!).find(n => n.label === 'Dismiss')!)
     panel.paint()
-    panel.publish(dismissedSession(rowId, at))
+    await panel.publish(dismissedSession(rowId, at))
     tick()
     panel.measure(() => ({ width: 300, height: 40 }))
     for (let ms = NEXT_FRAME_MS; ms <= ROW_STATE_MS.closing; ms += NEXT_FRAME_MS) {

@@ -1,27 +1,3 @@
-.group-end {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-}
-/* Keeps the fold's margin inside, so its height is the whole end's content height. */
-.group-end-content {
-  display: flow-root;
-  position: relative;
-}
-.group-empty {
-  padding: var(--row-pad) var(--edge) var(--row-pad) var(--text-x);
-  color: var(--muted);
-}
-/* A group's empty note fades out in its place, and its space closes once the note has gone. */
-.group-empty.leaving {
-  pointer-events: none;
-  animation: fade-out var(--leave-fade) forwards;
-}
-@keyframes fade-out {
-  to {
-    opacity: 0;
-  }
-}
 .fold {
   display: block;
   margin: var(--list-margin) 0 0 calc(var(--text-x) - var(--pill-pad-x));
@@ -45,30 +21,11 @@
   margin-left: var(--unit);
   vertical-align: -1px;
 }
-.closed-list {
-  --mark-x: calc(var(--edge) + var(--mark));
-  --text-x: calc(var(--edge) + 2 * var(--mark));
-}
-/* The gap above a Closed list's rows is content, not padding, so the list opens from and closes to 0. */
-.closed-list::before {
-  content: '';
-  display: block;
-  height: var(--list-gap);
-}
-.closed-list .row {
-  padding-top: var(--row-pad);
-  padding-bottom: var(--row-pad);
-}
 .outcome {
   color: var(--age);
 }
 .outcome.tone-error {
   color: var(--error);
-}
-.settled-head {
-  display: flex;
-  align-items: center;
-  min-width: 0;
 }
 /* While a row settles, or Undo brings it back, the form it leaves is drawn over the form it takes, without a fill, as
    its lines fade out. */
@@ -93,23 +50,56 @@
     background-color: var(--selected);
   }
 }
-.settled-line {
-  flex: 1;
-  min-width: 0;
+.settled-line.parted {
   overflow-wrap: break-word;
+  /* The button is taller than the line, so the clip that hides a line's first separator leaves it room. */
+  --pill-reach: calc(-2 * var(--unit));
+  clip-path: inset(var(--pill-reach) var(--pill-reach) var(--pill-reach) calc(var(--sep-w) - var(--pill-pad-x)));
 }
-/* A settled row's title and its result each take one line, cut with an ellipsis, in every look, so the list does not
-   jump when the row folds into the one-line Closed fold. */
+/* A settled row's title and its result each take one line, cut with an ellipsis, in every look. */
 .settled-line .what,
-.settled-line .settled-result {
+.settled-line .outcome-label {
+  min-width: 0;
   white-space: nowrap;
   overflow: clip;
   text-overflow: ellipsis;
 }
+/* The result and its button move to a line of their own together, so the button always ends the result's line. */
+.settled-line > .part.settled-result {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  column-gap: var(--item-gap);
+  text-indent: 0;
+}
+.settled-line > .part.settled-result.own-line,
+.settled-line > .tone-error {
+  flex-basis: 100%;
+}
+.settled-result > .sep {
+  flex: none;
+  margin: 0 calc(-1 * var(--item-gap)) 0 calc(-1 * var(--sep-w));
+}
+.settled-result.button-under {
+  flex-wrap: wrap;
+}
+.settled-result.button-under > .outcome-label {
+  flex: 1 0 100%;
+}
+/* The settled line is centred, and the arrow sits `--response-gap` before the label, closer than the button. */
+.settled-result > .response-arrow {
+  align-self: center;
+  margin: 0 calc(var(--response-gap) - var(--item-gap)) 0 0;
+  color: var(--muted);
+}
+.settled-result.button-under > .response-arrow + .outcome-label {
+  flex-basis: calc(100% - var(--response-icon) - var(--response-gap));
+}
 .settled .outcome-label {
   color: var(--muted);
 }
-/* The pill keeps the line's height, so the row does not grow. */
+/* The pill is a little taller than its line and takes only the line's height, so the row does not grow and the pill
+   stays clear of the title above it. */
 .key.undo {
   flex: none;
   white-space: nowrap;
@@ -117,14 +107,26 @@
   position: relative;
   isolation: isolate;
   overflow: clip;
-  margin: calc(-1 * var(--unit)) 0 calc(-1 * var(--unit)) var(--item-gap);
+  --pill-h: calc(6 * var(--unit));
+  min-height: var(--pill-h);
+  /* Undo's width, so Cancel takes the same place and one giving way to the other never moves the result's cut. */
+  min-width: calc(19 * var(--unit));
+  padding-block: 0;
+  margin: calc((var(--line) - var(--pill-h)) / 2) 0 calc((var(--line) - var(--pill-h)) / 2) auto;
   background: color-mix(in oklab, var(--soft) 45%, transparent);
 }
 .key.undo.undoing {
   color: var(--muted);
 }
 .key.undo.spent {
+  opacity: 0;
   visibility: hidden;
+  transition:
+    opacity var(--leave-fade),
+    visibility var(--leave-fade);
+}
+.settled-result.button-under > .key.undo {
+  margin: var(--unit) 0 0;
 }
 .key.undo.undoing .icon {
   animation: undo-turn 900ms linear infinite;
@@ -157,19 +159,4 @@
   to {
     transform: scaleX(0);
   }
-}
-/* "Show 4 earlier" lists the rest of a Closed fold. It is a pill around its label, as the fold is. */
-button.earlier {
-  display: block;
-  padding: 0 var(--pill-pad-x);
-  border-radius: var(--fill-radius);
-  text-align: left;
-  color: var(--muted);
-}
-button.earlier:hover {
-  color: var(--text);
-}
-button.earlier:active {
-  background: var(--row-pressed);
-  color: var(--text);
 }

@@ -1,5 +1,4 @@
-import { useContext } from 'preact/hooks'
-import { FoldedRows } from './tab-done-fold-steps'
+import { FoldedRows } from './tab-work-fold-steps'
 import { GOAL_FIELD, GOAL_KEYS_ID, goalKeyPlan, goalSubmitLabel } from '../../core/view/status-keys'
 import { GOAL_HEADING, NO_GOAL_TEXT } from '../../core/view/status-goal-page'
 import { ROW_COPY } from '../../core/view/rows'
@@ -20,7 +19,8 @@ import { connectorMotion, isLeavingLine, lineMotion, rowsUnder } from './tab-lin
 import type { DrawnStatus } from './tab-status-steps'
 import { firstRowPad, Keys, rowPads, StatusLine } from './tab-status-line'
 import { statusRowPads } from '../../core/view/status-gaps'
-import { milestoneGroups, MilestoneList, MilestonesFold, padBelowStaying } from './tab-status-milestones'
+import { ProgressBar } from './tab-goal-bar'
+import { milestoneGroups, MilestoneList, MilestonesLine, padBelowStaying } from './tab-status-milestones'
 
 /** The goal's text field, with its submit button and Cancel. Its draft stays until the goal arrives. */
 function GoalField({ page }: { page: StatusPage }) {
@@ -70,22 +70,24 @@ function GoalField({ page }: { page: StatusPage }) {
 
 /**
  * The goal's section, first on every page that is not empty: its heading row, the title, a rule and the goal's buttons at
- * the right edge, then the goal's text with its Now and Prev lines, or the line that says no goal is set, then
+ * the right edge, then the goal's text with its progress bar and its Now and Prev lines, or the line that says no goal is set, then
  * the milestones, each with its rows on the lines under it. A met goal's heading hangs its ✓ in the mark column, its
- * lines start at the text column, and its milestones fold into one line. While the person types a
+ * lines start at the text column, and one line names its milestones once they are done. While the person types a
  * goal, the field takes the text's place and the buttons leave the heading.
  * The buttons wrap under the rule, still at the right, when they do not fit beside the title.
  */
 function GoalSection({
   page,
+  bar,
   head,
-  fold,
+  milestonesLine,
   lines,
   later,
 }: {
   page: StatusPage
+  bar: DrawnStatus['bar']
   head: DrawnStatus['head']
-  fold: DrawnStatus['fold']
+  milestonesLine: DrawnStatus['milestonesLine']
   lines: DrawnStatus['goal']
   later: DrawnStatus['later']
 }) {
@@ -96,8 +98,7 @@ function GoalSection({
   const mark = g?.mark ?? null
   const milestoneLines = milestoneGroups(lines)
   const last = milestoneLines.at(-1)
-  const drawnFolded = useContext(FoldedRows)
-  const sectionStyle = last ? { '--last-row-pad': `${padBelowStaying(last, drawnFolded)}px` } : {}
+  const sectionStyle = last ? { '--last-row-pad': `${padBelowStaying(last)}px` } : {}
   const isEveryMilestoneLeaving = connectorMotion(milestoneLines.map(l => goalLineMotion(l.m.id))) === 'leaving'
 
   return (
@@ -125,6 +126,9 @@ function GoalSection({
         <div class="goal-text" data-motion="goal-text">
           {isTyping ? <GoalField page={page} /> : text}
         </div>
+        {bar.map(l => (
+          <ProgressBar key={l.id} {...l} />
+        ))}
         {head.map(l => (
           <p key={l.id} class={levelClass(l.level ?? 'muted')} {...lineMotion(goalHeadMotion(l.id))}>
             {l.id === GOAL_WAS_LINE ? <WasText was={l.text} /> : l.text}
@@ -132,8 +136,8 @@ function GoalSection({
         ))}
         <GoalError />
       </div>
-      {fold.map(l => (
-        <MilestonesFold key={l.id} line={l} />
+      {milestonesLine.map(l => (
+        <MilestonesLine key={l.id} line={l} />
       ))}
       {lines.length > 0 ? <MilestoneList lines={lines} later={later} /> : null}
     </section>
@@ -181,7 +185,14 @@ export function StatusTab({ v, drawn }: { v: View; drawn: DrawnStatus }) {
   return (
     <FoldedRows.Provider value={drawn.folded}>
       <main class="status-page">
-        <GoalSection page={page} head={drawn.head} fold={drawn.fold} lines={drawn.goal} later={drawn.later} />
+        <GoalSection
+          page={page}
+          bar={drawn.bar}
+          head={drawn.head}
+          milestonesLine={drawn.milestonesLine}
+          lines={drawn.goal}
+          later={drawn.later}
+        />
         {drawn.rows.length > 0 ? (
           <section class={isUnruledAfterGoal ? 'unruled' : undefined} style={listStyle}>
             <div class="list">
@@ -192,6 +203,7 @@ export function StatusTab({ v, drawn }: { v: View; drawn: DrawnStatus }) {
                   motion={statusRowMotion(r.id)}
                   under={rowsUnder(drawn.rows, n, statusRowMotion)}
                   pad={pads[n]}
+                  isAboveFold={drawn.rows[n + 1]?.kind === 'work-fold'}
                 />
               ))}
             </div>

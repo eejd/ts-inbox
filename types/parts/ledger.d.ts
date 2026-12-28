@@ -13,10 +13,9 @@ export type Finding = {
   askedAs?: string
   /** When the question that had replaced it closed with the work undone, which reopened it. */
   reopenedAt?: number
+  /** The item whose close restored this finding. Null if an old save had no unique match before Undo or pruning. */
+  reopenedBy?: string | null
 }
-
-/** A Closed fold: a group's on Asks or Finds, or `pr`, the PRs tab's. */
-export type FoldKind = Item['kind'] | Finding['kind'] | 'pr'
 
 export type ClosedFinding = Finding & Pick<Closed, 'how' | 'outcome'> & { closedAt: number }
 
@@ -129,8 +128,10 @@ export type Ledger = {
   /** The order the agent set for the PRs tab with `order_prs`, or null for the tab's own order. The tab also shows the PRs it ranks, which are not in `prs` unless the session linked them. */
   prOrder: PrOrder | null
   nextId: number
-  /** How many prompts the person has sent this session. */
+  /** How many prompts the session has recorded, from the person or from another agent. */
   turn: number
+  /** The turns the person started, by typing or by a press, oldest first. Holds only the newest ones. */
+  personTurns: number[]
   /** The turn whose reply added the newest items; 0 when none. */
   batchTurn: number
   /** How many answers of the inbox model have been applied, including answers that changed nothing. */

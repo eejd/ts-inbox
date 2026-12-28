@@ -5,13 +5,13 @@ import { demoScreen, uiOn } from './fixtures'
 import { allOf, columnOf } from './gpui-stand-in'
 import type { Painted } from './gpui-stand-in'
 import { paintOf } from './frame-paint'
+import { rowEls } from './row-els'
 import { layout } from './layout'
 import { Springs } from './test-springs'
 import { FRAME_MS } from './frame-grid'
 
-const { spacedEls } = await import('../src/paint-space')
 const { blockEl } = await import('../src/paint-blocks')
-const { moveRows } = await import('../src/motion')
+const { moveRows } = await import('./move-rows')
 const { NO_TRACKS } = await import('../src/tracks')
 const { Heights } = await import('../src/heights')
 const { HeldFades } = await import('../src/held-fades')
@@ -21,7 +21,7 @@ const { ReflowHold } = await import('../src/reflow-hold')
 const { LINE, statusNesting } = await import('../src/paint-theme')
 const { tabBlocks } = await import('../src/draw')
 
-const PANE = 202
+const PANE = 194
 const FLIP_AT = 400
 const END_AT = 2000
 
@@ -68,12 +68,15 @@ function glide(frameAt: (at: number, placed: boolean[]) => Frame) {
   for (let at = 0; at < END_AT; at += FRAME_MS) {
     const { page, pane, isAtOnce } = frameAt(at, placed)
     const now = 1_000_000 + at
+    fades.begin()
+    boxes.begin()
+    insets.begin()
     const moved = moveRows(page.blocks, tracks, now, isAtOnce, false, heights)
     tracks = moved.tracks
     const base = paintOf(moved.motion, heights, () => isAtOnce, now, new Map(), pane, fades, boxes, insets)
     const paint = { ...base, step: page.step, statusInset: page.inset, reflow }
     const tree = columnOf(
-      spacedEls(moved.blocks, paint, (b, p) => {
+      rowEls(moved.blocks, paint, (b, p) => {
         const isShown = b.id === 's3-ask' && p.boxes === boxes
         if (isShown) placed.push(p.step === page.step && b.isAtText === page.blocks[0]?.isAtText)
         return blockEl(b, p)
@@ -173,17 +176,17 @@ test('a hidden copy names each moving part apart from the lines it measures for,
 function heldFirstDraws() {
   const reflow = new ReflowHold()
   const heights = new Heights()
-  const drawAt = (page: Page, isDoneFoldLevel: boolean, now: number, extra: Block[] = []) => {
+  const drawAt = (page: Page, now: number, extra: Block[] = []) => {
     const base = paintOf(new Map(), heights, () => false, now, new Map(), PANE, new HeldFades(), new BoxAims())
-    const paint = { ...base, step: page.step, statusInset: page.inset, isDoneFoldLevel, reflow }
+    const paint = { ...base, step: page.step, statusInset: page.inset, reflow }
 
     return reflow.begin([...page.blocks, ...extra], paint)
   }
-  drawAt(openPage(), false, 1_000_000)
+  drawAt(openPage(), 1_000_000)
   const met = metPage()
   const arrived = met.blocks.map(b => ({ ...b, id: `${b.id} arrived` }))
 
-  return { reflow, held: drawAt(met, true, 1_000_000 + FRAME_MS, arrived), met }
+  return { held: drawAt(met, 1_000_000 + FRAME_MS, arrived), met }
 }
 
 test('a block that first draws while a met goal holds its milestones draws at the met inset, not the open goal’s', () => {
@@ -193,13 +196,4 @@ test('a block that first draws while a met goal holds its milestones draws at th
   expect(arrived?.isAtText).toBe(true)
   expect(held.p.statusInset).toBe(met.inset)
   expect(met.inset).toBeGreaterThan(0)
-})
-
-test('the Status rows level with their done folds only when the held lines move, or at once when the width changes', () => {
-  const { reflow, held } = heldFirstDraws()
-  const now = 1_000_000 + 2 * FRAME_MS
-
-  expect(held.p.isDoneFoldLevel).toBe(false)
-  expect(reflow.levelFor(true, held.p.rowTextRoom, now)).toBe(false)
-  expect(reflow.levelFor(true, held.p.rowTextRoom + 40, now)).toBe(true)
 })

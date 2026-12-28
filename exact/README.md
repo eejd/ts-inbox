@@ -1,6 +1,6 @@
-# Exact Inbox (Web and iOS — private / unannounced)
+# Exact Inbox: early alpha web and iPhone apps
 
-Inbox runs as a privately installed web and native iOS app (not yet publicly announced). A local helper lists compatible agent sessions under the configured Herdr Core. Both clients can browse their inboxes. It can follow the isolated demo or an explicitly selected existing Herdr session. The existing Inbox plugin owns the session's ledger, model updates and actions.
+The web and iPhone apps are an early alpha. You build and run them from a clone, and they have rough edges. A local helper lists compatible agent sessions under the configured Herdr Core. Both clients can browse their inboxes. It can follow the isolated demo or an explicitly selected existing Herdr session. The existing Inbox plugin owns the session's ledger, model updates and actions.
 
 The source here includes Asks, Finds, Status and PRs. You can open a
 question inline on Status, switch between sessions or browse a fleet.
@@ -30,12 +30,40 @@ Start the local helper with the intended private HTTPS origin and the exact Tail
 INBOX_ORIGIN="$INBOX_PRIVATE_URL" INBOX_TAILSCALE_USER="$INBOX_OWNER_LOGIN" bun run start
 ```
 
-It binds only to `127.0.0.1:8877`. Configure the same origin as `API_BASE_URL` in an untracked `.env.local`, then build both clients:
+It binds only to `127.0.0.1:8877`. Open it on this Mac with:
+
+```sh
+bun run open
+```
+
+This opens Inbox in your default browser and gives that browser its own access. Run it once for each browser. The access lasts until you clear the browser's cookies, or 400 days. After that, or in another browser, a page says "Open Inbox from your terminal", and you run the command again. To give another browser access, make it the default first. The newest 32 browsers keep their access.
+
+The address is `http://127.0.0.1:8877`, not `localhost`, since a browser keeps access for each separately.
+
+Pair each phone, tablet and browser that uses the private address once:
+
+```sh
+bun run pair
+```
+
+It shows a code of 8 digits. Open the Inbox app or the private address on the device, and enter the code there. The code works once, within five minutes, and five wrong tries end it. A page saved to the home screen before its browser was paired needs its own code.
+
+To see the devices that have access, run `bun run devices`. To remove one, pass its id, as in `bun run devices remove 3fa9c1`. A removed device stops at its next request. At most 32 devices can be paired.
+
+Every request needs a device's key. The two exceptions work only at the private address and still need the owner's login: the short-lived address of a file you open from a row, and the app's icon. The helper saves a hash of each key in the `devices` folder of `.scratch/exact-prototype`, one file for each device. Only your account may read that folder. When it can be read by others, no device gets in until you set its mode back to `0700`.
+
+Configure the same origin as `API_BASE_URL` in an untracked `.env.local`, then build both clients:
 
 ```sh
 bun run build:web
 bun run build:ios
 ```
+
+`build:web` writes the web bundle to `exact/dist`, outside `.derived-data`, so clearing build caches does not take the web app down. It writes to no other folder, and stops when `exact/dist` holds files that are not a web build. If `exact/dist` is missing, `/` answers 503 with the build command while `/api/*` keeps serving the iOS app. If `exact/dist` is older than its source at helper startup, the helper still serves it and logs the rebuild command.
+
+The build also takes five of the framework's `:has()` selectors out of the style sheet, because they freeze long pages in WebKit. When a framework update changes one, or adds another with `:disabled` or `:enabled` inside `:has()`, the build stops and names it. Update `DROPPED` in `exact/tools/web-styles.ts` then. A build that fails leaves the last one in `exact/dist`.
+
+Exact's own `serve` builds the page again when a source changes, and that build keeps the slow selectors. Run `bun run build:web` after a change instead.
 
 `build:ios` produces a simulator app. For a paired iPhone, Exact needs an Apple Development identity and a provisioning profile covering the app and device:
 
@@ -51,7 +79,7 @@ After reviewing the machine's existing Serve configuration, a separate private l
 tailscale serve --bg --https=8443 http://127.0.0.1:8877
 ```
 
-The installed Tailscale client carries requests from the browser and iOS device. The helper checks forwarded identity and browser origins. It exposes Inbox reads and validated presses; Core's unrestricted API stays local.
+The installed Tailscale client carries requests from the browser and iOS device. The helper answers only at its own local address and the private origin. On the private origin it checks the device's key, the login that Tailscale names and the browser's origin. It exposes Inbox reads and validated presses; Core's unrestricted API stays local.
 
 The current installation can also keep its origin, owner login and port in `.scratch/exact-prototype/private-connection.json`. Environment variables take precedence. This file and `.env.local` contain installation details and remain outside Git.
 
@@ -60,6 +88,8 @@ Use the wrapper for Exact commands so builds keep their scoped caches, disable f
 ```sh
 bun tools/exact.ts agent ios --sim "$INBOX_SIMULATOR_ID" "clock data" "clock +10" tree
 ```
+
+An app built with a local `API_BASE_URL`, such as a fixture's, shows the pairing screen too. Run `pair` with that helper's folder and port, as in `INBOX_RUNTIME_ROOT="$FIXTURE_ROOT" INBOX_PORT="$FIXTURE_PORT" bun run pair`. A helper with a private origin pairs devices only there. An app that uses the Mac's own address cannot open files from a row. To open a fixture in a browser, run `open` with the same settings.
 
 The wrapper keeps the simulator window hidden. The simulator itself is managed by macOS and must be shut down and removed separately when disposable verification ends. An iOS Simulator build does not establish signing or installation on a physical iPhone.
 
@@ -88,7 +118,11 @@ Sessions found through local summaries use a separate press folder. The [scoped 
 
 ## Client compatibility
 
-The first-generation client requests `/api/view` without a schema. The helper returns that client's exact fields, including nested rows and actions. New clients request `schema=2` for grouped rows, Status controls and PR display. Exact's native decoder rejects unknown fields, so adding fields to an existing response shape requires a new schema.
+Current clients request `/api/view` with `schema` set to the value of [`VIEW_SCHEMA`](wire-schema.ts). This version supports grouped rows, Status controls, scoped views and PR display.
+
+The first-generation client omits `schema` or sends `schema=1`. The helper returns that client's exact fields, including nested rows and actions. For any other valid schema version, the helper returns HTTP 426 with an update message. Clients keep their cached snapshot and saved drafts.
+
+Exact's native decoder rejects unknown fields. When a wire `shape` in [`model.contract`](model.contract) changes, bump `VIEW_SCHEMA` and update `WIRE_SHAPE_FINGERPRINT`. The [wire schema test](tests/wire-schema.spec.ts) checks that the fingerprint matches the contract.
 
 The helper checks the PR actions advertised by the host. File actions capture the exact file offered by the current row as a bounded private snapshot. A browser reports that it requested an opening; it does not claim the new tab opened.
 

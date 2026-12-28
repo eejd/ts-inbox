@@ -1,5 +1,6 @@
 import type { Closed, ClosedFinding, Finding, Item, Ledger } from '../../types'
-import { keyWords, restates } from './ask-match'
+import { restates } from './ask-match'
+import { keyWords } from './ask-words'
 import type { Host } from './model-text'
 
 export const MAX_CLOSED = 12
@@ -11,7 +12,9 @@ export function closedRecord(item: Item, closing: Closing, now: number): Closed 
 }
 
 function closedFindingRecord(finding: Finding, closing: Closing, now: number, askedAs?: string): ClosedFinding {
-  return { ...finding, ...(askedAs ? { askedAs } : {}), ...closing, closedAt: now }
+  const { askedAs: _earlier, ...rest } = finding
+
+  return { ...rest, ...(askedAs ? { askedAs } : {}), ...closing, closedAt: now }
 }
 
 /**
@@ -64,7 +67,9 @@ export function answerAgentClose(
   if (!closed || isWorkOutcome(answer)) return null
   const answered: Closed = { ...closed, how: 'answered', outcome: answer, at: now }
   const closedList = [...ledger.closed.filter(c => c !== closed), answered]
-  const findings = ledger.findings.map(f => (f.reopenedAt === closed.at ? { ...f, reopenedAt: now } : f))
+  const findings = ledger.findings.map(f =>
+    f.reopenedBy === id && f.reopenedAt === closed.at ? { ...f, reopenedAt: now } : f,
+  )
 
   return { ledger: reopenAskedFindings({ ...ledger, findings, closed: closedList }, [answered]), closed: answered }
 }
@@ -111,12 +116,12 @@ function leavesWorkOpen(c: Pick<Closed, 'how' | 'outcome'>): boolean {
 }
 
 /**
- * Reopens every finding that a question now closed without the work done had replaced. Its `reopenedAt` is the time of
- * that close, so the question takes it back if it reopens.
+ * Reopens every finding that a question now closed without the work done had replaced, apart from one the person
+ * dismissed. Undo uses both the item and the closing time to find those findings again.
  */
 export function reopenAskedFindings(ledger: Ledger, closes: Closed[]): Ledger {
   return closes.filter(leavesWorkOpen).reduce((l, c) => {
-    const replaced = new Set(l.closedFindings.filter(f => f.askedAs === c.id).map(f => f.id))
+    const replaced = new Set(l.closedFindings.filter(f => f.askedAs === c.id && f.how !== 'dismissed').map(f => f.id))
     const reopened = [...replaced].reduce(reopenFinding, l)
 
     return {
@@ -125,7 +130,7 @@ export function reopenAskedFindings(ledger: Ledger, closes: Closed[]): Ledger {
         if (!replaced.has(f.id)) return f
         const { askedAs: _askedAs, ...rest } = f
 
-        return { ...rest, reopenedAt: c.at }
+        return { ...rest, reopenedAt: c.at, reopenedBy: c.id }
       }),
     }
   }, ledger)
@@ -154,14 +159,31 @@ export function asksAbout(item: Pick<Item, 'ask' | 'label'>, finding: Finding, i
 
 /**
  * Cuts each closed list to its newest MAX_CLOSED records. It keeps every older record whose id is in `keep`, and every
- * record the person dismissed, so a dismissed row can be reopened for the rest of the session.
+ * record the person dismissed, so the agent cannot record a dismissed row as a new one, and can open it again by its id.
  * closeItem, closeFinding and applyUpdate do not cut, so each host runs this on every ledger it commits.
  */
 export function pruneClosed(ledger: Ledger, keep: ReadonlySet<string>): Ledger {
-  const pruned = <T extends { id: string; how: Closed['how'] }>(records: T[]) =>
-    records.filter((r, n) => n >= records.length - MAX_CLOSED || keep.has(r.id) || r.how === 'dismissed')
+  const pruned = <T extends { id: string; how: Closed['how']; askedAs?: string }>(
+    records: T[],
+    linked?: ReadonlySet<string>,
+  ) => {
+    if (records.length <= MAX_CLOSED) return records
+    return records.filter(
+      (r, n) =>
+        n >= records.length - MAX_CLOSED ||
+        keep.has(r.id) ||
+        r.how === 'dismissed' ||
+        (r.askedAs !== undefined && linked?.has(r.askedAs)),
+    )
+  }
+  const closed = pruned(ledger.closed)
+  const linked =
+    ledger.closedFindings.length > MAX_CLOSED ? new Set([...ledger.items, ...closed].map(item => item.id)) : undefined
+  const closedFindings = pruned(ledger.closedFindings, linked)
 
-  return { ...ledger, closed: pruned(ledger.closed), closedFindings: pruned(ledger.closedFindings) }
+  return closed === ledger.closed && closedFindings === ledger.closedFindings
+    ? ledger
+    : { ...ledger, closed, closedFindings }
 }
 
 function idNumber(id: string): number {
@@ -181,16 +203,23 @@ function inIdOrder<T extends { id: string }>(open: T[], entry: T): T[] {
 /**
  * Reopens a closed item from the item its close record kept, and removes the
  * record. Unchanged when the item is open, or no record of it kept the item.
- * The open findings its close gave back close again as replaced by it.
+ * The open findings its close gave back close again as replaced by it. One of them the person has dismissed since stays
+ * dismissed, and its `askedAs` names the item again.
  */
 export function reopenItem(ledger: Ledger, id: string): Ledger {
   const record = ledger.closed.findLast(c => c.id === id)
   const item = record?.item
   if (!record || !item || ledger.items.some(i => i.id === id)) return ledger
-  const reopened = { ...ledger, items: inIdOrder(ledger.items, item), closed: ledger.closed.filter(c => c.id !== id) }
+  const restored = (f: Finding) => f.reopenedBy === id && f.reopenedAt === record.at
+  const reopened = {
+    ...ledger,
+    items: inIdOrder(ledger.items, item),
+    closed: ledger.closed.filter(c => c.id !== id),
+    closedFindings: ledger.closedFindings.map(f => (f.how === 'dismissed' && restored(f) ? { ...f, askedAs: id } : f)),
+  }
 
   return reopened.findings
-    .filter(f => f.reopenedAt === record.at)
+    .filter(restored)
     .reduce((l, f) => closeFinding(l, f.id, { outcome: `asked as ${id}`, how: 'update' }, record.at, id), reopened)
 }
 

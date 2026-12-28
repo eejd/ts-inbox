@@ -1,6 +1,6 @@
 use SessionEntry, sessionLabel from "./model.contract"
 use ActionIcon from "./action-icon.contract"
-use ErrorBanner from "./inbox-header.contract"
+use ActionBanner from "./inbox-header.contract"
 
 component SessionRow
   props
@@ -48,10 +48,13 @@ component SessionList
     search: string
     selected: string
     error: string
+    unread: bool
+    canRetry: bool
+    onRetry: action
     loading: bool
     rail: bool
     restoreTop: number
-    onScroll: action
+    onScrollEnd: action
     onSearch: action
     onSelect: action
   derive unsearched = search.trim() == ""
@@ -65,13 +68,13 @@ component SessionList
       preventDefault()
     stopPropagation()
   view
-    list scroll=onScroll
+    list id=(rail ? "rail-list" : "sessions-list") scrollend=onScrollEnd
       scrollTop=restoreTop
       appearance="none"
       flex=1
       min-height=0
       testId=(rail ? "rail-list" : "sessions-list")
-      column padding=(rail ? "0" : "8px 16px") gap=4
+      column id=(rail ? "rail-list-page" : "sessions-list-page") padding=(rail ? "0" : "8px 16px") gap=4
         row padding-bottom=4
           input key=searchKey
             value=search
@@ -91,7 +94,7 @@ component SessionList
             color="ink.primary"
             font-size=(rail ? 13 : 14)
         if error != ""
-          ErrorBanner(text=error, testId="")
+          ActionBanner(tone="error", title="", body=error, label=(canRetry ? "Try again" : ""), disabled=false, testId="", onPress=onRetry)
         if unsearched
           for s in scopeEntries key=s.id
             SessionRow(s=s, selected=selected, rail=rail, onSelect=onSelect)
@@ -119,6 +122,6 @@ component SessionList
         else
           for s in entries key=s.id
             SessionRow(s=s, selected=selected, rail=rail, onSelect=onSelect)
-        if entries.length == 0
-          text (loading ? "Reading your sessions…" : error != "" ? error : "No matching sessions.") padding="12px 10px"
+        if entries.length == 0 and not unread
+          text (loading and unsearched ? "Reading your sessions…" : "No matching sessions.") padding="12px 10px"
             color="ink.muted"

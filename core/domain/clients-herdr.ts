@@ -95,10 +95,14 @@ export const HERDR: LookTable = {
     'pr-order': { kind: 'full' },
     'pr-rank-again': { kind: 'full' },
     'clear-merged-and-closed-prs': { kind: 'full' },
-    'pr-closed-list': { kind: 'full' },
     'pr-check-rerun': { kind: 'full' },
     'pr-fetch-notice': { kind: 'full' },
     'help-page': { kind: 'full' },
+    'status-view-link': {
+      kind: 'different',
+      reason: 'View takes clicks only, with no key, since the Status page selects no row.',
+    },
+    'status-waits-on-pr': { kind: 'full' },
     'status-view-ask': {
       kind: 'different',
       reason: 'View takes clicks only, with no key, since the Status page selects no row.',
@@ -107,10 +111,7 @@ export const HERDR: LookTable = {
       kind: 'different',
       reason: "The goal's buttons take clicks only, since the Status page selects no row.",
     },
-    'status-done-fold': {
-      kind: 'different',
-      reason: 'A done fold takes clicks only, since the Status page selects no row.',
-    },
+    'goal-bar': { kind: 'full' },
     'status-named-fold': { kind: 'full' },
     'status-faint-text': { kind: 'full' },
     'supporting-text': { kind: 'full' },
@@ -146,5 +147,7 @@ export const HERDR: LookTable = {
     'scoped-inbox': { kind: 'full' },
     'resume-all': { kind: 'full' },
     'not-taking-presses': { kind: 'full' },
+    'fault-report': { kind: 'host' },
+    'next-session': { kind: 'full' },
   },
 }

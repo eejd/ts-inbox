@@ -4,17 +4,18 @@ import { COLLAPSE_KEY, FOLD_ALL_KEY, helpVersionText, UNDO_KEY } from '../../cor
 import { DEMO_NOTICE, bannerOf, READING_TEXT } from '../../core/view/banners'
 import { isRowTab, shownTabs } from '../../core/view/tabs'
 import { tabState, handoff, root, instanceAbort } from './tab-state'
-import { noteShownRows, rowsInView, SUBJECTS_ATTRIBUTE } from './tab-shown'
+import { noteShownRows, rowsInView, WORK_ATTRIBUTE } from './tab-shown'
 import type { Kept, Lists } from './tab-state'
 import type { DrawnPrs } from './tab-pr-steps'
-import { NO_FOLD } from './tab-closed-steps'
-import type { DrawnFolds } from './tab-closed-steps'
 import type { DrawnStatus } from './tab-status-steps'
 import { later, dispose, request, applyHost, READ_TIMEOUT_MS } from './tab-host'
 import type { HostContext } from './tab-host'
+import { TAB_CONFIG } from './tab-config'
+import { clearDelivered } from './tab-delivery'
 import { measure, animateDraw, holdSpaces } from './tab-motion'
 import { fadeGoalLabel, goalLabelShown } from './tab-goal-label'
 import { restCounts } from './tab-count-motion'
+import { takeSight } from './tab-sight'
 import { wakeForMoves } from './tab-wake'
 import { applyPageVariables } from './tab-page-variables'
 import { freeGoalSpace, holdGoalSpace, setStatusStep } from './tab-goal-place'
@@ -43,12 +44,10 @@ const LOADING_DELAY_MS = 300
 function App({
   lists,
   prs,
-  folds,
   status,
 }: {
   lists: Lists | null
   prs: DrawnPrs | null
-  folds: DrawnFolds
   status: DrawnStatus | null
 }): ComponentChildren {
   if (!tabState.view || !lists)
@@ -76,15 +75,18 @@ function App({
       {tabState.ui.isHelpShown ? (
         <HelpPage version={helpVersionText(VERSION, v.isNextBuild === true)} />
       ) : shown === 'needsYou' ? (
-        <NeedsYou v={v} lists={lists} folds={folds} now={now} />
+        <NeedsYou v={v} lists={lists} now={now} />
       ) : shown === 'findings' ? (
-        <Findings v={v} lists={lists} folds={folds} now={now} />
+        <Findings v={v} lists={lists} now={now} />
       ) : shown === 'prs' ? (
         prs ? (
-          <Prs v={v} prs={prs} fold={folds.pr ?? NO_FOLD} now={now} />
+          <Prs v={v} prs={prs} now={now} />
         ) : null
       ) : (
-        <StatusTab v={v} drawn={status ?? { head: [], fold: [], goal: [], later: [], rows: [], folded: {} }} />
+        <StatusTab
+          v={v}
+          drawn={status ?? { bar: [], head: [], milestonesLine: [], goal: [], later: [], rows: [], folded: {} }}
+        />
       )}
       <footer>
         {tabState.isDemo || !DEMO_BUTTON ? null : (
@@ -118,20 +120,12 @@ function draw() {
   const step = tabState.view ? stepLists(tabState.view) : null
   tabState.lastLists = step?.lists ?? null
   tabState.lastPrs = step?.prs ?? null
-  tabState.lastFolds = step?.folds ?? null
   tabState.lastStatus = step?.status ?? null
   tabState.lastBanners = step?.banners ?? null
   tabState.lastCounts = step?.counts ?? null
   holdSpaces(step?.drawnAt ?? Date.now())
   setStatusStep()
-  const app = () => (
-    <App
-      lists={tabState.lastLists}
-      prs={tabState.lastPrs}
-      folds={tabState.lastFolds ?? {}}
-      status={tabState.lastStatus}
-    />
-  )
+  const app = () => <App lists={tabState.lastLists} prs={tabState.lastPrs} status={tabState.lastStatus} />
   render(app(), root)
   if (settleAnswers(root)) render(app(), root)
   wakeForMoves()
@@ -165,15 +159,34 @@ const watchAnswers = watchAnswerWidths(root, draw, instanceAbort.signal)
 
 /** Notes the Status subject rows on screen now, while the tab shows the real Status, for the look under way. The demo's ids name sample rows. */
 function noteStatusInView() {
-  if (!tabState.isActive || tabState.isDemo || tabState.ui.tab !== 'overview' || tabState.ui.isHelpShown) return
-  const rows = Array.from(root.querySelectorAll(`[${SUBJECTS_ATTRIBUTE}]`), el => ({
-    subjects: el.getAttribute(SUBJECTS_ATTRIBUTE) ?? '',
+  const isVisibleStatus =
+    tabState.isActive &&
+    document.visibilityState === 'visible' &&
+    !tabState.isDemo &&
+    tabState.ui.tab === 'overview' &&
+    !tabState.ui.isHelpShown
+  if (!isVisibleStatus) return
+  const rows = Array.from(root.querySelectorAll(`[${WORK_ATTRIBUTE}]`), el => ({
+    work: el.getAttribute(WORK_ATTRIBUTE) ?? '',
     top: el.getBoundingClientRect().top,
   }))
   noteShownRows(rowsInView(rows, window.innerHeight), Date.now())
 }
 window.addEventListener('scroll', noteStatusInView, { passive: true, signal: instanceAbort.signal })
 window.addEventListener('resize', noteStatusInView, { passive: true, signal: instanceAbort.signal })
+
+// The second or later click of a multiple click presses no button or link, since the first may have moved another
+// one under the pointer. A key's click counts 0.
+document.addEventListener(
+  'click',
+  e => {
+    const isSecondClick = e.detail > 1
+    if (!isSecondClick || !(e.target instanceof Element) || !e.target.closest('button, a, [role="button"]')) return
+    e.preventDefault()
+    e.stopPropagation()
+  },
+  { capture: true, signal: instanceAbort.signal },
+)
 
 let pressedAt: { x: number; y: number } | null = null
 document.addEventListener(
@@ -297,14 +310,17 @@ function initialize(): Promise<boolean> {
   )
     .then(r => {
       if (tabState.isDisposed) return false
-      hostContext = (r as { hostContext?: Parameters<typeof applyHost>[0] } | undefined)?.hostContext ?? {}
+      const init = r as
+        { hostContext?: Parameters<typeof applyHost>[0]; hostCapabilities?: Record<string, unknown> } | undefined
+      hostContext = init?.hostContext ?? {}
+      tabState.hostCapabilities = init?.hostCapabilities ?? {}
       tabState.isConnected = true
       startConnected()
       return true
     })
     .catch(() => {
       if (tabState.isActive && !tabState.isDisposed) {
-        tabState.readError = 'The inbox could not connect to Codex.'
+        tabState.readError = TAB_CONFIG.connectError
         draw()
       }
       return false
@@ -339,6 +355,7 @@ async function preparePage(kept: Kept): Promise<boolean> {
 function activatePage(kept: Kept) {
   if (tabState.isDisposed || !handoff || handoff.aborted) throw new Error('The new page stopped.')
   restoreState(kept)
+  takeSight()
   redrawView()
   tabState.isActive = true
   applyPageVariables()
@@ -347,7 +364,14 @@ function activatePage(kept: Kept) {
   endPageSwitch()
 }
 
-if (handoff) handoff.ready({ initialize, prepare: preparePage, activate: activatePage, start: startPage, dispose })
+if (handoff)
+  handoff.ready({
+    initialize,
+    prepare: preparePage,
+    activate: activatePage,
+    start: startPage,
+    dispose: () => (clearDelivered(), dispose()),
+  })
 else {
   applyPageVariables()
   if (!restoreState()) openFresh()

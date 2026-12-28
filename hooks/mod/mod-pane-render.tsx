@@ -12,7 +12,7 @@ import { matchPaneEscape, paneDrawnOnDesktop, paneOpened } from './mod-pane-open
 import { followRailOffset, scrollToOpenRow } from './mod-pane-scroll'
 import { keepBuild, paneInputs, paneVersions, placedAgain } from './mod-pane-reuse'
 import type { Mod } from './mod-ports'
-import { cancelUndoScroll, paneState } from './mod-state'
+import { cancelUndoScroll, mod, paneState } from './mod-state'
 import { currentOwner } from './mod-sessions'
 import { applyUiEvents, hostFactsOf } from './mod-ui'
 import { landTerminalFrame } from './mod-ui-loop'
@@ -46,7 +46,7 @@ import { paneText } from '../pane/pane-text'
 import { prBlockRows, threadSentIn } from '../../core/view/pr-rows'
 import { prNeedsYou } from '../../core/domain/prs'
 import { NEEDS_YOU_GROUPS } from '../../core/view/rows'
-import { statusKeyRows, statusSelected } from '../../core/view/status-keys'
+import { goalEditOf, statusKeyRows, statusSelected } from '../../core/view/status-keys'
 import { isRowTab, type ShownTab, shownTabs, tabBadge } from '../../core/view/tabs'
 import { glued } from '../pane/terminal-text'
 import { cellWidth } from '../../core/domain/text'
@@ -85,8 +85,8 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
   const blankLine: 0 | 1 = isInline ? 0 : 1
   const space =
     look === 'desktop'
-      ? { rowPad: 2 * DESKTOP_ROW_PAD, settledPad: 2 * DESKTOP_ROW_PAD, buttonGap: 1, isFoldGapped: false }
-      : { rowPad: blankLine, settledPad: 0, buttonGap: 2, isFoldGapped: true }
+      ? { rowPad: 2 * DESKTOP_ROW_PAD, settledPad: 2 * DESKTOP_ROW_PAD, buttonGap: 1 }
+      : { rowPad: blankLine, settledPad: 0, buttonGap: 2 }
   const [reads, theme, termProgram, , versions, askedAt] = await Promise.all([
     drawnReads(m),
     m.atoms.theme.read(),
@@ -116,8 +116,7 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
   // A collapse the person made draws at once, before its save reaches the view, and so does a reply's Send.
   const view = withUnshownReplies({ ...drawn.view, collapsed: collapsedOf(ui, drawn.view) }, ui.pressesOut)
   if (look === 'terminal') landTerminalFrame(m, ui, view, now)
-  const { typing, drafts, unfolded, isHelpShown, optionsShown, statusSelection, statusUnfolded, statusEarlier } = ui
-  const { closedAll } = ui
+  const { typing, drafts, isHelpShown, optionsShown, statusSelection, statusUnfolded } = ui
   const shownTab: ShownTab = ui.tab
   const tab: Tab = isRowTab(shownTab) ? shownTab : 'needsYou'
   const isStatusShown = shownTab === 'overview'
@@ -151,7 +150,7 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
   const raiseEdge = { dimColor: false, color: pal.raised, inverse: false }
 
   const client: PaneClient = hasClient ? { hasClient: true, elements } : { hasClient: false, elements }
-  const handlers = paneHandlers(m)
+  const handlers = paneHandlers(m, e.surface)
   const isThreadSent = threadSentIn(lastActions)
   const presses = { lastActions, turns, now }
   const shownError = footerError(shownTab, view.status, view.statusPage)
@@ -171,6 +170,7 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
     Markdown,
     Input,
     look,
+    release: mod.engineRelease,
     isNarrowDesktop,
     isAgeInSide,
     isAgeDropped,
@@ -188,11 +188,9 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
     isUnread,
     now,
     typing,
+    goalEdit: goalEditOf(ui),
     drafts,
-    unfolded,
-    closedAll,
     statusUnfolded,
-    statusEarlier,
     isHelpShown,
     optionsShown,
     termProgram,
@@ -257,13 +255,10 @@ export async function paneTree(m: Mod, e: RenderInput<'Pane'>, elements: Element
   const isRowGuarded = (rowId: string) => !isStatusShown && isGuardedRow(ui, tab, rowId, now)
   const isStatusUnfolded = (id: string) => statusUnfolded.includes(id)
   const isStatusCollapsed = (id: string) => view.collapsed.includes(id)
-  const earlierPresses = (id: string) => statusEarlier[id] ?? 0
   const statusKeyRow = isStatusShown
-    ? statusSelected(view.statusPage, statusSelection, isStatusUnfolded, isStatusCollapsed, earlierPresses)
+    ? statusSelected(view.statusPage, statusSelection, isStatusUnfolded, isStatusCollapsed)
     : null
-  const statusPressRows = isStatusShown
-    ? statusKeyRows(view.statusPage, isStatusUnfolded, isStatusCollapsed, earlierPresses)
-    : []
+  const statusPressRows = isStatusShown ? statusKeyRows(view.statusPage, isStatusUnfolded, isStatusCollapsed) : []
 
   const keyFns = paneRowKeys({ ...shared, listColumns, isRowGuarded }, handlers)
   const { keyBindings, rowActions } = keyFns

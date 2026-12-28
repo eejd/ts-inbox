@@ -4,17 +4,19 @@ import type { RowView } from './rows'
 /**
  * The parts an open question, task or finding row draws, top to bottom, each one block of lines.
  * - `title`: the title's line, with its age.
- * - `titleStatus`: the status the Herdr look draws on its own lines under the title. The other looks draw it in the
- *   title's line.
+ * - `titleStatus`: the status the Herdr look draws on its own lines under the title. The terminal and desktop looks draw
+ *   a failed send there, and any other status in the title's line, where the Codex tab and omp draw every one.
  * - `holdsUp`, `context`, `earlier`: the Holds up line, why the agent asked, and the person's earlier answer.
  * - `detail`, `file`: a finding's detail and its relevant file.
  * - `answer`, `note`: one answer's button, stacked, and the note under it.
  * - `answers`, `reason`: the answers side by side on one line, and the recommendation's reason under them.
- * - `status`: the status lines above the buttons, such as a hand-off's note or a press's status.
+ * - `status`: the status lines above the buttons, such as a hand-off's note.
  * - `buttons`: the row's other buttons, with its follow-ups, which wrap with them as one line.
  * - `field`: the reply field with its Send and Cancel, in place of the buttons.
  * - `result`: a press's status under the buttons that were pressed.
  * - `copy`: the Codex tab's box to copy from when the clipboard failed.
+ * A PR row's lines under its title, such as a comment and its reply, are `prText`, and the line that names the session
+ * a row came from is `from`. `rowParts` lists neither.
  */
 export const ROW_PARTS = [
   'title',
@@ -35,16 +37,35 @@ export const ROW_PARTS = [
   'copy',
 ] as const
 
-export type RowPart = (typeof ROW_PARTS)[number]
+export type RowPart = (typeof ROW_PARTS)[number] | 'prText' | 'from'
 
 /**
  * The parts of an open row that draw at the supporting text level of `core/view/tones.ts`: the Holds up line, why the
- * agent asked, and each answer's note or the recommendation's reason. The other lines under the title draw muted.
+ * agent asked, a finding's detail, and each answer's note or the recommendation's reason. A PR row's lines take their own
+ * colors, and the other lines under the title draw muted.
  */
-const SUPPORTING_PARTS: readonly RowPart[] = ['holdsUp', 'context', 'note', 'reason']
+const SUPPORTING_PARTS: readonly RowPart[] = ['holdsUp', 'context', 'detail', 'note', 'reason']
 
 /** Whether `part` draws at the supporting text level, a step brighter than muted. */
 export const isSupportingPart = (part: RowPart): boolean => SUPPORTING_PARTS.includes(part)
+
+/** The title and the text that explains it, which share the row's left edge. */
+const TITLE_LEVEL_PARTS: readonly RowPart[] = [
+  'title',
+  'titleStatus',
+  'holdsUp',
+  'context',
+  'earlier',
+  'detail',
+  'file',
+  'prText',
+]
+
+/**
+ * Whether `part` sits one step in from the row's title: what the person can act on, and the lines that go with it. Each
+ * look draws the step with `openRowColumns` or `openRowCells` in `core/view/layout.ts`.
+ */
+export const isSteppedIn = (part: RowPart): boolean => !TITLE_LEVEL_PARTS.includes(part)
 
 /**
  * The steps of the scale a gap between two parts takes. `inside` and `list` join two parts into one group, as a title
@@ -81,7 +102,9 @@ const GAP_ABOVE: Record<Exclude<RowPart, 'title'>, (above: RowPart) => PartGap> 
   holdsUp: () => UNDER_TITLE,
   context: above => (TITLE_PARTS.includes(above) ? UNDER_TITLE : gap('child')),
   earlier: above => (TITLE_PARTS.includes(above) ? UNDER_TITLE : gap('child')),
-  detail: () => UNDER_TITLE,
+  detail: () => gap('list'),
+  prText: () => UNDER_TITLE,
+  from: above => (TITLE_PARTS.includes(above) ? UNDER_TITLE : gap('child')),
   file: above => (above === 'detail' ? gap('list') : UNDER_TITLE),
   answer: above =>
     TITLE_PARTS.includes(above) ? gap('control') : above === 'answer' || above === 'note' ? gap('item') : gap('child'),
@@ -116,15 +139,6 @@ export function partRows(above: RowPart, below: Exclude<RowPart, 'title'>, isDoc
  * under the title.
  */
 export const COLLAPSED_TITLE_LINES = 2
-
-/**
- * The blank rows the docked terminal draws above a Closed fold: one in all, as after a collapsed row. `hasSpaceAbove`
- * says the space is drawn already: by an open row above, which draws a blank row of its own under its text, or by the
- * gap above a section the fold starts.
- */
-export function foldGapRows(hasSpaceAbove: boolean, isDocked: boolean): number {
-  return isDocked && !hasSpaceAbove ? 1 : 0
-}
 
 /** How a row draws its answers: stacked, each with or without its note, or side by side, with or without a reason. */
 export type AnswersForm = { is: 'stacked'; hasNotes: boolean[] } | { is: 'side by side'; hasReason: boolean }

@@ -18,7 +18,7 @@ export function systemText(host: Host): string {
 Input:
 - <open>: items still waiting on the person, as id | kind | label | ask | options | rec | design
 - <findings>: findings the agent recorded for the person to review later, outside the current task, each with an id
-- <decided>: items and findings the person already settled, and how. Never add one of these again as NEW, even when the reply asks it again in other words.
+- <decided>: items and findings the person already settled, and how. Never add one of these again as NEW when the reply asks the same thing in other words or gives a new reason for it. A question that asks about a different problem, or adds a wider scope or target the settled ask did not name, is new.
 - <person>: what the person just sent, and the commands they ran themselves: "$ cmd" for a shell command, with its output, and "/name" for a slash command
 - <activity>: what the agent did this turn (files edited, commands, URLs)
 - <reply>: what the agent said this turn, in order
@@ -84,16 +84,18 @@ export function ledgerBlocks(ledger: Ledger): string[] {
   ]
 }
 
-export function buildPrompt(ledger: Ledger, ex: Exchange): string {
+export function exchangeBlocks(ex: Exchange): string[] {
   const person = personText(ex.person, ex.trigger)
 
   return [
-    ...ledgerBlocks(ledger),
     `<person>${NL}${clipMiddle(person, 4000, 1500)}${NL}</person>`,
     `<activity>${NL}${clipMiddle(ex.activity.join(NL), 2500, 500)}${NL}</activity>`,
-    `<reply>${NL}${clipMiddle(numberBlocks(ex.reply), 12000, 4000)}${NL}</reply>`,
-    `<screen>${NL}${ex.screen}${NL}</screen>`,
-  ].join(NL)
+    `<reply>${NL}${clipMiddle(numberBlocks(ex.reply), 40000, 12000)}${NL}</reply>`,
+  ]
+}
+
+export function buildPrompt(ledger: Ledger, ex: Exchange): string {
+  return [...ledgerBlocks(ledger), ...exchangeBlocks(ex), `<screen>${NL}${ex.screen}${NL}</screen>`].join(NL)
 }
 
 export function personText(person: string | null, trigger: string | null): string {

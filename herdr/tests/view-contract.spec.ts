@@ -16,10 +16,18 @@ const { layoutAtRest } = await import('./frames')
 const { readSession } = await import('../../core/remote/herdr-read')
 const { screenOf } = await import('../src/screen')
 const { bannerEl } = await import('../src/paint-chrome')
+const { EDGE } = await import('../src/paint-theme')
 
 const DAY = 86_400_000
 const THEME = new Proxy({}, { get: () => '#808080' }) as never
-const FOLLOWED: Followed = { is: 'session', terminal: 't1', sessionId: 's1', machine: null, appHome: null }
+const FOLLOWED: Followed = {
+  is: 'session',
+  terminal: 't1',
+  sessionId: 's1',
+  machine: null,
+  appHome: null,
+  agent: 'Claude',
+}
 const HOLDS = { ...NO_HOLDS, shownSince: NOW - DAY }
 
 const isWordOfPieces = (n: Painted) =>
@@ -40,7 +48,7 @@ function drawn(session: Session, ui: LookUi) {
   let list: Painted = anyNode
   while (list.parent) list = list.parent
   const banners = columnOf(
-    screen.banners.map(b => bannerEl(b, THEME)),
+    screen.banners.map(b => bannerEl(b, { t: THEME, edge: EDGE })),
     '20px',
   )
   const text = [list, banners].flatMap(textsOf).join(' ')

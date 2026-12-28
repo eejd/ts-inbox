@@ -281,7 +281,7 @@ test('the Codex tab draws the Status page from a release build’s view, and new
     const withGoal = applyStatus(
       state.ledger.overview,
       parseStatus(
-        'NEW: working | Status page | drawn\nNEW: queued | Tab label | not started\nGOAL: Status tab shipped | done Page; queued Label',
+        'NEW: working | Status page | drawn\nNEW: queued | Tab label | not started\nGOAL: Status tab shipped | working Page; queued Label',
       )!,
       now,
       new Set(),
@@ -298,7 +298,7 @@ test('the Codex tab draws the Status page from a release build’s view, and new
     assert.equal(root.querySelector('.goal-heading')?.textContent, 'GoalEdit·Remove')
     assert.deepEqual(
       [...root.querySelectorAll('.status-head.goal > *')].map(e => e.textContent),
-      ['Status tab shipped', 'Now: Drawing the Status in the Codex tab'],
+      ['Status tab shipped', '', 'Now: Drawing the Status in the Codex tab'],
     )
     assert.deepEqual(
       [...root.querySelectorAll('.milestone-group')].map(e => e.className),
@@ -307,14 +307,19 @@ test('the Codex tab draws the Status page from a release build’s view, and new
     context.mock.timers.tick(ROW_STATE_MS.leaving + 100)
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.ok(root.querySelector('.part-title') === null)
-    assert.deepEqual(buttons(), ['Edit', 'Remove'])
+    assert.deepEqual(buttons(), ['Edit', 'Remove', '4 more open'])
     await click('Edit')
     assert.equal((root.querySelector('#type-goal') as HTMLTextAreaElement | null)?.value, 'Status tab shipped')
     assert.ok(root.querySelector('.status-head.goal h1') === null)
     assert.equal(root.querySelector('.goal-heading')?.textContent, 'Goal')
+    context.mock.timers.tick(ROW_STATE_MS.leaving + 100)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.ok(root.querySelector('.goal-bar') === null)
     await click('Cancel')
+    assert.ok(root.querySelector('.goal-bar') !== null)
     assert.ok(root.querySelector('#type-goal') === null)
     assert.equal(root.querySelector('.status-head.goal h1')?.textContent, 'Status tab shipped')
+    await click('4 more open')
 
     state.ledger = {
       ...state.ledger,
@@ -340,6 +345,10 @@ test('the Codex tab draws the Status page from a release build’s view, and new
     const parentName = () => root.querySelector('.parent-name') as HTMLElement
     assert.match(parentName().textContent ?? '', /^Status page\s*$/)
     assert.ok(rowNames().includes('Read the draw code'))
+    const pressesBefore = presses.length
+    parentName().dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 }) as unknown as Event)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(presses.length, pressesBefore, 'the second click of a double-click folds no named work')
     parentName().click()
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(presses.at(-1), { action: 'collapse', id: 's4', isCollapsed: true })

@@ -4,12 +4,11 @@ import type { RowBlock } from './blocks'
 import type { RowMotion } from './motion'
 import type { Paint } from './paint-theme'
 import { fadeEl } from './paint-parts'
-import { contentBoxId } from './paint-space'
+import { contentBoxId } from './box-heights'
 import { panelId } from './heights'
 
 /**
- * `el` fading as the row's panel fades while the row opens or closes. The trunk beside a wrapped title fades with the
- * panel, so the tree comes and goes whole with the lines it joins. The panel of a form a row leaves keeps what it
+ * `el` fading as the row's panel fades while the row opens or closes. The panel of a form a row leaves keeps what it
  * showed while it fades out with that form's lines. A panel that waits for its space shows nothing from its first draw,
  * so a panel the row's former form drew does not fade out under the new form as it fades in. An opening panel fades in
  * once the row's content box, which takes the panel's height when it measures, is nearly open. A panel whose steps are

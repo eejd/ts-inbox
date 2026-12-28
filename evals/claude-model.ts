@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 export const CLAUDE_MODEL = 'sonnet'
 
-/** The `max_tokens` that a capture of the mod's inbox-model call shows on CLI 2.1.353, for the 1,600 the mod asks. */
+/** The `max_tokens` that a capture of the mod's inbox-model call shows on CLI 2.1.354, for the 1,600 the mod asks. */
 export const INBOX_MODEL_MAX_TOKENS = 3648
 
 export type Answer = {
@@ -24,6 +24,8 @@ export type Answer = {
   error?: string | null
   /** The reply ran into the call's output-token cap. The mod applies such a reply and `claude -p` returns none, so asking again fails the same way. */
   isCut?: boolean
+  /** The host runner stopped the call at its own time limit (not a connection, transport, or API error). */
+  isTimedOut?: boolean
 }
 
 const INBOX_MODEL_EFFORT = 'low'
@@ -34,8 +36,8 @@ const MESSAGE_MAX = 300
  * `hooks/mod/mod-host.ts`). A capture of the mod's call shows `max_tokens` 3648 for the 1,600 it asks, no `thinking`
  * field and no environment message. `claude -p` alone sends adaptive thinking, 128,000 tokens and an environment
  * message. The request still differs by an identity line, streaming, an empty tool list, a cache mark on the user
- * message, `cc_entrypoint=sdk-cli` where the mod sends `cli`, and 3 of the mod's 5 betas: it lacks `context-management`
- * and `redact-thinking`.
+ * message, `cc_entrypoint=sdk-cli` where the mod sends `cli`, and its betas: it sends 3 of the mod's 5 (lacking
+ * `context-management` and `redact-thinking`) plus `fallback-credit-2026-06-01`, which the mod does not send.
  */
 const INBOX_MODEL_ENV: Record<string, string> = {
   CLAUDE_CODE_DISABLE_THINKING: '1',
@@ -161,6 +163,7 @@ function ask(
       (err, out, stderr) => {
         const failed: Answer = { text: null, model: null, outputTokens: null }
         const exitError = `claude exited ${err?.code ?? 'with no answer'}: ${stderr.trim().slice(0, MESSAGE_MAX)}`
+        const isTimedOut = Boolean(err?.killed && err?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && !signal?.aborted)
         try {
           const parsed: unknown = JSON.parse(out)
           const events = (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, any>[]
@@ -184,7 +187,8 @@ function ask(
             return resolve({ ...failed, model, outputTokens, costUsd, error, isCut: true })
           }
           const cliError = result?.is_error ? String(result.result).slice(0, MESSAGE_MAX) : null
-          if (err) return resolve({ ...failed, error: cliError ?? exitError })
+          if (err)
+            return resolve({ ...failed, error: cliError ?? exitError, ...(isTimedOut ? { isTimedOut: true } : {}) })
           resolve({
             text: result && cliError === null ? String(result.result) : null,
             model,
@@ -196,7 +200,7 @@ function ask(
             ...(cliError === null ? {} : { error: cliError }),
           })
         } catch {
-          resolve({ ...failed, error: exitError })
+          resolve({ ...failed, error: exitError, ...(isTimedOut ? { isTimedOut: true } : {}) })
         }
       },
     )

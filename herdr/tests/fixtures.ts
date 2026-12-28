@@ -51,6 +51,8 @@ export function demoScreen(sample = readSample()): LookScreen {
     hooksTrust: null,
     pressNote: null,
     pressReading: null,
+    helpers: [],
+    under: null,
   }
 }
 
@@ -64,11 +66,8 @@ export const lookPresses = (read: HeldRead | null, holds: Holds = { ...NO_HOLDS,
 export const uiOn = (tab: ShownTab, changes: Partial<LookUi> = {}): LookUi => ({
   tab,
   selected: null,
-  unfolded: [],
-  closedAll: [],
   optionsShown: [],
   statusUnfolded: [],
-  statusEarlier: {},
   typing: null,
   ...changes,
 })
@@ -140,6 +139,7 @@ export function withQuestion(
 export function outOn(open: Block[], rowId: string, action: string, label: string, kind: PressKind): Block[] {
   const out = {
     pressId: 'p5',
+    sender: 'session' as const,
     uiPressId: 5,
     rowId,
     path: '/x',
@@ -153,7 +153,19 @@ export function outOn(open: Block[], rowId: string, action: string, label: strin
 
   return drawOuts(
     open,
-    [{ ...out, before: '', isWritten: true, waitingSince: NOW, isTaken: false, shown: null, behind: null }],
+    [
+      {
+        ...out,
+        before: '',
+        isStarted: true,
+        isWritten: true,
+        expiresAt: Infinity,
+        waitingSince: NOW,
+        isTaken: false,
+        shown: null,
+        behind: null,
+      },
+    ],
     {},
   )
 }

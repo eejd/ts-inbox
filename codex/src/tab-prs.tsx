@@ -1,11 +1,9 @@
 import { prNumberText } from '../../core/domain/forge'
-import { settledMark, settledLabel } from '../../core/view/rows'
+import { settledMark } from '../../core/view/rows'
 import { Sep } from './tab-parted'
-import { SettledResultPart } from './tab-title-cut'
+import { SettledLine, undoLook } from './tab-settled-line'
 import { bannerOf } from '../../core/view/banners'
 import { emptyTab } from '../../core/view/empty-tab'
-import { PrClosed } from './tab-groups'
-import type { DrawnFold } from './tab-closed-steps'
 import type { SettledState } from '../../core/view/rows'
 import { prBlockActions } from '../../core/view/pr-tab'
 import {
@@ -26,16 +24,20 @@ import type { PrOrderView } from '../../core/view/pr-order'
 import type { PrAction } from '../../core/view/pr-press'
 import type { PrView } from '../../types'
 import type { TabView as View } from './core'
+import { TAB_CONFIG } from './tab-config'
 import { tabState, drawnRows } from './tab-state'
 import { errorOf, pressRow } from './tab-ui'
-import { isUndoing, outOn } from './tab-press'
+import { outOn } from './tab-press'
 import type { Key, Row } from './tab-state'
 import { pendingLocal, pressesOf, prKey, pressTitle } from './tab-rows'
-import { KeyButton, ResultMarkView, GroupTitle, UndoPlace, Banner, EmptyState } from './tab-parts'
+import { KeyButton, ResultMarkView, GroupTitle, Banner, EmptyState } from './tab-parts'
 import { prPressEffect } from '../../core/view/pr-press'
 import type { PrRefreshView } from '../../core/view/pr-refresh'
 import { ListRow } from './tab-list'
+import { STEPPED_IN } from './tab-part-gap'
 import { pressLine } from './tab-pr-lines'
+import { ResultTint } from './tab-title-tint'
+import { ResultText } from './tab-response'
 import type { PressLine } from './tab-pr-lines'
 import { PR_CLEAR_MOTION, PR_GROUPS, prBlockMotion, prGroupMotion, prLineMotion } from './tab-pr-steps'
 import type { DrawnPrBlock, DrawnPrs, PrGroup } from './tab-pr-steps'
@@ -61,7 +63,7 @@ function tabKey(rowId: string, a: PrAction): Key {
   }
 }
 
-function SettledPr({ pr, state }: { pr: PrView; state: SettledState }) {
+function SettledPr({ pr, state, isGoing }: { pr: PrView; state: SettledState; isGoing: boolean }) {
   const id = prMarkId(pr.ref)
   const start = tabState.ui.undoSeen[id] ?? Date.now()
   const error = errorOf(id)
@@ -70,27 +72,21 @@ function SettledPr({ pr, state }: { pr: PrView; state: SettledState }) {
     <div class="row settled">
       <ResultMarkView mark={settledMark(state)} />
       <div class="content">
-        <div class="settled-head">
-          <div class="settled-line parted">
+        <SettledLine
+          title={
             <span class="part what">
               <span class="tone-prs">{prNumberText(pr.ref, pr.number)}</span> {pr.title}
             </span>
-            <SettledResultPart text={settledLabel(state.label, state.delivery, state.reply)} />
-            {error ? (
-              <span class="part tone-error">
-                <Sep />
-                {error}
-              </span>
-            ) : null}
-          </div>
-          <UndoPlace
-            start={start}
-            isUndoing={isUndoing(id)}
-            canUndo={state.canUndo}
-            offersUndo={state.offersUndo}
-            onUndo={by => pressRow({ action: 'pr-undo', ref: pr.ref }, by)}
-          />
-        </div>
+          }
+          state={state}
+          button={{
+            start,
+            look: undoLook(id, state, start, isGoing),
+            isGoing,
+            onUndo: by => pressRow({ action: 'pr-undo', ref: pr.ref }, by),
+          }}
+          error={error}
+        />
       </div>
     </div>
   )
@@ -166,10 +162,12 @@ function PrRefreshLine({ v, refresh }: { v: View; refresh: PrRefreshView }) {
 
 /**
  * A PR block in the form its track draws. A settling block draws its settled line over the body it last drew open,
- * inert, while its height shrinks over it. A block leaving after the view dropped it draws its last form. The body
+ * inert, while its height shrinks over it. A block Undo brings back draws the settled line it leaves over its open form
+ * while that line fades out. A block leaving after the view dropped it draws its last form. The body
  * stays the same element from open to settling, so the rows still moving in it finish their own moves.
  */
 function PrEntry({ b, v, prs, now }: { b: DrawnPrBlock; v: View; prs: DrawnPrs; now: number }) {
+  const id = prMarkId(b.pr.ref)
   const was = b.wasOpen
   const settled = b.state.is === 'settled' ? b.state : null
   const shown = was?.block ?? b
@@ -177,21 +175,30 @@ function PrEntry({ b, v, prs, now }: { b: DrawnPrBlock; v: View; prs: DrawnPrs; 
   const bodyClass = !was ? 'pr-body' : settled ? 'pr-body pr-was-open closing' : 'pr-body closing'
 
   return (
-    <section class="pr-entry" data-motion={prBlockMotion(prMarkId(b.pr.ref))}>
+    <section class={b.leftSettled ? 'pr-entry swaps-form' : 'pr-entry'} data-id={id} data-motion={prBlockMotion(id)}>
       <div class="pr-entry-content">
-        {settled ? <SettledPr key="settled" pr={b.pr} state={settled} /> : <PrHead key="head" v={v} {...shown} />}
+        {settled ? (
+          <SettledPr key="settled" pr={b.pr} state={settled} isGoing={b.isLeaving} />
+        ) : (
+          <PrHead key="head" v={v} {...shown} />
+        )}
         {hasBody ? (
           <div key="body" class={bodyClass} inert={was !== null}>
             <PrBody {...shown} v={v} prs={prs} now={now} tracks={was?.tracks} />
           </div>
         ) : null}
       </div>
+      {b.leftSettled ? (
+        <div class="pr-form-left" inert>
+          <SettledPr pr={b.pr} state={b.leftSettled} isGoing />
+        </div>
+      ) : null}
     </section>
   )
 }
 
 function PrHead({ v, pr }: DrawnPrBlock & { v: View }) {
-  const shown = shownReadiness(pr, prSyncOf(v.sync, pr.ref), threadSentIn(v.lastActions), 'Codex')
+  const shown = shownReadiness(pr, prSyncOf(v.sync, pr.ref), threadSentIn(v.lastActions), TAB_CONFIG.agent)
   const tone = shown ? PR_TONES[shown.status] : null
 
   return (
@@ -239,13 +246,13 @@ function PrBody({
   return (
     <>
       {pr.error ? <div class="pr-status tone-error">{prRefreshFailedText(pr.error)}</div> : null}
-      <div class="pr-actions keys">
+      <div class="pr-actions keys" {...STEPPED_IN}>
         {keys.map(k => (
           <KeyButton k={k} />
         ))}
       </div>
       {line ? (
-        <div data-motion={tracks ? undefined : prLineMotion(id)}>
+        <div data-motion={tracks ? undefined : prLineMotion(id)} {...STEPPED_IN}>
           <PrLine line={line} />
         </div>
       ) : null}
@@ -269,7 +276,11 @@ function PrBody({
 function PrLine({ line }: { line: PressLine }) {
   return (
     <div class={line.tone === 'muted' ? 'pr-last muted' : 'pr-last'}>
-      {line.tone === 'muted' ? line.text : <span class={`tone-${line.tone}`}>{line.text}</span>}
+      <span class={line.tone === 'muted' ? undefined : `tone-${line.tone}`}>
+        <ResultTint id={line.id} f={line.result}>
+          <ResultText text={line.text} />
+        </ResultTint>
+      </span>
       {line.age ? <span class="age">{line.age}</span> : null}
     </div>
   )
@@ -313,12 +324,12 @@ function PrRows({
   )
 }
 
-export function Prs({ v, prs, fold, now }: { v: View; prs: DrawnPrs; fold: DrawnFold; now: number }) {
+export function Prs({ v, prs, now }: { v: View; prs: DrawnPrs; now: number }) {
   const ghNotice = ghNoticeOf(v.prs.gh)
   const empty = emptyTab(v, {
     tab: 'prs',
     place: 'chat',
-    drawn: prs.blocks.length + fold.total,
+    drawn: prs.blocks.length,
     isFetchingPrs: v.isFetchingPrs,
   })
   if (empty)
@@ -361,7 +372,7 @@ export function Prs({ v, prs, fold, now }: { v: View; prs: DrawnPrs; fold: Drawn
         ...(b.pr.ref === othersRef
           ? [
               <section key="other-prs" class="other-prs">
-                <div class="group-title unmarked muted">{OTHER_PRS_TEXT}</div>
+                <div class="group-title muted">{OTHER_PRS_TEXT}</div>
               </section>,
             ]
           : []),
@@ -369,10 +380,9 @@ export function Prs({ v, prs, fold, now }: { v: View; prs: DrawnPrs; fold: Drawn
       ])}
       {v.prs.olderText ? (
         <section class="older-prs">
-          <div class="group-title unmarked muted">{v.prs.olderText}</div>
+          <div class="group-title muted">{v.prs.olderText}</div>
         </section>
       ) : null}
-      <PrClosed v={v} prs={prs} fold={fold} now={now} />
     </main>
   )
 }

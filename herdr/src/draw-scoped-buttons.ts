@@ -3,16 +3,17 @@ import type { Precondition } from '../../core/domain/preconditions'
 import type { RowPress } from '../../core/domain/presses'
 import { sessionDisplayName, type SessionKey } from '../../core/domain/session-tree'
 import type { PrPress } from '../../core/view/pr-press'
+import { rowFromText, type RowFrom } from '../../core/view/scoped-from'
 import type { ScopedPlanButton } from '../../core/view/scoped-plan'
-import type { Button } from './blocks'
-import { button } from './blocks'
+import type { BodyLine, Button } from './blocks'
+import { button, GO_THERE } from './blocks'
 import type { ScopedActionTarget } from './draw-scoped'
-import type { CachedSession } from './herdr-provider'
 import { outAction } from './out'
+import type { RowSession } from './row-inputs'
 import type { HereEffect } from './run-here'
 
 /** Whether this button's own press is out, as the shared plans' `isOut` says, so a row's other buttons stay pressable. */
-function isPressOut(rowId: string, press: RowPress | PrPress, entry: CachedSession | undefined): boolean {
+function isPressOut(rowId: string, press: RowPress | PrPress, entry: RowSession | undefined): boolean {
   return entry?.queue.outs.some(o => o.rowId === rowId && !o.shown && o.action === outAction(press)) ?? false
 }
 
@@ -23,6 +24,12 @@ function pressKindOf(press: RowPress | PrPress): 'handoff' | 'local' | 'mark' | 
   if (press.action === 'pr-open') return 'local'
   return HANDOFF_PRESSES.has(press.action) ? 'handoff' : 'mark'
 }
+
+/** What an empty reply field on a row of session `name` reads. */
+export const replyHintTo = (name: string): string => `Reply to ${sessionDisplayName(name)}…`
+
+/** The id of the button of a scoped row's answer `n`, in the plan's order. */
+export const answerButtonId = (rowKey: string, n: number): string => `${rowKey} opt-${n}`
 
 /**
  * Draws a scoped row's planned buttons, in the plan's order with the plan's keys, and registers what each one does.
@@ -36,17 +43,19 @@ export function plannedButtons(
     rowId: string
     sessionKey: SessionKey
     sessionName: string
-    entry: CachedSession | undefined
+    entry: RowSession | undefined
     preconditions: Precondition[]
     actions: Map<string, ScopedActionTarget>
     openUrl?: string
     prNumber?: number
+    /** Whether the row draws its answers on a tree, in place of its line of buttons. */
+    isTreeDrawn?: boolean
   },
 ): Button[] {
   const { rowKey, entry, actions } = o
   let answers = 0
   const idOf = (press: RowPress | PrPress): string =>
-    press.action === 'answer' ? `${rowKey} opt-${answers++}` : `${rowKey} ${press.action}`
+    press.action === 'answer' ? answerButtonId(rowKey, answers++) : `${rowKey} ${press.action}`
 
   return planned.map((step): Button => {
     const hotkey = step.hotkey ?? undefined
@@ -56,20 +65,25 @@ export function plannedButtons(
           `${rowKey} reply`,
           step.label,
           step.emphasis,
-          { is: 'type', rowId: o.blockId, text: '', hint: `Reply to ${sessionDisplayName(o.sessionName)}…` },
+          { is: 'type', rowId: o.blockId, text: '', hint: replyHintTo(o.sessionName) },
           hotkey,
         ),
       }
+    if (step.is === 'all-options')
+      return button(`${rowKey} all-options`, step.label, step.emphasis, {
+        is: 'view',
+        change: { showOptions: o.blockId },
+      })
     if (step.is === 'go-to-session') {
       const id = `${rowKey} session`
       actions.set(id, {
         id,
         sessionKey: o.sessionKey,
-        label: step.label,
+        label: GO_THERE,
         preconditions: [],
         focusTerminal: entry?.terminal,
       })
-      return button(id, step.label, step.emphasis, { is: 'focusTerminal' }, hotkey)
+      return button(id, GO_THERE, step.emphasis, { is: 'focusTerminal' }, hotkey)
     }
     const { press, label, emphasis } = step
     const id = idOf(press)
@@ -88,15 +102,23 @@ export function plannedButtons(
     return {
       ...button(id, label, emphasis, { is: 'press', press, effects: opens, kind: pressKindOf(press) }, hotkey),
       isOut: step.pending || isPressOut(press.action === 'resume' ? 'session' : o.rowId, press, entry),
+      ...(press.action === 'answer' && o.isTreeDrawn ? { isOption: true as const } : {}),
       ...(step.unmarkedLabel !== undefined ? { unmarkedLabel: step.unmarkedLabel } : {}),
     }
   })
 }
 
+/** The "From" line an open row draws above its buttons. It takes no press, since the row is answered where it stands. */
+export function fromLines(from: RowFrom): BodyLine[] {
+  const text = rowFromText(from)
+
+  return text === null ? [] : [{ part: 'from', text, tone: 'muted', from }]
+}
+
 export function rowPreconditions(
   rowId: string,
   rowVersion: string | null | undefined,
-  entry: CachedSession | undefined,
+  entry: RowSession | undefined,
 ): Precondition[] {
   const version = rowVersion ?? entry?.view?.drawnVersions.rows[rowId]
   return version ? [{ kind: 'row-version', row: rowId, version }] : []

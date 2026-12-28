@@ -11,22 +11,22 @@ import { bandCounts, bandIdleText, isSignInOnCountLine, nothingMark } from '../.
 import { footerError } from '../../core/view/view'
 import { withReadFailed } from '../../core/view/sync-state'
 import { statusSelected } from '../../core/view/status-keys'
-import { seenSubjectIds } from '../../core/view/status-page'
+import { seenWorkIds } from '../../core/view/status-page'
 import { noticeOf } from '../../core/view/ui-controller'
 import { shownTab } from '../../core/view/ui-controller-tabs'
 import { freshUi } from '../../core/view/ui-controller-types'
 import type { LookConfig, UiState } from '../../core/view/ui-controller-types'
-import { bannerLines, boxed, drawLine, herdrAskKeyLines, leadPaint, paintMark } from './panel-draw'
+import { bannerLines, boxed, drawLine, herdrAskKeyLines, paintMark } from './panel-draw'
 import type { Draw } from './panel-draw'
 import { entriesOf } from './panel-entries'
 import { selectedLine, withShared, withUnshownChanges } from './panel-keys'
 import { AGENT, STOP_ID, linesOf } from './panel-lines'
 import { herdrAskBanner } from '../../core/remote/herdr-ask'
 import type { HerdrAsk } from '../../core/remote/herdr-ask'
-import { drawGoalPart, goalPartId, goalPartSubjects, workRowLines } from './panel-goal'
-import { drawPageRow, PAGE_MARK_AT, PAGE_TEXT_AT, pageNesting } from './panel-page'
+import { drawGoalPart, goalPartId, goalPartWorkIds, workRowLines } from './panel-goal'
+import { drawPageRow, PAGE_MARK_AT, PAGE_TEXT_AT, pageStep } from './panel-page'
 import { footer, pageWindow, pageWindowLines, scrolled, tabBar } from './panel-tabs'
-import { collapsedIn, earlierPressesOf, fit, indented, spread } from './panel-text'
+import { collapsedIn, fit, indented, spread } from './panel-text'
 
 /** Runs Resume through the session's host. The panel runs it, so the controller never sees it. */
 type ResumePress = { action: 'resume' }
@@ -87,7 +87,12 @@ export type Style = {
 }
 
 /** How omp draws what the shared controller times. Each value is a difference on purpose in docs/looks.md. */
-export const OMP_LOOK: LookConfig = { runningMarks: 'frames', titleTint: 'steps', undoClock: 'session' }
+export const OMP_LOOK: LookConfig = {
+  runningMarks: 'frames',
+  titleTint: 'steps',
+  undoClock: 'session',
+  countsClicks: false,
+}
 
 /** What the panel keeps besides the shared controller's state. */
 type PanelLocal = {
@@ -165,9 +170,9 @@ export function drawPanel(
     width,
     now,
     style,
-    nesting: pageNesting(width, screen.view.statusPage.goal?.isMet === true),
+    step: pageStep(width, screen.view.statusPage.goal?.isMet === true),
   }
-  const entries = entriesOf(screen, ui, ui.tab, now, d.nesting.isDoneFoldLevel)
+  const entries = entriesOf(screen, ui, ui.tab, now)
   const selected = selectedLine(linesOf(entries), ui)
   const rule = style.dim('─'.repeat(width))
   const error = footerError(ui.tab, screen.view.status, screen.view.statusPage)
@@ -201,18 +206,17 @@ export function drawPanel(
           ui.statusSelection,
           id => ui.statusUnfolded.includes(id),
           collapsedIn(screen.view),
-          earlierPressesOf(ui),
         )
   let pageSelectedAt: number[] | null = null
-  /** The line each subject a Status row stands for starts on. */
+  /** The line each subject and delegate a Status row stands for starts on. */
   const subjectAt: [string, number][] = []
   for (const e of entries) {
     if (e.kind === 'heading') {
-      const title = `${' '.repeat(1 + (e.at ?? 0))}${e.mark ? `${leadPaint(e.mark, e.mark.text, style)} ` : ''}${style.bold(e.text)}${e.count ? style.dim(` · ${e.count}`) : ''}`
+      const title = `${' '.repeat(1 + (e.at ?? 0))}${style.bold(e.text)}${e.count ? style.dim(` ${e.count}`) : ''}`
       body.push(e.aside ? spread(title, `${style.dim(e.aside)} `, width) : title)
     } else if (e.kind === 'page' || e.kind === 'goal') {
       const start = body.length
-      const seen = e.kind === 'page' ? seenSubjectIds(e.row) : goalPartSubjects(e.part)
+      const seen = e.kind === 'page' ? seenWorkIds(e.row) : goalPartWorkIds(e.part)
       subjectAt.push(...seen.map(id => [id, start] as [string, number]))
       const id = e.kind === 'page' ? e.row.id : goalPartId(e.part)
       const isSelected = id !== null && id === pageSelected?.id
