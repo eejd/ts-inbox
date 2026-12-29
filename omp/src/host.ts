@@ -53,6 +53,7 @@ import { ompDelegateReader, sessionCalls } from './host-sessions'
 import { toolAnswerer } from './host-tools'
 import { MESSAGE_TYPE, turnHandlers } from './host-turns'
 import { shownLine } from './omp-messages'
+import { ANSWERING_CHANNEL, ASKS_CHANNEL } from './ask-changes'
 
 const INBOX_MODEL_TIMEOUT_MS = 120_000
 
@@ -262,6 +263,8 @@ export function createInbox(pi: ExtensionAPI, deps: HostDeps = defaultDeps): Inb
         { customType: MESSAGE_TYPE, content: notes.join('\n\n'), display: false, attribution: 'agent' },
         { deliverAs: 'nextTurn' },
       ),
+    announceAsks: changes => pi.events.emit(ASKS_CHANNEL, changes),
+    announceAnswer: answer => pi.events.emit(ANSWERING_CHANNEL, answer),
   }
   const sessions = sessionCalls(context)
   const answerTool = toolAnswerer(context, sessions)

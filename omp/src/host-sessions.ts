@@ -44,6 +44,7 @@ import { OMP } from './texts'
 import { sessionIdOf, sessionOwner } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
 import { conversationOf } from './omp-messages'
+import { askChanges, awaitingVerdict, firstRefusal, offerAnswers, VERDICT_MS } from './ask-changes'
 
 /** Added to the settle window so the timer fires after the window has fully passed. */
 const WAKE_MARGIN_MS = 250
@@ -102,20 +103,23 @@ export function sessionCalls(context: HostContext) {
     reportCounts(id)
   }
 
-  const change = async (id: string, fn: Parameters<typeof updateState>[2]) => {
+  const change = async (id: string, fn: Parameters<typeof updateState>[2], isAnnounced = true) => {
     let isChanged = false
+    let asks: ReturnType<typeof askChanges> = null
     const saved = await updateState(
       dir,
       id,
       async current => {
         const changed = await fn(current)
         isChanged = changed !== current
+        asks = isAnnounced ? askChanges(id, current, changed) : null
 
         return changed
       },
       deps.now,
     )
     if (isChanged) notifyChanged(id)
+    if (asks) context.announceAsks(asks)
 
     return saved
   }
@@ -260,6 +264,17 @@ export function sessionCalls(context: HostContext) {
     return isTaken
   }
 
+  /** Waits for the verdicts on the answers a message carries. Returns why it must not go, or null. */
+  async function refusal(ctx: OmpContext, id: string, s: OmpState, deliveryId: string): Promise<string | null> {
+    const verdicts = offerAnswers(id, s, deliveryId, context.announceAnswer)
+    if (verdicts.length === 0) return null
+    const late = Promise.withResolvers<void>()
+    ctx.setTimeout(() => late.resolve(), VERDICT_MS)
+    await change(id, saved => awaitingVerdict(saved, deliveryId))
+
+    return firstRefusal(verdicts, late.promise)
+  }
+
   function hostFor(ctx: OmpContext): SessionHost<OmpState> & { viewers: ViewerStore } {
     const { id, isCurrent } = sessionOwner(ctx, memory)
     const cwd = ctx.cwd
@@ -273,9 +288,16 @@ export function sessionCalls(context: HostContext) {
       update: fn => change(id, fn),
       exclusive: fn => exclusiveRun(dir, id, fn),
       ask: askFor(ctx, id),
-      deliver: async (_s, text) => {
-        if (!isCurrent()) return { state: 'rejected', reason: 'the conversation changed first' }
-        const why = await sendToAgent(ctx, text)
+      deliver: async (s, text, deliveryId) => {
+        const changed = { state: 'rejected' as const, reason: 'the conversation changed first' }
+        if (!isCurrent()) return changed
+        const refused = await refusal(ctx, id, s, deliveryId)
+        // The verdict can take seconds. The person can type the same words meanwhile, which then counts as this message.
+        const hasArrived = refused === null && !(await readState(dir, id)).sent.some(x => x.deliveryId === deliveryId)
+        if (hasArrived) return { state: 'accepted', queuedId: null }
+        // Or leave or clear the conversation. Nothing may wait between this and the send.
+        if (refused === null && !isCurrent()) return changed
+        const why = refused ?? (await sendToAgent(ctx, text))
 
         return why === null ? { state: 'accepted', queuedId: null } : { state: 'rejected', reason: why }
       },
@@ -393,7 +415,8 @@ export function sessionCalls(context: HostContext) {
     if (parentId === null || parentId === id) return
     const parent = await readState(dir, parentId).catch(() => null)
     if (parent === null || !hasLedger(parent)) return
-    await change(id, s => (isCurrent() ? forkedFrom(s, parent) : s))
+    // The parent's questions are already known by the parent's session, and stay its own.
+    await change(id, s => (isCurrent() ? forkedFrom(s, parent) : s), false)
   }
 
   /** Runs once for each session in this process: clears an update flag a crashed process left, and prunes old sessions. */

@@ -6,6 +6,7 @@ import { parseStatus } from '../../core/domain/status'
 import { STATUS_SYSTEM } from '../../core/domain/status-prompt'
 import { answersNextGoal } from '../../core/domain/status-next-goal'
 import type { HostDeps } from '../src/host'
+import { ASKS_CHANNEL, type AskAnswer, type AskChanges } from '../src/ask-changes'
 
 type Handler = (event: any, ctx: any) => unknown
 
@@ -57,6 +58,9 @@ type World = {
   activeTools: string[]
   sendAnswer: (() => Promise<void>) | null
   editorText: string
+  asks: AskChanges[]
+  answers: AskAnswer[]
+  onAnswer: ((answer: AskAnswer) => void) | null
 }
 
 export let w: World
@@ -102,6 +106,9 @@ export function startWorld() {
     activeTools: ['read', 'bash', 'record', 'close', 'order_prs'],
     sendAnswer: null,
     editorText: '',
+    asks: [],
+    answers: [],
+    onAnswer: null,
   }
 }
 
@@ -123,6 +130,11 @@ export const pi = () =>
       on: (channel: string, handler: Handler) => {
         w.handlers.set(channel, handler)
         return () => w.handlers.delete(channel)
+      },
+      emit: (channel: string, data: AskChanges | AskAnswer) => {
+        if (channel === ASKS_CHANNEL) return w.asks.push(data as AskChanges)
+        w.answers.push(data as AskAnswer)
+        w.onAnswer?.(data as AskAnswer)
       },
     },
     registerTool: (tool: any) => w.tools.set(tool.name, tool),
