@@ -48,7 +48,9 @@ export function askChanges(sessionId: string, before: Session, after: Session): 
   const had = asksOf(before.ledger.items)
   const has = asksOf(after.ledger.items)
   const asks = [...has.values()].filter(ask => !Bun.deepEquals(had.get(ask.id), ask))
-  const answered = new Set(answersInFlight(after.ledger.closed, after))
+  const answered = new Set(
+    [...answersInFlight(after.ledger.closed, after)].filter(id => after.lastActions[id]?.action === 'answer'),
+  )
   const closed = [...had.keys()].filter(id => !has.has(id) && !answered.has(id))
 
   return asks.length + closed.length > 0 ? { sessionId, asks, closed } : null
@@ -65,7 +67,7 @@ export function offerAnswers(
   for (const { id, kind, how, ask, outcome, at } of s.ledger.closed) {
     const last = s.lastActions[id]
     // The agent can close a question while the person's reply to it waits for Undo. Only the press that closed it answers it.
-    const isByPerson = last?.at === at && last.action !== 'type' && carries(last, deliveryId)
+    const isByPerson = last?.at === at && last.action === 'answer' && carries(last, deliveryId)
     if (kind !== 'question' || how !== 'answered' || !isByPerson) continue
     let isOpen = true
     const hold = (verdict: Promise<string | null>) => {

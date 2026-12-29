@@ -292,11 +292,11 @@ export function sessionCalls(context: HostContext) {
         const changed = { state: 'rejected' as const, reason: 'the conversation changed first' }
         if (!isCurrent()) return changed
         const refused = await refusal(ctx, id, s, deliveryId)
-        // The verdict can take seconds, and the person can leave or clear the conversation meanwhile.
-        if (refused === null && !isCurrent()) return changed
-        // Or type the same words themselves, which then counts as this message.
+        // The verdict can take seconds. The person can type the same words meanwhile, which then counts as this message.
         const hasArrived = refused === null && !(await readState(dir, id)).sent.some(x => x.deliveryId === deliveryId)
         if (hasArrived) return { state: 'accepted', queuedId: null }
+        // Or leave or clear the conversation. Nothing may wait between this and the send.
+        if (refused === null && !isCurrent()) return changed
         const why = refused ?? (await sendToAgent(ctx, text))
 
         return why === null ? { state: 'accepted', queuedId: null } : { state: 'rejected', reason: why }
