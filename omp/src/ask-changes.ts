@@ -7,6 +7,9 @@ export const ASKS_CHANNEL = 'inbox:asks'
 /** The channel where the inbox offers a person's answer before it sends it, so another extension can stop it. */
 export const ANSWERING_CHANNEL = 'inbox:answering'
 
+/** How long an answer waits for the verdicts on it. */
+export const VERDICT_MS = 15_000
+
 /** `from` is what added it: the agent's `record` call, or the inbox model's reading of a reply. */
 type Ask = { id: string; ask: string; context: string; options: string[]; from: 'record' | 'update' }
 
@@ -24,7 +27,11 @@ export type AskAnswer = {
   sessionId: string
   id: string
   answer: string
-  /** The message waits for `verdict`, and is not sent when it resolves to a reason, which its row then shows. */
+  /**
+   * The message waits for `verdict`, and is not sent when it resolves to a reason, which its row then shows. Nor is it
+   * sent when `verdict` rejects or takes longer than `VERDICT_MS`. Call it before the listener first awaits: later the
+   * message may be on its way, and `hold` throws.
+   */
   hold(verdict: Promise<string | null>): void
 }
 
@@ -55,15 +62,34 @@ export function offerAnswers(
   announce: (answer: AskAnswer) => void,
 ): Promise<string | null>[] {
   const verdicts: Promise<string | null>[] = []
-  for (const { id, kind, how, ask, outcome } of s.ledger.closed) {
-    if (kind !== 'question' || how !== 'answered' || !carries(s.lastActions[id], deliveryId)) continue
+  for (const { id, kind, how, ask, outcome, at } of s.ledger.closed) {
+    const last = s.lastActions[id]
+    // The agent can close a question while the person's reply to it waits for Undo. Only the press that closed it answers it.
+    const isByPerson = last?.at === at && last.action !== 'type' && carries(last, deliveryId)
+    if (kind !== 'question' || how !== 'answered' || !isByPerson) continue
+    let isOpen = true
     const hold = (verdict: Promise<string | null>) => {
-      verdicts.push(verdict.then(why => why && `"${ask}" was ${why}`))
+      if (!isOpen) throw new Error('hold was called too late: call it before the listener first awaits')
+      verdicts.push(
+        verdict.then(
+          why => why && `"${ask}" was ${why}`,
+          (error: unknown) =>
+            `"${ask}" was held back, and what held it failed: ${error instanceof Error ? error.message : error}`,
+        ),
+      )
     }
     announce({ sessionId, id, answer: outcome, hold })
+    isOpen = false
   }
 
   return verdicts
+}
+
+/** Why the message must not go: the first reason among `verdicts`, or that `late` came before them all. Null lets it go. */
+export function firstRefusal(verdicts: Promise<string | null>[], late: Promise<void>): Promise<string | null> {
+  const refusals = verdicts.map(async verdict => (await verdict) ?? Promise.all(verdicts).then(() => null))
+
+  return Promise.race([...refusals, late.then(() => 'whether it was answered elsewhere could not be checked in time')])
 }
 
 const carries = (last: LastAction | undefined, deliveryId: string) =>

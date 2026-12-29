@@ -44,7 +44,7 @@ import { OMP } from './texts'
 import { sessionIdOf, sessionOwner } from './host-context'
 import type { HostContext, OmpContext } from './host-context'
 import { conversationOf } from './omp-messages'
-import { askChanges, awaitingVerdict, offerAnswers } from './ask-changes'
+import { askChanges, awaitingVerdict, firstRefusal, offerAnswers, VERDICT_MS } from './ask-changes'
 
 /** Added to the settle window so the timer fires after the window has fully passed. */
 const WAKE_MARGIN_MS = 250
@@ -265,12 +265,14 @@ export function sessionCalls(context: HostContext) {
   }
 
   /** Waits for the verdicts on the answers a message carries. Returns why it must not go, or null. */
-  async function refusal(id: string, s: OmpState, deliveryId: string): Promise<string | null> {
+  async function refusal(ctx: OmpContext, id: string, s: OmpState, deliveryId: string): Promise<string | null> {
     const verdicts = offerAnswers(id, s, deliveryId, context.announceAnswer)
     if (verdicts.length === 0) return null
+    const late = Promise.withResolvers<void>()
+    ctx.setTimeout(() => late.resolve(), VERDICT_MS)
     await change(id, saved => awaitingVerdict(saved, deliveryId))
 
-    return (await Promise.all(verdicts)).find(why => why !== null) ?? null
+    return firstRefusal(verdicts, late.promise)
   }
 
   function hostFor(ctx: OmpContext): SessionHost<OmpState> & { viewers: ViewerStore } {
@@ -289,9 +291,12 @@ export function sessionCalls(context: HostContext) {
       deliver: async (s, text, deliveryId) => {
         const changed = { state: 'rejected' as const, reason: 'the conversation changed first' }
         if (!isCurrent()) return changed
-        const refused = await refusal(id, s, deliveryId)
+        const refused = await refusal(ctx, id, s, deliveryId)
         // The verdict can take seconds, and the person can leave or clear the conversation meanwhile.
         if (refused === null && !isCurrent()) return changed
+        // Or type the same words themselves, which then counts as this message.
+        const hasArrived = refused === null && !(await readState(dir, id)).sent.some(x => x.deliveryId === deliveryId)
+        if (hasArrived) return { state: 'accepted', queuedId: null }
         const why = refused ?? (await sendToAgent(ctx, text))
 
         return why === null ? { state: 'accepted', queuedId: null } : { state: 'rejected', reason: why }
